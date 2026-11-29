@@ -70,6 +70,12 @@ def main():
                 + type(policy_error).__name__
             )
 
+        # La misma unidad ya se ejecuta antes de kodi.service. Si existe
+        # un journal Settings, recuperar los archivos sin usar JSON-RPC.
+        from lib import settings_update
+        settings_result = settings_update.recover_before_kodi()
+        print('SETTINGS_EARLY_BOOT=' + settings_result)
+
         return 0
 
     except Exception as error:

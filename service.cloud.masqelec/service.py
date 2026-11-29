@@ -46,6 +46,7 @@ from lib.cloud_storage import start_cloud_storage
 from lib.updater import update_system
 from lib.update_library import update_library
 from lib.update_pvr import update_pvr
+from lib import settings_update
 from lib.jsonrpc_utils import get_library_stats, get_installed_addons_filtered, format_addons_for_log
 from lib.fix_settings import fix_skin_home_menu_visibility_and_reload
 from lib import utils
@@ -702,6 +703,52 @@ def _run_pvr_cycle():
         _PVR_LOCK.release()
 
 
+# P152D158: Settings has an independent 6h success / 1h retry budget.
+_SETTINGS_LOCK = threading.Lock()
+_SETTINGS_NEXT_CHECK = 0.0
+_SETTINGS_OK_SECONDS = 6 * 3600
+_SETTINGS_RETRY_SECONDS = 3600
+
+
+def _settings_due(now):
+    return now >= _SETTINGS_NEXT_CHECK
+
+
+def _settings_update_wrapper():
+    """Silent Settings lifecycle, isolated from PVR/rclone and rate-limited."""
+    global _SETTINGS_NEXT_CHECK
+    if not _SETTINGS_LOCK.acquire(blocking=False):
+        return
+    try:
+        now = time.monotonic()
+        if not _settings_due(now):
+            return
+        if not utils.kodi_is_idle(min_idle_secs=300):
+            return
+        try:
+            result = settings_update.run(
+                branch=constants.CLOUD_BRANCH,
+                base=constants.CLOUD_RAW_BASE,
+                authorized=True,
+            )
+            if result in ('UP_TO_DATE', 'LOCAL_NEWER', 'UPDATED', 'INSTALLED'):
+                _SETTINGS_NEXT_CHECK = time.monotonic() + _SETTINGS_OK_SECONDS
+            elif result in ('BOOT_RECOVERY_CONFIRMED', 'ROLLED_BACK'):
+                _SETTINGS_NEXT_CHECK = time.monotonic() + _SETTINGS_RETRY_SECONDS
+            elif result in ('DEFERRED_ACTIVITY', 'DEFERRED_BUSY'):
+                # Retest without repeatedly hitting network.
+                _SETTINGS_NEXT_CHECK = time.monotonic() + 5 * 60
+            else:
+                _SETTINGS_NEXT_CHECK = time.monotonic() + _SETTINGS_RETRY_SECONDS
+            log('[settings-update] status=' + str(result),
+                'WARNING' if result in ('ROLLED_BACK',) else 'INFO')
+        except Exception as error:
+            _SETTINGS_NEXT_CHECK = time.monotonic() + _SETTINGS_RETRY_SECONDS
+            log('[settings-update] failed=' + type(error).__name__, 'ERROR')
+    finally:
+        _SETTINGS_LOCK.release()
+
+
 def _update_pvr_wrapper():
 
     global _pvr_startup_finished_ts
@@ -1076,6 +1123,7 @@ def run_service():
         monitor.waitForAbort(0.25)
 
     oneshot_sequence = [
+        ("settings_update_once", _settings_update_wrapper),
         ("fix_settings_once",   _fix_settings_wrapper),
         ("auto_update_once",    _update_system_wrapper),
         ("library_update_once", _update_library_wrapper),
@@ -1158,6 +1206,7 @@ def run_service():
     workers_periodic = [
         StoppableWorker("periodic_clean_tick", _periodic_clean_worker, monitor, interval=CHECK_TICK_SECS),
         StoppableWorker("periodic_update_tick", _periodic_update_worker, monitor, interval=CHECK_TICK_SECS),
+        StoppableWorker("periodic_settings_update", _settings_update_wrapper, monitor, interval=300),
         StoppableWorker("periodic_rclone_v2_cutover", _rclone_v2_autostart_worker, monitor, interval=CHECK_TICK_SECS),
         StoppableWorker("periodic_rclone_v2_oauth", _rclone_v2_oauth_worker, monitor, interval=3600),
         StoppableWorker("periodic_rclone_token_tick", rclone_token_sync.tick, monitor, interval=CHECK_TICK_SECS),
