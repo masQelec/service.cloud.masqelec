@@ -564,24 +564,96 @@ class TvheadendPackageTests(unittest.TestCase):
             list(self.folder.iterdir()), []
         )
 
-    def test_unvalidated_build_no_download(self):
+    def test_different_build_can_download(self):
+
+        raw = make_zip()
 
         distribution = self.distribution(
-            make_zip(), authorized=False
+            raw, authorized=False
+        )
+
+        requests = []
+
+        def opener(request, timeout):
+            requests.append(request.full_url)
+
+            self.assertEqual(
+                request.full_url,
+                BASE + "/" + distribution.packages[0].path,
+            )
+
+            return FakeResponse(
+                raw, request.full_url
+            )
+
+        with package.stage_update(
+            distribution, self.ng,
+            "21.2.7", "21", BASE,
+            self.folder, opener,
+        ) as (decision, path):
+
+            self.assertEqual(
+                decision.status,
+                version.UPDATE_AVAILABLE,
+            )
+
+            self.assertEqual(
+                decision.package.target,
+                "Amlogic-ng.arm",
+            )
+
+            self.assertEqual(
+                path.read_bytes(), raw
+            )
+
+            staged = path
+
+        self.assertEqual(len(requests), 1)
+        self.assertFalse(staged.exists())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_wrong_architecture_no_download(self):
+
+        raw = make_zip()
+
+        distribution = self.distribution(
+            raw, authorized=False
+        )
+
+        from dataclasses import replace
+
+        ne = replace(
+            self.ng,
+            target="Amlogic-ne.aarch64",
+            device="Amlogic-ne",
+            architecture="aarch64",
+            elf_bits=64,
+            elf_machine=183,
+        )
+
+        # El manifiesto debe contener solo NG para
+        # demostrar que no existe fallback de arquitectura.
+        from lib import tvheadend_manifest as tvm
+        distribution = tvm.Manifest(
+            kodi_major=21,
+            packages=tuple(
+                item for item in distribution.packages
+                if item.target == "Amlogic-ng.arm"
+            ),
         )
 
         with self.assertRaisesRegex(
-            manifest.ManifestError,
-            "^COREELEC_BUILD_NOT_VALIDATED$",
+            tvm.ManifestError,
+            "^NO_COMPATIBLE_TARGET$",
         ):
-
             with package.stage_update(
-                distribution, self.ng,
+                distribution, ne,
                 "21.2.7", "21", BASE,
                 self.folder, self.forbidden,
             ):
+                self.fail("Wrong architecture delivered")
 
-                self.fail("Unauthorized package delivered")
+        self.assertEqual(list(self.folder.iterdir()), [])
 
 
 if __name__ == "__main__":

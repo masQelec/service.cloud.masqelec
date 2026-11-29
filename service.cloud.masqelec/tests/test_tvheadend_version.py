@@ -132,19 +132,17 @@ class TvheadendVersionTests(unittest.TestCase):
                 ):
                     self.decide(value)
 
-    def test_unvalidated_build_blocks_update(self):
+    def test_build_approval_not_required(self):
+        result = version.decide_update(
+            self.distribution(authorized=False),
+            self.device,
+            "21.2.7",
+        )
 
-        with self.assertRaisesRegex(
-            manifest.ManifestError,
-            "^COREELEC_BUILD_NOT_VALIDATED$",
-        ):
-            version.decide_update(
-                self.distribution(
-                    authorized=False
-                ),
-                self.device,
-                "21.2.7",
-            )
+        self.assertEqual(
+            result.status,
+            version.UPDATE_AVAILABLE,
+        )
 
     def test_read_installed_addon_version(self):
 

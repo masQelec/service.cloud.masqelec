@@ -285,16 +285,9 @@ def select_package(manifest, device):
         if package.target != device.target:
             continue
 
-        identity = (
-            device.coreelec_version,
-            device.coreelec_build,
-        )
-
-        _require(
-            identity in package.validated_builds,
-            "COREELEC_BUILD_NOT_VALIDATED",
-        )
-
+        # La fecha y version menor de CoreELEC no
+        # condicionan la seleccion. El target debe
+        # coincidir exactamente con el dispositivo.
         return package
 
     raise ManifestError("NO_COMPATIBLE_TARGET")

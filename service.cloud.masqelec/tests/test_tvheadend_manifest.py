@@ -63,15 +63,18 @@ class TvheadendManifestTests(unittest.TestCase):
             34641758
         )
 
-    def test_candidates_cannot_be_installed(self):
+    def test_candidates_select_by_architecture(self):
         result = self.parse()
 
-        for device in (self.ng, self.ne):
-            with self.assertRaisesRegex(
-                manifest.ManifestError,
-                "^COREELEC_BUILD_NOT_VALIDATED$"
-            ):
-                manifest.select_package(result, device)
+        self.assertEqual(
+            manifest.select_package(result, self.ng).target,
+            "Amlogic-ng.arm",
+        )
+
+        self.assertEqual(
+            manifest.select_package(result, self.ne).target,
+            "Amlogic-ne.aarch64",
+        )
 
     def test_ng_selection(self):
         self.authorize(0, self.ng)
@@ -109,9 +112,7 @@ class TvheadendManifestTests(unittest.TestCase):
                 self.parse(), self.ng
             )
 
-    def test_different_build_not_authorized(self):
-        self.authorize(0, self.ng)
-
+    def test_build_timestamp_does_not_gate(self):
         other = platform.detect_from_text(
             MASTER.replace(
                 "20250919152246",
@@ -119,13 +120,30 @@ class TvheadendManifestTests(unittest.TestCase):
             )
         )
 
-        with self.assertRaisesRegex(
-            manifest.ManifestError,
-            "^COREELEC_BUILD_NOT_VALIDATED$"
-        ):
-            manifest.select_package(
-                self.parse(), other
-            )
+        result = manifest.select_package(
+            self.parse(), other
+        )
+
+        self.assertEqual(
+            result.target, "Amlogic-ng.arm"
+        )
+
+    def test_coreelec_minor_version_does_not_gate(self):
+        from dataclasses import replace
+
+        other = replace(
+            self.ng,
+            coreelec_version="21.3.0",
+            coreelec_build="21.3.0-Omega_devel_20270101000000",
+        )
+
+        result = manifest.select_package(
+            self.parse(), other
+        )
+
+        self.assertEqual(
+            result.target, "Amlogic-ng.arm"
+        )
 
     def test_wrong_kodi_major(self):
         with self.assertRaisesRegex(
