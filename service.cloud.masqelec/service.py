@@ -744,7 +744,13 @@ def _settings_update_wrapper():
                 'WARNING' if result in ('ROLLED_BACK',) else 'INFO')
         except Exception as error:
             _SETTINGS_NEXT_CHECK = time.monotonic() + _SETTINGS_RETRY_SECONDS
-            log('[settings-update] failed=' + type(error).__name__, 'ERROR')
+            log(
+                '[settings-update] failed={} code={}'.format(
+                    type(error).__name__,
+                    str(error),
+                ),
+                'ERROR',
+            )
     finally:
         _SETTINGS_LOCK.release()
 
