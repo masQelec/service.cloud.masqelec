@@ -154,7 +154,16 @@ def validate_zip(data, package):
                 require(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED), 'UNSUPPORTED_COMPRESSION')
                 unpacked += info.file_size
                 require(unpacked <= MAX_UNPACK, 'ZIP_UNPACKED_LIMIT')
-            for required in ('addon.xml', 'service.py', 'default.py', 'resources/lib/oeWindows.py', 'resources/lib/modules/hardware.py', 'resources/lib/modules/storage.py'):
+            required_files = (
+                'addon.xml',
+                'service.py',
+                'default.py',
+                'resources/lib/oeWindows.py',
+                'resources/lib/modules/hardware.py',
+            )
+            if package['target'] == 'Amlogic-ne.aarch64':
+                required_files += ('resources/lib/modules/storage.py',)
+            for required in required_files:
                 require(ADDON + '/' + required in seen, 'MISSING_ADDON_FILE')
             require(addon_version(archive.read(ADDON + '/addon.xml')) == package['version'], 'ZIP_VERSION_MISMATCH')
             require(archive.testzip() is None, 'ZIP_CRC_FAILED')

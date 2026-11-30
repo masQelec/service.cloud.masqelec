@@ -442,3 +442,62 @@ class SystemAddonNoToggle193Tests(unittest.TestCase):
                 with self.assertRaisesRegex(s.SettingsUpdateError,'KODI_ADDON_DISABLED'):
                     s.recover_pending()
                 self.assertTrue((state/'pending.json').exists())
+
+
+
+class SettingsPlatform216Tests(unittest.TestCase):
+    def _package(self, target, include_storage):
+        import hashlib
+        import io
+        import zipfile
+
+        prefix = 'service.coreelec.settings/'
+        files = (
+            'addon.xml',
+            'service.py',
+            'default.py',
+            'resources/lib/oeWindows.py',
+            'resources/lib/modules/hardware.py',
+        )
+        if include_storage:
+            files += ('resources/lib/modules/storage.py',)
+
+        stream = io.BytesIO()
+        with zipfile.ZipFile(
+            stream, 'w', compression=zipfile.ZIP_DEFLATED
+        ) as archive:
+            for name in files:
+                content = (
+                    b'<addon id="service.coreelec.settings" '
+                    b'version="21.99.30"/>'
+                    if name == 'addon.xml' else b'# test\\n'
+                )
+                archive.writestr(prefix + name, content)
+
+        data = stream.getvalue()
+        return data, {
+            'target': target,
+            'version': '21.99.30',
+            'size': len(data),
+            'sha256': hashlib.sha256(data).hexdigest(),
+        }
+
+    def test_ng_without_storage_accepted(self):
+        data, package = self._package(
+            'Amlogic-ng.arm', include_storage=False
+        )
+        s.validate_zip(data, package)
+
+    def test_ne_requires_storage(self):
+        data, package = self._package(
+            'Amlogic-ne.aarch64', include_storage=False
+        )
+        with self.assertRaisesRegex(
+            s.SettingsUpdateError, 'INVALID_ZIP'
+        ):
+            s.validate_zip(data, package)
+
+        data, package = self._package(
+            'Amlogic-ne.aarch64', include_storage=True
+        )
+        s.validate_zip(data, package)
