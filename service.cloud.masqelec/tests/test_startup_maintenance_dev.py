@@ -25,12 +25,34 @@ def _calls(node):
 
 
 class StartupMaintenanceDevelopTests(unittest.TestCase):
-    def test_startup_skips_scan_but_keeps_catalog(self):
+    def test_startup_restores_scan_and_keeps_catalog(self):
         fn = _function("_startup_maintenance_wrapper")
         names = _calls(fn)
-        self.assertNotIn("update_library_silent", names)
+        self.assertIn("update_library_silent", names)
         self.assertIn("generate_catalog", names)
         self.assertIn("load_catalog_github", names)
+
+    def test_startup_scan_respects_preferences_and_lock(self):
+        import ast
+
+        fn = _function("_startup_maintenance_wrapper")
+
+        guarded = [
+            node for node in ast.walk(fn)
+            if isinstance(node, ast.If)
+            and "update_library_silent" in _calls(node)
+            and "prefs" in ast.unparse(node.test)
+            and "update_enabled" in ast.unparse(node.test)
+            and "update_on_start" in ast.unparse(node.test)
+        ]
+        self.assertTrue(
+            guarded,
+            "El Scan inicial debe respetar ambas preferencias"
+        )
+
+        names = _calls(guarded[0])
+        self.assertIn("acquire", names)
+        self.assertIn("release", names)
 
     def test_periodic_scan_still_active(self):
         fn = _function("_periodic_update_worker")

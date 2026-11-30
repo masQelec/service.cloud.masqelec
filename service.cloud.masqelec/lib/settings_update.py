@@ -185,7 +185,21 @@ def rpc_call(method, params):
         result = json.loads(xbmc.executeJSONRPC(json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params})))
     except (ValueError, TypeError):
         raise SettingsUpdateError('KODI_RPC_UNAVAILABLE') from None
-    require(type(result) is dict and result.get('id') == 1 and 'error' not in result and 'result' in result, 'KODI_RPC_FAILED')
+    if type(result) is not dict or result.get('id') != 1:
+        raise SettingsUpdateError('KODI_RPC_FAILED method=' + method + ' invalid_response')
+
+    if 'error' in result:
+        error = result['error']
+        code = error.get('code') if type(error) is dict else 'unknown'
+        message = error.get('message', '') if type(error) is dict else ''
+        message = str(message).replace('\\n', ' ').replace('\\r', ' ')[:160]
+        raise SettingsUpdateError(
+            'KODI_RPC_FAILED method={} rpc_code={} rpc_message={!r}'.format(
+                method, code, message
+            )
+        )
+
+    require('result' in result, 'KODI_RPC_FAILED method=' + method + ' missing_result')
     return result['result']
 
 
@@ -222,48 +236,58 @@ def write_journal(path, record):
 
 
 def recover_pending():
-    """Recuperación del último ciclo al siguiente mantenimiento de Kodi.
+    """Restore/abort a pending swap without toggling a system addon.
 
-    Nunca elimina el candidato si no confirma la versión anterior.
+    A pre-swap journal with (ACTIVE=old, candidate=new) is safely
+    cancelled; a post-swap journal is reversed atomically. Never clear
+    the journal before confirming Kodi and the old on-disk version.
     """
     journal = STATE / 'pending.json'
     require(journal.is_file() and not journal.is_symlink(), 'INVALID_RECOVERY_JOURNAL')
-    record = json.loads(journal.read_text(encoding='utf-8'))
-    require(type(record) is dict and set(record) == {'old', 'new', 'previous_user'}, 'INVALID_RECOVERY_RECORD')
+    record = _read_pending_for_boot()
     old, new = record['old'], record['new']
-    parse_version(old)
-    parse_version(new)
-    require(type(record['previous_user']) is bool and parse_version(new) > parse_version(old), 'INVALID_RECOVERY_RECORD')
     candidate = STATE / 'candidate'
-    # First-install swaps move the only candidate to ACTIVE; unlike
-    # an upgrade, the candidate path may legitimately be absent.
-    if record['previous_user']:
-        require(candidate.is_dir() and not candidate.is_symlink(), 'RECOVERY_CANDIDATE_MISSING')
-    else:
-        require(not candidate.is_symlink(), 'UNSAFE_RECOVERY_CANDIDATE')
     require(safe_window(), 'RECOVERY_WINDOW_BUSY')
     observed, enabled = kodi_state()
-    if enabled:
-        set_enabled(False)
+    require(enabled, 'KODI_ADDON_DISABLED')
+    require(not ACTIVE.is_symlink() and not SYSTEM.is_symlink() and not candidate.is_symlink(),
+            'UNSAFE_RECOVERY_PATH')
     if record['previous_user']:
-        require(ACTIVE.is_dir() and not ACTIVE.is_symlink(), 'ACTIVE_ADDON_MISSING')
+        require(ACTIVE.is_dir() and candidate.is_dir(), 'RECOVERY_DIRECTORIES_MISSING')
         a, c = local_version(ACTIVE), local_version(candidate)
-        if a == new and c == old:
+        if (a, c) == (old, new):
+            # Interrupted BEFORE swap: nothing changed in Kodi or ACTIVE.
+            require(observed == old, 'RECOVERY_KODI_VERSION_MISMATCH')
+        elif (a, c) == (new, old):
+            # Interrupted AFTER swap: preserve old files via atomic exchange.
+            require(ACTIVE.stat().st_dev == candidate.stat().st_dev, 'CROSS_DEVICE_SWAP')
+            require(safe_window(), 'RECOVERY_WINDOW_BUSY')
             transaction.atomic_exchange(ACTIVE, candidate)
+            transaction.sync_directory(ACTIVE.parent)
+            rescan()
+            wait_version(old, __import__('xbmc').Monitor())
         else:
-            require(a == old and c == new, 'RECOVERY_IDENTITY_MISMATCH')
+            raise SettingsUpdateError('RECOVERY_IDENTITY_MISMATCH')
     else:
+        require(local_version(SYSTEM) == old, 'SYSTEM_FALLBACK_CHANGED')
         if ACTIVE.is_dir():
             require(local_version(ACTIVE) == new, 'RECOVERY_IDENTITY_MISMATCH')
             failed = STATE / 'failed-install'
-            require(not failed.exists(), 'PREVIOUS_FAILED_INSTALL_PRESENT')
+            require(not os.path.lexists(failed), 'PREVIOUS_FAILED_INSTALL_PRESENT')
+            require(safe_window(), 'RECOVERY_WINDOW_BUSY')
             os.replace(ACTIVE, failed)
-        require(local_version(SYSTEM) == old, 'SYSTEM_FALLBACK_CHANGED')
-    rescan()
-    wait_version(old, __import__('xbmc').Monitor())
-    set_enabled(True)
+            transaction.sync_directory(ACTIVE.parent)
+            rescan()
+            wait_version(old, __import__('xbmc').Monitor())
+        else:
+            require(not os.path.lexists(ACTIVE), 'UNSAFE_ACTIVE_PATH')
+            require(observed == old, 'RECOVERY_KODI_VERSION_MISMATCH')
     require(kodi_state() == (old, True), 'RECOVERY_NOT_CONFIRMED')
+    require(local_version(ACTIVE if record['previous_user'] else SYSTEM) == old,
+            'RECOVERY_DISK_NOT_CONFIRMED')
     journal.unlink()
+    transaction.sync_directory(STATE)
+    # Cleanup occurs AFTER journal finalization; a crash leaves a harmless orphan.
     if candidate.is_dir():
         shutil.rmtree(candidate)
     return 'ROLLED_BACK'
@@ -306,7 +330,7 @@ def recover_before_kodi():
 
     Called by the existing Tvheadend pre-Kodi recovery systemd unit.
     An interrupted pre-swap update is cancelled; a completed swap is
-    reversed. A boot marker asks Kodi runtime to re-enable the old addon.
+    reversed. A boot marker asks Kodi runtime to reconcile the old addon.
     """
     if not STATE.exists():
         return 'NO_PENDING'
@@ -356,7 +380,7 @@ def recover_before_kodi():
 
 
 def finalize_boot_recovery(monitor):
-    """Reconcile Kodi's addon database with the restored filesystem."""
+    """Reconcile post-boot files with Kodi; never toggle a system addon."""
     require(BOOT_MARKER.is_file() and not BOOT_MARKER.is_symlink(), 'UNSAFE_BOOT_MARKER')
     require(BOOT_MARKER.stat().st_size <= 1024, 'BOOT_MARKER_TOO_LARGE')
     try:
@@ -367,22 +391,16 @@ def finalize_boot_recovery(monitor):
     old = record['version']
     parse_version(old)
     require(not (STATE / 'pending.json').exists(), 'RECOVERY_STILL_PENDING')
+    require(local_version(ACTIVE if ACTIVE.is_dir() else SYSTEM) == old,
+            'RESTORED_DISK_VERSION_MISMATCH')
     rescan()
     wait_version(old, monitor)
-    observed, enabled = kodi_state()
-    require(observed == old, 'RESTORED_VERSION_MISMATCH')
-    if not enabled:
-        set_enabled(True)
     require(kodi_state() == (old, True), 'KODI_RESTORATION_NOT_CONFIRMED')
     BOOT_MARKER.unlink()
     transaction.sync_directory(STATE)
     return 'BOOT_RECOVERY_CONFIRMED'
 
 
-def set_enabled(enabled):
-    result = rpc_call('Addons.SetAddonEnabled', {'addonid': ADDON, 'enabled': enabled})
-    require(result == 'OK', 'KODI_ENABLE_FAILED')
-    require(kodi_state()[1] == enabled, 'KODI_ENABLE_UNCONFIRMED')
 
 
 def rescan():
@@ -391,19 +409,42 @@ def rescan():
 
 
 def safe_window():
-    """Never replace Settings while a dialog, player or control panel is active.
+    """Solo impedir cambios mientras está abierto el Panel de control KodiELEC.
 
-    Fail closed: allow changes only on Kodi Home (ID 10000), no modal
-    dialog, no playback. The KodiELEC custom window cannot pass this gate.
+    Los paquetes anteriores a la señal compartida usan una protección
+    conservadora para cualquier diálogo modal hasta recibir el nuevo addon.
     """
     import xbmc
-    return (
-        xbmc.getCondVisibility('Window.IsActive(10000)')
-        and not xbmc.getCondVisibility('System.HasModalDialog')
-        and not xbmc.getCondVisibility('Player.HasMedia')
-        and not xbmc.getCondVisibility('Window.IsActive(10004)')
-        and not xbmc.getCondVisibility('Window.IsActive(10140)')
-    )
+    import xbmcgui
+
+    try:
+        panel_state = xbmcgui.Window(10000).getProperty('MasQelec.SettingsPanelOpen')
+        if panel_state == '1':
+            return False
+        if panel_state not in ('', '0'):
+            return False
+        location = ACTIVE if ACTIVE.is_dir() else SYSTEM
+        installed_version = parse_version(local_version(location))
+        source = location / 'oe.py'
+
+        if source.is_symlink():
+            return False
+
+        # Settings anteriores a 21.99.30 no tienen la señal compartida.
+        # Mantener la protección legacy mientras se actualizan.
+        if installed_version < parse_version('21.99.30'):
+            return not xbmc.getCondVisibility('System.HasModalDialog')
+
+        # Las versiones modernas deben incorporar la señal del panel.
+        if not source.is_file():
+            return False
+        with source.open('rb') as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            return False
+        return b'MasQelec.SettingsPanelOpen' in raw
+    except Exception:
+        return False
 
 
 def ensure_private_state():
@@ -475,12 +516,13 @@ def run(branch, base, authorized=False):
                         # La recuperación offline de TVH debe estar instalada y activa.
                 from lib import tvheadend_boot_install as boot_install
                 require(boot_install.recovery_ready(), 'BOOT_PROTECTION_NOT_READY')
-        # Persistir intención antes de deshabilitar Kodi.
+        # Journal before filesystem swap. System Settings stays enabled.
+                require(safe_window(), 'PANEL_OPENED_BEFORE_DISABLE')
                 current = {'old':old_version,'new':package['version'],'previous_user':ACTIVE.exists()}
                 journal = STATE / 'pending.json'
                 write_journal(journal, current)
-                set_enabled(False)
                 try:
+                    require(safe_window(), 'PANEL_OPENED_BEFORE_SWAP')
                     if ACTIVE.exists():
                         transaction.atomic_exchange(ACTIVE, candidate)
                     else:
@@ -488,7 +530,6 @@ def run(branch, base, authorized=False):
                     transaction.sync_directory(ACTIVE.parent)
                     rescan()
                     wait_version(package['version'], monitor)
-                    set_enabled(True)
                     require(kodi_state() == (package['version'], True), 'KODI_INSTALL_NOT_CONFIRMED')
                     journal.unlink()
                     return 'UPDATED' if current['previous_user'] else 'INSTALLED'
@@ -507,8 +548,6 @@ def run(branch, base, authorized=False):
                         os.replace(ACTIVE, candidate)
                     rescan()
                     wait_version(old_version, monitor)
-                    if kodi_state()[1] is False:
-                        set_enabled(True)
                     require(kodi_state() == (old_version, True), 'ROLLBACK_NOT_CONFIRMED')
                     journal.unlink()
                     raise

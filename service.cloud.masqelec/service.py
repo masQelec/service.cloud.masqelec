@@ -723,8 +723,6 @@ def _settings_update_wrapper():
         now = time.monotonic()
         if not _settings_due(now):
             return
-        if not utils.kodi_is_idle(min_idle_secs=300):
-            return
         try:
             result = settings_update.run(
                 branch=constants.CLOUD_BRANCH,
@@ -818,17 +816,28 @@ def _startup_maintenance_wrapper():
         else:
             log("Mantenimiento de arranque: CleanLibrary desactivado por ajustes")
 
-        # DEVELOP: se omite SOLO el escaneo VideoLibrary.Scan al arrancar.
-        # update_library_silent()  # temporalmente comentado para acelerar pruebas
-        # Se inicia el periodo de espera normal para que el worker periódico
-        # no dispare inmediatamente un Scan al minuto de arrancar.
-        _last_update_ts = time.time()
-        log("DEVELOP: UpdateLibrary (Scan) al arranque omitido; periódico activo.")
+        # Restaurado el escaneo de arranque; respetar las preferencias de biblioteca.
+        if prefs.get("update_enabled", True) and prefs.get("update_on_start", True):
+            if _LIBRARY_LOCK.acquire(blocking=False):
+                try:
+                    log("Mantenimiento de arranque: VideoLibrary.Scan -> inicio")
+                    if update_library_silent():
+                        _last_update_ts = time.time()
+                        log("Mantenimiento de arranque: VideoLibrary.Scan -> finalizado")
+                    else:
+                        log("Mantenimiento de arranque: VideoLibrary.Scan no confirmado", "WARNING")
+                finally:
+                    _LIBRARY_LOCK.release()
+            else:
+                log("Mantenimiento de arranque: biblioteca ocupada", "INFO")
+        else:
+            _last_update_ts = time.time()
+            log("Mantenimiento de arranque: escaneo desactivado por preferencias")
 
         # MASTER: generar y publicar STRM a partir de la biblioteca ya existente.
         # Así se reflejan películas/episodios eliminados sin forzar un Scan.
         if not utils.is_client():
-            log("Iniciando carga del catalogo (sin Scan de arranque)")
+            log("Iniciando carga del catalogo")
             core_catalog.generate_catalog()
             utils.load_catalog_github()
 

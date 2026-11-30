@@ -70,6 +70,57 @@ if __name__ == '__main__':
     unittest.main()
 
 
+
+class SettingsRpcDiagnostics182Tests(unittest.TestCase):
+    def test_rpc_error_exposes_method_and_code(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        reply = json.dumps({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'error': {'code': -32602, 'message': 'Invalid params.'}
+        })
+
+        fake_xbmc = SimpleNamespace(
+            executeJSONRPC=lambda payload: reply
+        )
+
+        with patch.dict(sys.modules, {'xbmc': fake_xbmc}):
+            with self.assertRaises(s.SettingsUpdateError) as caught:
+                s.rpc_call(
+                    'Addons.SetAddonEnabled',
+                    {'addonid': s.ADDON, 'enabled': False}
+                )
+
+        message = str(caught.exception)
+        self.assertIn('method=Addons.SetAddonEnabled', message)
+        self.assertIn('rpc_code=-32602', message)
+        self.assertIn('Invalid params.', message)
+
+    def test_rpc_success_unchanged(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        fake_xbmc = SimpleNamespace(
+            executeJSONRPC=lambda payload: json.dumps({
+                'jsonrpc': '2.0',
+                'id': 1,
+                'result': 'OK'
+            })
+        )
+
+        with patch.dict(sys.modules, {'xbmc': fake_xbmc}):
+            self.assertEqual(
+                s.rpc_call(
+                    'Addons.SetAddonEnabled',
+                    {'addonid': s.ADDON, 'enabled': False}
+                ),
+                'OK'
+            )
+
 class SettingsSafety158Tests(unittest.TestCase):
     def test_boot_marker_is_separate_from_pending(self):
         self.assertEqual(s.BOOT_MARKER.name, 'boot-recovered.json')
@@ -146,13 +197,248 @@ class OfflineBootRecovery158Tests(unittest.TestCase):
                     s.recover_before_kodi()
                 self.assertTrue((state/'pending.json').exists())
 
-    def test_safe_window_only_kodi_home(self):
+    def test_safe_window_only_panel_and_legacy_modal(self):
         import sys
+        import tempfile
+        from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import patch
-        def vis(name):
-            return name == 'Window.IsActive(10000)'
-        with patch.dict(sys.modules,{'xbmc':SimpleNamespace(getCondVisibility=vis)}):
-            self.assertTrue(s.safe_window())
-        with patch.dict(sys.modules,{'xbmc':SimpleNamespace(getCondVisibility=lambda name: False)}):
-            self.assertFalse(s.safe_window())
+
+        with tempfile.TemporaryDirectory() as folder:
+            installed = Path(folder)
+            addon_xml = installed / 'addon.xml'
+            panel = {'value': ''}
+            modal = {'value': False}
+
+            xbmc = SimpleNamespace(
+                getCondVisibility=lambda name: modal['value']
+                if name == 'System.HasModalDialog' else False
+            )
+            xbmcgui = SimpleNamespace(
+                Window=lambda ident: SimpleNamespace(
+                    getProperty=lambda name: panel['value']
+                )
+            )
+
+            with patch.object(s, 'ACTIVE', installed), patch.dict(
+                sys.modules, {'xbmc': xbmc, 'xbmcgui': xbmcgui}
+            ):
+                # Instalación legacy sin indicador compartido.
+                addon_xml.write_text(
+                    '<addon id="service.coreelec.settings" '
+                    'version="21.3.2"/>',
+                    encoding='utf-8'
+                )
+                self.assertTrue(s.safe_window())
+
+                modal['value'] = True
+                self.assertFalse(s.safe_window())
+
+                # Instalación moderna con indicador compartido.
+                addon_xml.write_text(
+                    '<addon id="service.coreelec.settings" '
+                    'version="21.99.30"/>',
+                    encoding='utf-8'
+                )
+                (installed / 'oe.py').write_text(
+                    'MasQelec.SettingsPanelOpen',
+                    encoding='utf-8'
+                )
+
+                # Otros diálogos no bloquean Settings moderno.
+                self.assertTrue(s.safe_window())
+
+                panel['value'] = '1'
+                self.assertFalse(s.safe_window())
+
+                panel['value'] = ''
+                self.assertTrue(s.safe_window())
+
+
+class SettingsLegacy189Tests(unittest.TestCase):
+    def test_legacy_without_oe_and_modern_with_signal(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        state = {"panel": "", "modal": False}
+
+        fake_gui = SimpleNamespace(
+            Window=lambda number: SimpleNamespace(
+                getProperty=lambda name: state["panel"]
+            )
+        )
+
+        fake_xbmc = SimpleNamespace(
+            getCondVisibility=lambda name: (
+                state["modal"]
+                if name == "System.HasModalDialog"
+                else False
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            active = root / "active"
+            system = root / "system"
+            active.mkdir()
+            system.mkdir()
+
+            xml = active / "addon.xml"
+
+            with (
+                patch.object(s, "ACTIVE", active),
+                patch.object(s, "SYSTEM", system),
+                patch.dict(sys.modules, {
+                    "xbmc": fake_xbmc,
+                    "xbmcgui": fake_gui,
+                }),
+            ):
+                xml.write_text(
+                    '<addon id="service.coreelec.settings" version="21.3.2"/>'
+                )
+
+                self.assertTrue(s.safe_window())
+
+                state["modal"] = True
+                self.assertFalse(s.safe_window())
+                state["modal"] = False
+
+                state["panel"] = "1"
+                self.assertFalse(s.safe_window())
+                state["panel"] = ""
+
+                xml.write_text(
+                    '<addon id="service.coreelec.settings" version="21.99.30"/>'
+                )
+
+                self.assertFalse(s.safe_window())
+
+                (active / "oe.py").write_text(
+                    "SIGNAL = 'MasQelec.SettingsPanelOpen'"
+                )
+
+                self.assertTrue(s.safe_window())
+
+                state["panel"] = "1"
+                self.assertFalse(s.safe_window())
+
+
+class SystemAddonNoToggle193Tests(unittest.TestCase):
+    def test_no_addon_toggle_in_all_update_paths(self):
+        import ast
+        from pathlib import Path
+        source = Path(s.__file__).read_text(encoding='utf-8')
+        tree = ast.parse(source)
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        self.assertNotIn('Addons.SetAddonEnabled', source)
+        self.assertFalse(any(isinstance(n.func, ast.Name) and
+                             n.func.id == 'set_enabled' for n in calls))
+
+    def test_recover_preswap_without_disabling(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(prefix='settings-system-193-') as folder:
+            root = Path(folder)
+            state, active = root/'state', root/'active'
+            state.mkdir()
+            active.mkdir()
+            candidate = state/'candidate'
+            candidate.mkdir()
+            (active/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.3.2"/>')
+            (candidate/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.99.29"/>')
+            (state/'pending.json').write_text(json.dumps({
+                'old':'21.3.2','new':'21.99.29','previous_user':True}))
+            with (patch.object(s,'STATE',state), patch.object(s,'ACTIVE',active),
+                  patch.object(s,'safe_window',return_value=True),
+                  patch.object(s,'kodi_state',return_value=('21.3.2',True)),
+                  patch.object(s,'rescan',side_effect=AssertionError('UNEXPECTED_RESCAN')),
+                  patch.object(s.transaction,'atomic_exchange',side_effect=AssertionError('UNEXPECTED_SWAP'))):
+                self.assertEqual(s.recover_pending(), 'ROLLED_BACK')
+                self.assertEqual(s.local_version(active),'21.3.2')
+                self.assertFalse((state/'pending.json').exists())
+                self.assertFalse(candidate.exists())
+
+    def test_recover_preswap_rejects_wrong_kodi_state_and_preserves_journal(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(prefix='settings-system-mismatch193-') as folder:
+            root = Path(folder)
+            state, active = root/'state', root/'active'
+            state.mkdir()
+            active.mkdir()
+            candidate = state/'candidate'
+            candidate.mkdir()
+            (active/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.3.2"/>')
+            (candidate/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.99.29"/>')
+            (state/'pending.json').write_text(json.dumps({
+                'old':'21.3.2','new':'21.99.29','previous_user':True}))
+            with (patch.object(s,'STATE',state), patch.object(s,'ACTIVE',active),
+                  patch.object(s,'safe_window',return_value=True),
+                  patch.object(s,'kodi_state',return_value=('21.99.29',True))):
+                with self.assertRaisesRegex(s.SettingsUpdateError, 'RECOVERY_KODI_VERSION_MISMATCH'):
+                    s.recover_pending()
+                self.assertTrue((state/'pending.json').exists())
+                self.assertTrue(candidate.exists())
+
+    def test_recover_postswap_uses_atomic_exchange_no_toggle(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(prefix='settings-system-post193-') as folder:
+            root = Path(folder)
+            state, active = root/'state',root/'active'
+            state.mkdir()
+            active.mkdir()
+            candidate = state/'candidate'
+            candidate.mkdir()
+            (active/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.99.29"/>')
+            (candidate/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.3.2"/>')
+            (state/'pending.json').write_text(json.dumps({
+                'old':'21.3.2','new':'21.99.29','previous_user':True}))
+            def exchange(a,b):
+                temp = root/'exchange'
+                a.rename(temp)
+                b.rename(a)
+                temp.rename(b)
+            with (patch.object(s,'STATE',state), patch.object(s,'ACTIVE',active),
+                  patch.object(s,'safe_window',return_value=True),
+                  patch.object(s,'kodi_state',return_value=('21.3.2',True)),
+                  patch.object(s,'rescan'),patch.object(s,'wait_version'),
+                  patch.object(s.transaction,'atomic_exchange',side_effect=exchange),
+                  patch.object(s.transaction,'sync_directory')):
+                import sys
+                from types import SimpleNamespace
+                from unittest.mock import patch
+                fake_xbmc = SimpleNamespace(Monitor=lambda: object())
+                with patch.dict(sys.modules, {'xbmc': fake_xbmc}):
+                    self.assertEqual(s.recover_pending(),'ROLLED_BACK')
+                self.assertEqual(s.local_version(active),'21.3.2')
+                self.assertFalse((state/'pending.json').exists())
+
+    def test_preswap_recovery_keeps_journal_when_addon_disabled(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(prefix='settings-system-disabled193-') as folder:
+            root = Path(folder)
+            state, active = root/'state',root/'active'
+            state.mkdir()
+            active.mkdir()
+            candidate = state/'candidate'
+            candidate.mkdir()
+            (active/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.3.2"/>')
+            (candidate/'addon.xml').write_text('<addon id="service.coreelec.settings" version="21.99.29"/>')
+            (state/'pending.json').write_text(json.dumps({
+                'old':'21.3.2','new':'21.99.29','previous_user':True}))
+            with (patch.object(s,'STATE',state), patch.object(s,'ACTIVE',active),
+                  patch.object(s,'safe_window',return_value=True),
+                  patch.object(s,'kodi_state',return_value=('21.3.2',False))):
+                with self.assertRaisesRegex(s.SettingsUpdateError,'KODI_ADDON_DISABLED'):
+                    s.recover_pending()
+                self.assertTrue((state/'pending.json').exists())
