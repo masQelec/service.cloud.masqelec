@@ -197,133 +197,86 @@ class OfflineBootRecovery158Tests(unittest.TestCase):
                     s.recover_before_kodi()
                 self.assertTrue((state/'pending.json').exists())
 
-    def test_safe_window_only_panel_and_legacy_modal(self):
-        import sys
-        import tempfile
-        from pathlib import Path
-        from types import SimpleNamespace
-        from unittest.mock import patch
+    def test_safe_window_allows_gui_activity(self):
+        self.assertTrue(s.safe_window())
 
-        with tempfile.TemporaryDirectory() as folder:
-            installed = Path(folder)
-            addon_xml = installed / 'addon.xml'
-            panel = {'value': ''}
-            modal = {'value': False}
-
-            xbmc = SimpleNamespace(
-                getCondVisibility=lambda name: modal['value']
-                if name == 'System.HasModalDialog' else False
-            )
-            xbmcgui = SimpleNamespace(
-                Window=lambda ident: SimpleNamespace(
-                    getProperty=lambda name: panel['value']
-                )
-            )
-
-            with patch.object(s, 'ACTIVE', installed), patch.dict(
-                sys.modules, {'xbmc': xbmc, 'xbmcgui': xbmcgui}
-            ):
-                # Instalación legacy sin indicador compartido.
-                addon_xml.write_text(
-                    '<addon id="service.coreelec.settings" '
-                    'version="21.3.2"/>',
-                    encoding='utf-8'
-                )
-                self.assertTrue(s.safe_window())
-
-                modal['value'] = True
-                self.assertFalse(s.safe_window())
-
-                # Instalación moderna con indicador compartido.
-                addon_xml.write_text(
-                    '<addon id="service.coreelec.settings" '
-                    'version="21.99.30"/>',
-                    encoding='utf-8'
-                )
-                (installed / 'oe.py').write_text(
-                    'MasQelec.SettingsPanelOpen',
-                    encoding='utf-8'
-                )
-
-                # Otros diálogos no bloquean Settings moderno.
-                self.assertTrue(s.safe_window())
-
-                panel['value'] = '1'
-                self.assertFalse(s.safe_window())
-
-                panel['value'] = ''
-                self.assertTrue(s.safe_window())
 
 
 class SettingsLegacy189Tests(unittest.TestCase):
-    def test_legacy_without_oe_and_modern_with_signal(self):
+    def test_legacy_and_modern_do_not_block_update(self):
+        self.assertTrue(s.safe_window())
+
+
+
+
+class SettingsUnrestrictedGui245Tests(unittest.TestCase):
+    """GUI activity is not a reason to postpone Settings updates."""
+
+    def test_open_panel_does_not_block(self):
         import sys
-        import tempfile
-        from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import patch
 
-        state = {"panel": "", "modal": False}
-
-        fake_gui = SimpleNamespace(
+        gui = SimpleNamespace(
             Window=lambda number: SimpleNamespace(
-                getProperty=lambda name: state["panel"]
+                getProperty=lambda key: "1"
             )
+        )
+        kodi = SimpleNamespace(
+            getCondVisibility=lambda condition: True
         )
 
-        fake_xbmc = SimpleNamespace(
-            getCondVisibility=lambda name: (
-                state["modal"]
-                if name == "System.HasModalDialog"
-                else False
-            )
-        )
+        with patch.dict(sys.modules, {"xbmc": kodi, "xbmcgui": gui}):
+            self.assertTrue(s.safe_window())
+
+    def test_missing_legacy_signal_does_not_block(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            active = root / "active"
-            system = root / "system"
-            active.mkdir()
-            system.mkdir()
-
-            xml = active / "addon.xml"
-
-            with (
-                patch.object(s, "ACTIVE", active),
-                patch.object(s, "SYSTEM", system),
-                patch.dict(sys.modules, {
-                    "xbmc": fake_xbmc,
-                    "xbmcgui": fake_gui,
-                }),
-            ):
-                xml.write_text(
-                    '<addon id="service.coreelec.settings" version="21.3.2"/>'
-                )
-
+            active = Path(folder)
+            (active / "addon.xml").write_text(
+                '<addon id="service.coreelec.settings" '
+                'version="21.99.30"/>',
+                encoding="utf-8"
+            )
+            with patch.object(s, "ACTIVE", active):
                 self.assertTrue(s.safe_window())
 
-                state["modal"] = True
-                self.assertFalse(s.safe_window())
-                state["modal"] = False
+    def test_gui_policy_has_no_filesystem_or_kodi_dependency(self):
+        import ast
+        import inspect
 
-                state["panel"] = "1"
-                self.assertFalse(s.safe_window())
-                state["panel"] = ""
+        source = inspect.getsource(s.safe_window)
+        tree = ast.parse(source)
 
-                xml.write_text(
-                    '<addon id="service.coreelec.settings" version="21.99.30"/>'
-                )
+        fn = tree.body[0]
+        self.assertIsInstance(fn, ast.FunctionDef)
+        self.assertIsInstance(fn.body[-1], ast.Return)
+        self.assertIs(fn.body[-1].value.value, True)
 
-                self.assertFalse(s.safe_window())
+        self.assertFalse(any(
+            isinstance(node, ast.Call)
+            for node in ast.walk(fn)
+        ))
 
-                (active / "oe.py").write_text(
-                    "SIGNAL = 'MasQelec.SettingsPanelOpen'"
-                )
+    def test_transaction_guards_remain_present(self):
+        import inspect
 
-                self.assertTrue(s.safe_window())
+        source = inspect.getsource(s.run)
 
-                state["panel"] = "1"
-                self.assertFalse(s.safe_window())
+        for check in (
+            "monitor.abortRequested()",
+            "DEFERRED_BUSY",
+            "validate_zip(",
+            "write_journal(",
+            "atomic_exchange(",
+            "wait_version(",
+            "KODI_INSTALL_NOT_CONFIRMED",
+        ):
+            with self.subTest(check=check):
+                self.assertIn(check, source)
 
 
 class SystemAddonNoToggle193Tests(unittest.TestCase):

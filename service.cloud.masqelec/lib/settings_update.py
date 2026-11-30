@@ -418,42 +418,13 @@ def rescan():
 
 
 def safe_window():
-    """Solo impedir cambios mientras está abierto el Panel de control KodiELEC.
+    """Settings updates are not blocked by GUI activity.
 
-    Los paquetes anteriores a la señal compartida usan una protección
-    conservadora para cualquier diálogo modal hasta recibir el nuevo addon.
+    Transaction integrity, version checks, locking, atomic exchange,
+    rollback and Kodi shutdown checks remain enforced by the updater.
     """
-    import xbmc
-    import xbmcgui
+    return True
 
-    try:
-        panel_state = xbmcgui.Window(10000).getProperty('MasQelec.SettingsPanelOpen')
-        if panel_state == '1':
-            return False
-        if panel_state not in ('', '0'):
-            return False
-        location = ACTIVE if ACTIVE.is_dir() else SYSTEM
-        installed_version = parse_version(local_version(location))
-        source = location / 'oe.py'
-
-        if source.is_symlink():
-            return False
-
-        # Settings anteriores a 21.99.30 no tienen la señal compartida.
-        # Mantener la protección legacy mientras se actualizan.
-        if installed_version < parse_version('21.99.30'):
-            return not xbmc.getCondVisibility('System.HasModalDialog')
-
-        # Las versiones modernas deben incorporar la señal del panel.
-        if not source.is_file():
-            return False
-        with source.open('rb') as stream:
-            raw = stream.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            return False
-        return b'MasQelec.SettingsPanelOpen' in raw
-    except Exception:
-        return False
 
 
 def ensure_private_state():
