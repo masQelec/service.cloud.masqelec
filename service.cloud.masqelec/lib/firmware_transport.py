@@ -244,6 +244,18 @@ def check_transfer_directory(directory, max_bytes):
         )
 
 
+def report_package_progress(callback, received, expected):
+    """Best-effort UI observation; never authorizes or cancels a transfer."""
+    if callback is None or expected is None:
+        return
+    try:
+        if 0 <= received <= expected:
+            callback(received, expected)
+    except Exception:
+        # A broken UI must not interrupt a verified transfer.
+        pass
+
+
 class ProcessTransport:
     """Supervisor comun de transferencias."""
 
@@ -349,6 +361,13 @@ class ProcessTransport:
                 check_transfer_directory(
                     directory, max_bytes
                 )
+
+                if exact_bytes is not None:
+                    report_package_progress(
+                        getattr(self, "package_progress", None),
+                        observed_file_size(destination),
+                        exact_bytes,
+                    )
 
                 status = process.poll()
 
