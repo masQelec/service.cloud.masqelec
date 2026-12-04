@@ -545,6 +545,22 @@ class FirmwareTransaction:
 
         return self.read()
 
+    def defer_rejected_user_reboot(self, expected, *, authorized=False):
+        self.require_context()
+        require(authorized is True, "TRANSITION_NOT_AUTHORIZED")
+        current = self.read()
+        require(
+            current == expected
+            and current["phase"] == REBOOT_PENDING
+            and current["reason"] == "REBOOT_REQUEST_INTENT"
+            and current["origin_boot_id"] == read_boot_id(),
+            "INVALID_USER_REBOOT_REJECTION",
+        )
+        updated = dict(current, phase=STAGED, reason="USER_REBOOT_DEFERRED")
+        self.validate(updated)
+        state.atomic_write_state(self.path, updated)
+        return self.read()
+
     def candidate_path(self, data):
 
         self.require_context()

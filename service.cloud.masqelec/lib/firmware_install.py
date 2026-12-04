@@ -23,6 +23,7 @@ ACCEPTED = "ACCEPTED"
 REJECTED = "REJECTED"
 UNKNOWN = "UNKNOWN"
 
+USER_REBOOT_DEFERRED = "USER_REBOOT_DEFERRED"
 REBOOT_REQUEST_INTENT = "REBOOT_REQUEST_INTENT"
 REBOOT_REQUEST_ACCEPTED = "REBOOT_REQUEST_ACCEPTED"
 REBOOT_REQUEST_UNKNOWN = "REBOOT_REQUEST_UNKNOWN"
@@ -116,6 +117,9 @@ class FirmwareInstaller:
         refresh_release,
         request_reboot,
         reboot_check,
+        ui=None,
+        explicit_activity_check=None,
+        download_consent=None,
     ):
 
         require(
@@ -129,6 +133,11 @@ class FirmwareInstaller:
             "PRODUCTION_INSTALL_DISABLED",
         )
 
+        self.ui = ui
+        self.explicit_activity_check = explicit_activity_check or activity_check
+        self.download_consent = download_consent
+        if not journal.manager.laboratory:
+            require(ui is not None and callable(explicit_activity_check) and callable(download_consent), "INTERACTIVE_INSTALL_REQUIRED")
         self.journal = journal
         self.manager = journal.manager
 
@@ -461,6 +470,14 @@ class FirmwareInstaller:
                 version_decision
             )
 
+        if self.ui is not None:
+            # Also obtains consent for a candidate inherited from an older addon.
+            if self.download_consent is not None and self.download_consent(
+                release, local_identity
+            ) is not True:
+                return InstallResult("DEFERRED_DOWNLOAD_CONSENT")
+            return self.stage_interactive(data, release)
+
         with activity.maintenance_exclusion(
             self.library_lock,
             self.pvr_lock,
@@ -476,6 +493,120 @@ class FirmwareInstaller:
                 data,
                 release,
             )
+
+    def stage_interactive(self, data, release):
+        publication = release.publication
+        readiness = self.check_reboot_readiness()
+        if readiness.status != "REBOOT_READY":
+            return readiness
+        refreshed = self.refresh_authorization(release)
+        if refreshed.status != "AUTHORIZED":
+            return refreshed
+        self.manager.require_empty_update_directory()
+        path = self.manager.validate_candidate_path(self.journal.candidate_path(data))
+        validation = package.validate_package(path, publication)
+        require(
+            validation.kernel_sha256 == data["kernel_sha256"]
+            and validation.system_sha256 == data["system_sha256"],
+            "CANDIDATE_COMPONENT_DIGEST_MISMATCH",
+        )
+        if not self.check_storage(publication):
+            return InstallResult("DEFERRED_STORAGE_SPACE")
+        if not space_allowed(self.flash_check, publication):
+            return InstallResult("DEFERRED_FLASH_SPACE")
+        readiness = self.check_reboot_readiness()
+        if readiness.status != "REBOOT_READY":
+            return readiness
+        require(self.journal.read() == data, "INSTALL_CONTEXT_CHANGED")
+        self.journal.advance(
+            tx.VERIFIED, tx.HANDOFF_INTENT, "USER_STAGE_AUTHORIZED",
+            authorized=True,
+        )
+        try:
+            self.manager.handoff(path, publication, authorized=True)
+            data = self.io.adopt_staged_package(authorized=True)
+            data = self.mark_user_deferred(data)
+        except Exception:
+            return InstallResult("HANDOFF_RECOVERY_REQUIRED")
+        # Persist the safe default BEFORE opening a modal dialog.
+        try:
+            accepted = self.ui.offer_reboot(publication) is True
+        except Exception:
+            accepted = False
+        if not accepted:
+            return InstallResult(USER_REBOOT_DEFERRED)
+        result = self.request_interactive_reboot(release)
+        if result.status not in (REBOOT_REQUEST_ACCEPTED, REBOOT_REQUEST_UNKNOWN):
+            self.ui.notify("No es seguro reiniciar ahora. Actualización preparada para el próximo reinicio.")
+        return result
+
+    def mark_user_deferred(self, data):
+        require(
+            self.journal.read() == data and data["phase"] == tx.STAGED,
+            "INVALID_USER_STAGE_CONTEXT",
+        )
+        updated = dict(data, reason=USER_REBOOT_DEFERRED)
+        self.journal.validate(updated)
+        state.atomic_write_state(self.journal.path, updated)
+        return self.journal.read()
+
+    def request_interactive_reboot(self, release):
+        publication = release.publication
+        with activity.maintenance_exclusion(self.library_lock, self.pvr_lock) as exclusion:
+            if not exclusion.allowed:
+                return InstallResult(exclusion.status)
+            data = self.journal.read()
+            require(
+                data["phase"] == tx.STAGED and data["reason"] == USER_REBOOT_DEFERRED,
+                "INVALID_USER_REBOOT_CONTEXT",
+            )
+            observed = activity_status(self.explicit_activity_check)
+            if observed != activity.IDLE:
+                return InstallResult(observed)
+            readiness = self.check_reboot_readiness()
+            if readiness.status != "REBOOT_READY":
+                return readiness
+            refreshed = self.refresh_authorization(release)
+            if refreshed.status != "AUTHORIZED":
+                return refreshed
+            if not self.check_storage(publication):
+                return InstallResult("DEFERRED_STORAGE_SPACE")
+            if not space_allowed(self.flash_check, publication):
+                return InstallResult("DEFERRED_FLASH_SPACE")
+            require(self.io.decision() == "RECOVER_STAGED_PACKAGE", "STAGED_PACKAGE_NOT_CONFIRMED")
+            observed = activity_status(self.explicit_activity_check)
+            if observed != activity.IDLE:
+                return InstallResult(observed)
+            readiness = self.check_reboot_readiness()
+            if readiness.status != "REBOOT_READY":
+                return readiness
+            data = self.journal.advance(
+                tx.STAGED, tx.REBOOT_PENDING, REBOOT_REQUEST_INTENT,
+                authorized=True,
+            )
+            # Never repeat an ambiguous request. A definite rejection returns
+            # to a durable waiting state without deleting the prepared TAR.
+            try:
+                if activity_status(self.explicit_activity_check) != activity.IDLE:
+                    outcome = REJECTED
+                elif self.check_reboot_readiness().status != "REBOOT_READY":
+                    outcome = REJECTED
+                else:
+                    outcome = self.request_reboot()
+            except Exception:
+                outcome = UNKNOWN
+            if outcome == REJECTED:
+                current = self.journal.read()
+                require(current == data, "REBOOT_JOURNAL_CONTEXT_CHANGED")
+                if self.native_shutdown_uncertain():
+                    self.persist_reboot_result(data["transaction_id"], REBOOT_REQUEST_UNKNOWN)
+                    return InstallResult(REBOOT_REQUEST_UNKNOWN)
+                # The request is known not to have been accepted.
+                self.journal.defer_rejected_user_reboot(data, authorized=True)
+                return InstallResult(USER_REBOOT_DEFERRED)
+            reason = REBOOT_REQUEST_ACCEPTED if outcome == ACCEPTED else REBOOT_REQUEST_UNKNOWN
+            self.persist_reboot_result(data["transaction_id"], reason)
+            return InstallResult(reason)
 
     def check_reboot_readiness(self):
 

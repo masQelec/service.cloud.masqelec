@@ -511,6 +511,17 @@ class FirmwareResume:
 
             return self.resume_post_boot()
 
+        if (
+            data["phase"] == tx.STAGED
+            and data["reason"] == install.USER_REBOOT_DEFERRED
+        ):
+            require(decision == "RECOVER_STAGED_PACKAGE", "INVALID_DEFERRED_STAGE")
+            if self.shutdown_allows_recovery():
+                refreshed = self.installer.refresh_authorization(self.journal.publication(data))
+                if refreshed.status == "RELEASE_SUPERSEDED":
+                    return ResumeResult(refreshed.status)
+            return ResumeResult(WAITING_REBOOT, install.USER_REBOOT_DEFERRED)
+
         if data["phase"] in PRE_REQUEST_PHASES:
 
             require(

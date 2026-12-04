@@ -545,6 +545,13 @@ class FirmwareEnvironment:
             self.abort_requested,
         )
 
+    def check_explicit_activity(self):
+        return activity.check_activity(
+            self.rpc_call, self.condition_visible,
+            lambda: policy.USER_IDLE_SECONDS,
+            self.api_get, self.abort_requested,
+        )
+
     def check_reboot(self):
 
         try:

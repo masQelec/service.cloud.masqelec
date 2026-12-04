@@ -60,6 +60,7 @@ def _build_cycle(
     production_bootstrap=None,
     production_reboot=False,
     ui=None,
+    explicit_activity_check=None,
 ):
 
     require(
@@ -219,6 +220,9 @@ def _build_cycle(
         refresh_release=fetch,
         request_reboot=request_callback,
         reboot_check=reboot_check,
+        ui=ui,
+        explicit_activity_check=explicit_activity_check,
+        download_consent=consent,
     )
 
     verifier = post.FirmwarePostBoot(
@@ -375,4 +379,5 @@ def build_production_cycle(
         production_bootstrap=initial,
         production_reboot=True,
         ui=FirmwareUI(xbmcgui),
+        explicit_activity_check=env.check_explicit_activity,
     )
