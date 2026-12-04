@@ -452,7 +452,10 @@ class ExternalDBusReader:
             if journal.read() != data:
                 return install.UNKNOWN
             fd = journal.manager._lock_fd
-            digest = hashlib.sha256(state.read_private_file(journal.path)).hexdigest()
+            raw = state.read_private_file(journal.path)
+            if state.decode_state(raw) != data:
+                return install.UNKNOWN
+            digest = hashlib.sha256(raw).hexdigest()
             result = subprocess.run(
                 ["/usr/bin/python3", "-I", "-B",
                  str(Path(__file__).resolve().with_name("firmware_dbus_helper.py")),

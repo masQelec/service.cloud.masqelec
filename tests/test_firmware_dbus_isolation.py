@@ -31,6 +31,7 @@ class ExternalDBusTests(unittest.TestCase):
 
     def test_external_reader_delegates_once(self):
         journal = Mock(spec=tx.FirmwareTransaction)
+        journal.manager = Mock()
         journal.manager.laboratory = False
         journal.read.return_value = {
             "phase": tx.REBOOT_PENDING,

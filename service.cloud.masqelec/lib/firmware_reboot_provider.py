@@ -153,10 +153,15 @@ class LogindRebootRequest:
             return install.REJECTED
 
         if isinstance(self.reader, reboot.ExternalDBusReader):
-            if self.journal.read() != data or self.aborted():
-                return install.REJECTED
-            self.attempted_transactions.add(transaction_id)
-            return self.reader.request(self.journal, data)
+            try:
+                if self.journal.read() != data:
+                    return install.UNKNOWN
+                if self.aborted():
+                    return install.REJECTED
+                self.attempted_transactions.add(transaction_id)
+                return self.reader.request(self.journal, data)
+            except Exception:
+                return install.UNKNOWN
 
         bus = None
 

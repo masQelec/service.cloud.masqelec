@@ -43,6 +43,9 @@ def request(fd, digest, parent_pid):
             return install.UNKNOWN
     finally:
         os.close(other)
+    # A separate lock holder is insufficient: this descriptor must
+    # itself share the locked open file description.
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     manager._lock_fd = fd
     manager.require_lock()
     journal = tx.FirmwareTransaction(
@@ -80,6 +83,8 @@ def request(fd, digest, parent_pid):
         if not decision.allowed:
             return install.REJECTED
         if not authorized():
+            return install.UNKNOWN
+        if os.getppid() != parent_pid:
             return install.UNKNOWN
         response = bus.call_blocking(
             str(owner), reboot.LOGIN_PATH, reboot.LOGIN_IFACE,
