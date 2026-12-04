@@ -32,3 +32,7 @@ account2.conf
 # Private, local operator test outputs
 *.coverage
 coverage.xml
+
+# Private firmware signing material
+*.key
+*private*.pem

@@ -160,11 +160,67 @@ def update_pvr():
         )
 
         log_utils.write_log(
-            "[pvr] status={} steps={} failures={} deferred={}".format(
-                status, steps, failures, deferred
-            ),
-            "WARNING" if status != "OK" else "INFO",
+            "[PVR] Mantenimiento: " + status,
+            "INFO" if status == "OK" else "WARNING",
         )
+
+        labels = {
+            "credentials": "Credenciales",
+            "playlist": "Playlist",
+            "xmltv_settings": "XMLTV",
+            "tvheadend_update": "Tvheadend",
+            "tvheadend_config": "Configuración",
+            "health": "Salud",
+            "recovery": "Recuperación",
+            "pending_transaction": "Transacción pendiente",
+            "recovered_transaction": "Transacción recuperada",
+        }
+
+        common = ("credentials", "playlist", "xmltv_settings")
+
+        grouped = all(
+            steps.get(name) == "UNCHANGED"
+            and name not in failures
+            and name not in deferred
+            for name in common
+        )
+
+        if grouped:
+            log_utils.write_log(
+                "[PVR] Credenciales, playlist y XMLTV: UNCHANGED",
+                "INFO",
+            )
+
+        for name, result in steps.items():
+            if grouped and name in common:
+                continue
+
+            level = (
+                "ERROR" if name in failures
+                else "WARNING" if name in deferred
+                else "INFO"
+            )
+
+            log_utils.write_log(
+                "[PVR] {}: {}".format(
+                    labels.get(name, name), result
+                ),
+                level,
+            )
+
+        for name in failures:
+            if name not in steps:
+                log_utils.write_log(
+                    "[PVR] Fallo: " + labels.get(name, name),
+                    "ERROR",
+                )
+
+        for name in deferred:
+            if name not in steps:
+                log_utils.write_log(
+                    "[PVR] Aplazado: " + labels.get(name, name),
+                    "WARNING",
+                )
 
         return {
             "status": status,

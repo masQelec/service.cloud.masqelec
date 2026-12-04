@@ -26,7 +26,7 @@ def _is_root():
 
 def _get_role():
     """Standalone systemd Python cannot import Kodi's xbmcvfs."""
-    from tools import rclone_two_mount_real_oauth_grouped_preflight as role_probe
+    from lib import rclone_two_mount_standalone_role as role_probe
     return role_probe._read_role_standalone()
 
 

@@ -3,8 +3,9 @@
 service.py — Flujo por fases + control de hilos (Kodi 20/21 Omega compatible)
 
 Fase 1 (bloqueante y SIEMPRE): start_cloud_storage()
-Fase 2 (secuencial): auto_update, update_library, update_pvr (uno tras otro)
-Tareas periódicas (ajustables por settings):
+Fase 2 (secuencial): mantenimiento inicial de biblioteca y configuracion
+Tareas periódicas:
+  - Firmware: gestion exclusiva del director Cloud.
   - UpdateLibrary (silencioso) cada X horas si inactivo, con red y montajes OK.
   - CleanLibrary  (silencioso) cada Y horas si inactivo, con red y montajes OK.
 
@@ -43,7 +44,7 @@ from lib import log_utils
 from lib import jsonrpc_utils
 from lib import rclone_utils
 from lib.cloud_storage import start_cloud_storage
-from lib.updater import update_system
+from lib import firmware_service
 from lib.update_library import update_library
 from lib.update_pvr import update_pvr
 from lib.jsonrpc_utils import get_library_stats, get_installed_addons_filtered, format_addons_for_log
@@ -144,16 +145,21 @@ class StoppableWorker(threading.Thread):
         self._monitor   = monitor
         self._interval  = max(0, int(interval))
         self._run_once  = bool(run_once)
+        self.first_tick_done = threading.Event()
 
     def run(self):
         log(
             f"Hilo '{self.name}' iniciado "
-            f"(run_once={self._run_once}, intervalo={self._interval}s)"
+            f"(run_once={self._run_once}, intervalo={self._interval}s)",
+            "DEBUG",
         )
         try:
             while not self._monitor.abortRequested():
                 try:
-                    self._target_fn()
+                    try:
+                        self._target_fn()
+                    finally:
+                        self.first_tick_done.set()
                 except Exception:
                     log(
                         f"Error en hilo '{self.name}':\n{traceback.format_exc()}",
@@ -168,7 +174,7 @@ class StoppableWorker(threading.Thread):
                 if self._interval > 0 and self._monitor.waitForAbort(self._interval):
                     break
         finally:
-            log(f"Hilo '{self.name}' finalizado")
+            log(f"Hilo '{self.name}' finalizado", "DEBUG")
 
 def log(msg, level="INFO"):
     log_utils.write_log(msg, level)
@@ -474,39 +480,54 @@ def _client_verify_db_vs_fs() -> dict:
 
 # ---------- Subida de log post-workers ----------
 def _upload_log(n: str, nwid: str, id_device: str, eth0: str, wlan0: str):
+    snapshot = None
+
     try:
-        error_or_warning_found = False
-        if os.path.exists(LOG_FILE):
-            with open(LOG_FILE, 'r', encoding='utf-8', errors='replace') as f:
-                for line in f:
-                    if '[ERROR]' in line: #or '[WARNING]' in line:
-                        error_or_warning_found = True
-                        break
+        snapshot = log_utils.create_log_snapshot()
+
+        if snapshot is None:
+            log("[Log] Sin archivo para enviar")
+            return
+
+        with open(snapshot, "r", encoding="utf-8", errors="replace") as f:
+            error_found = any("[ERROR]" in line for line in f)
 
         destination_filename = f"{n}_{nwid}_{id_device}_{eth0}_{wlan0}_service.log"
-        log("Subiendo log al remoto: " f"log:masqelec/log/{destination_filename}")
-        ok = rclone_utils.copy_to_tmp_then_move_remote(
-            LOG_FILE, "log", f"masqelec/log/{destination_filename}"
-        )
-        if ok:
-            log("Log subido correctamente vía rclone.")
-        else:
-            log("No se pudo subir el log a través de rclone.", "ERROR")
 
-        if error_or_warning_found:
-            network_info = f"Dispositivo: {n}_{nwid}_{id_device}_{eth0}_{wlan0}"
-            ok = utils.telegram_send_log_with_summary_if_problem(
-                LOG_FILE, destination_filename, network_info
-            )
-            if ok:
-                log("Telegram: log enviado.", "INFO")
-            else:
-                log("Telegram: no se pudo enviar.", "WARNING")
+        ok = rclone_utils.copy_to_tmp_then_move_remote(
+            snapshot,
+            "log",
+            f"masqelec/log/{destination_filename}",
+        )
+
+        if ok:
+            log("[Log] Envío completado")
         else:
-            log("No se han encontrado errores ni advertencias en el log.", "INFO")
+            log("[Log] No se pudo enviar el informe", "ERROR")
+
+        if error_found:
+            network_info = f"Dispositivo: {n}_{nwid}_{id_device}_{eth0}_{wlan0}"
+
+            ok = utils.telegram_send_log_with_summary_if_problem(
+                snapshot, destination_filename, network_info
+            )
+
+            if ok:
+                log("[Telegram] Informe enviado")
+            else:
+                log("[Telegram] Error de envío", "WARNING")
+        else:
+            log("[Log] Informe sin errores")
 
     except Exception:
-        log(f"upload_log fallido:\n{traceback.format_exc()}", "ERROR")
+        log(f"[Log] Error de envío:\\n{traceback.format_exc()}", "ERROR")
+
+    finally:
+        if snapshot is not None:
+            try:
+                os.unlink(snapshot)
+            except OSError:
+                pass
 
 # Primera ejecución y reintento diferido cuando Kodi está reproduciendo.
 # Hasta activar los gates de release, tick devuelve DISABLED sin IO.
@@ -605,23 +626,6 @@ def _fix_settings_wrapper():
     except Exception:
         log(f"Fallo en fix_settings:\n{traceback.format_exc()}", "WARNING")
 
-def _update_system_wrapper():
-    try:
-        enabled = _get_bool_setting("auto_update", True)
-        if enabled:
-            if not utils.kodi_is_idle(min_idle_secs=300):
-                log(
-                    "Omitiendo actualización automática: "
-                    "Kodi no está inactivo el tiempo suficiente.",
-                    "INFO",
-                )
-                return
-            log("Actualización automática habilitada y Kodi inactivo -> update_system()")
-            update_system()
-        else:
-            log("Actualización automática desactivada")
-    except Exception:
-        log(f"Fallo en update_system:\n{traceback.format_exc()}", "ERROR")
 
 def _update_library_wrapper():
     global _last_update_ts
@@ -1088,7 +1092,6 @@ def run_service():
 
     oneshot_sequence = [
         ("fix_settings_once",   _fix_settings_wrapper),
-        ("auto_update_once",    _update_system_wrapper),
         ("library_update_once", _update_library_wrapper),
         ("startup_maintenance", _startup_maintenance_wrapper),
     ]
@@ -1100,12 +1103,10 @@ def run_service():
             log(f"Abort solicitado antes de ejecutar '{name}'")
             break
         try:
-            log(f"Iniciando one-shot: {name}")
             t = StoppableWorker(name, fn, monitor, run_once=True)
             t.start()
             while t.is_alive() and not monitor.abortRequested():
                 monitor.waitForAbort(0.25)
-            log(f"Finalizado one-shot: {name}")
         except Exception:
             log(f"No se pudo ejecutar one-shot '{name}':\n{traceback.format_exc()}", "ERROR")
 
@@ -1155,16 +1156,6 @@ def run_service():
     except Exception:
         log("No se pudo obtener el listado de addons para añadir al log", "ERROR")
 
-    try:
-        _upload_log(
-            n or         "no_name",
-            nwid or      "no_networks",
-            id_device or "no_device_id",
-            eth0 or      "unknown_mac",
-            wlan0 or     "unknown_mac",
-        )
-    except Exception:
-        log("upload_log (post-one-shots) falló:\n" f"{traceback.format_exc()}", "ERROR")
 
     workers_periodic = [
         StoppableWorker("periodic_clean_tick", _periodic_clean_worker, monitor, interval=CHECK_TICK_SECS),
@@ -1173,11 +1164,69 @@ def run_service():
         StoppableWorker("periodic_rclone_v2_oauth", _rclone_v2_oauth_worker, monitor, interval=3600),
         StoppableWorker("periodic_rclone_token_tick", rclone_token_sync.tick, monitor, interval=CHECK_TICK_SECS),
     ]
+    firmware_thread = None
+    try:
+        firmware_thread = (
+            firmware_service.create_firmware_worker(
+                monitor=monitor,
+                library_lock=_LIBRARY_LOCK,
+                pvr_lock=_PVR_LOCK,
+                logger=log,
+                worker_factory=StoppableWorker,
+            )
+        )
+
+        if firmware_thread is not None:
+            workers_periodic.append(firmware_thread)
+
+    except Exception:
+        log(
+            "No se pudo preparar el trabajador de firmware:\n"
+            + traceback.format_exc(),
+            "ERROR",
+        )
+
     for w in workers_periodic:
         try:
             w.start()
         except Exception:
             log(f"No se pudo iniciar el worker '{w.name}':\n{traceback.format_exc()}", "ERROR")
+
+
+    if not monitor.abortRequested():
+        log("[Servicio] Trabajadores periódicos iniciados")
+
+        # Capturar el primer resultado sin retrasar
+        # indefinidamente el informe de arranque.
+        if firmware_thread is not None:
+            deadline = time.monotonic() + 5.0
+
+            while not firmware_thread.first_tick_done.is_set():
+                if monitor.abortRequested():
+                    break
+
+                remaining = deadline - time.monotonic()
+
+                if remaining <= 0:
+                    log("[Firmware] Primera comprobación en curso")
+                    break
+
+                if monitor.waitForAbort(min(0.1, remaining)):
+                    break
+
+        if not monitor.abortRequested():
+            log("[Servicio] Inicialización finalizada")
+            log("[Log] Enviando informe de arranque")
+            try:
+                _upload_log(
+                    n or         "no_name",
+                    nwid or      "no_networks",
+                    id_device or "no_device_id",
+                    eth0 or      "unknown_mac",
+                    wlan0 or     "unknown_mac",
+                )
+            except Exception:
+                log("upload_log (post-one-shots) falló:\n" f"{traceback.format_exc()}", "ERROR")
 
     while not monitor.abortRequested():
         if monitor.waitForAbort(SLEEP_INTERVAL_SECS):

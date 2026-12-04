@@ -53,8 +53,16 @@ def _valid_number(value):
     )
 
 
-def evaluate_tvh_activity(data):
+def evaluate_tvh_activity(
+    data, *, dvr_guard_seconds=DVR_GUARD_SECONDS
+):
     """Evalua una respuesta de status/activity."""
+
+    if (
+        type(dvr_guard_seconds) is not int
+        or not DVR_GUARD_SECONDS <= dvr_guard_seconds <= 86400
+    ):
+        return _unknown()
 
     if not isinstance(data, dict):
         return _unknown()
@@ -92,7 +100,7 @@ def evaluate_tvh_activity(data):
                 DEFERRED_RECORDING
             )
 
-        if remaining <= DVR_GUARD_SECONDS:
+        if remaining <= dvr_guard_seconds:
             return ActivityDecision(
                 DEFERRED_UPCOMING_RECORDING
             )
@@ -384,7 +392,10 @@ def _schedule_near(now, schedule, after):
     return False
 
 
-def check_legacy_activity(api_get, now=None):
+def check_legacy_activity(
+    api_get, now=None, *,
+    dvr_guard_seconds=DVR_GUARD_SECONDS,
+):
 
     """Proteccion legacy de solo lectura.
 
@@ -392,6 +403,12 @@ def check_legacy_activity(api_get, now=None):
     del grabber. La parada ordenada sigue siendo
     obligatoria.
     """
+
+    if (
+        type(dvr_guard_seconds) is not int
+        or not DVR_GUARD_SECONDS <= dvr_guard_seconds <= 86400
+    ):
+        return _unknown()
 
     try:
 
@@ -459,7 +476,7 @@ def check_legacy_activity(api_get, now=None):
                     DEFERRED_RECORDING
                 )
 
-            if remaining <= DVR_GUARD_SECONDS:
+            if remaining <= dvr_guard_seconds:
                 return ActivityDecision(
                     DEFERRED_UPCOMING_RECORDING
                 )
@@ -525,7 +542,10 @@ def check_legacy_activity(api_get, now=None):
         return _unknown()
 
 
-def check_activity(rpc_call, api_get):
+def check_activity(
+    rpc_call, api_get, *,
+    dvr_guard_seconds=DVR_GUARD_SECONDS,
+):
     """Comprueba Kodi y Tvheadend sin modificar servicios.
 
     api_get utiliza el contrato existente de
@@ -548,11 +568,17 @@ def check_activity(rpc_call, api_get):
 
         if ok is False and code == 404:
 
-            tvh = check_legacy_activity(api_get)
+            tvh = check_legacy_activity(
+                api_get,
+                dvr_guard_seconds=dvr_guard_seconds,
+            )
 
         elif ok is True and code == 200:
 
-            tvh = evaluate_tvh_activity(data)
+            tvh = evaluate_tvh_activity(
+                data,
+                dvr_guard_seconds=dvr_guard_seconds,
+            )
 
         else:
 
