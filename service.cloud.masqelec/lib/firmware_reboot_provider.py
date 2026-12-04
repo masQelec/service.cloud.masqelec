@@ -46,7 +46,7 @@ class LogindRebootRequest:
         if not (
             isinstance(
                 reader,
-                reboot.DBusReadOnly,
+                (reboot.DBusReadOnly, reboot.ExternalDBusReader),
             )
             and callable(abort_requested)
         ):
@@ -150,6 +150,11 @@ class LogindRebootRequest:
 
         if self.aborted():
 
+            return install.REJECTED
+
+        if isinstance(self.reader, reboot.ExternalDBusReader):
+            # Until the external irreversible request protocol is validated,
+            # keep the verified package for the next ordinary reboot.
             return install.REJECTED
 
         bus = None

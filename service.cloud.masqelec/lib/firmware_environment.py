@@ -480,7 +480,7 @@ class FirmwareEnvironment:
         self.identity_reader = identity_reader
 
         self.reboot_reader = (
-            reboot.DBusReadOnly()
+            reboot.ExternalDBusReader()
             if reboot_reader is None
             else reboot_reader
         )

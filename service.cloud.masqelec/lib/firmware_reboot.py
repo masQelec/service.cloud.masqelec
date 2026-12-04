@@ -412,6 +412,33 @@ class DBusReadOnly:
             return RebootDecision(UNAVAILABLE)
 
 
+class ExternalDBusReader:
+    """Fixed isolated helper; no dbus import in the Kodi interpreter."""
+
+    def decision(self):
+        import subprocess
+        from pathlib import Path
+
+        try:
+            result = subprocess.run(
+                ["/usr/bin/python3", "-I", "-B",
+                 str(Path(__file__).resolve().with_name("firmware_dbus_helper.py"))],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+            )
+            if result.returncode == 0:
+                for status in (READY, PENDING, DENIED, INHIBITED, BUSY, UNAVAILABLE):
+                    if result.stdout == (status + "\n").encode("ascii"):
+                        return RebootDecision(status)
+        except Exception:
+            pass
+        return RebootDecision(UNAVAILABLE)
+
+
 class RebootAdapter:
 
     """Clasificacion de resultados en laboratorio.
