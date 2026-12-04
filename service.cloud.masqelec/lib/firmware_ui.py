@@ -21,6 +21,7 @@ class FirmwareUI:
             "¿Desea descargar la actualización?",
             nolabel="Más tarde",
             yeslabel="Descargar",
+            defaultbutton=self.gui.DLG_YESNO_NO_BTN,
         ) is True
 
     def offer_reboot(self, publication):
@@ -31,6 +32,7 @@ class FirmwareUI:
             "¿Desea reiniciar ahora?",
             nolabel="Más tarde",
             yeslabel="Reiniciar ahora",
+            defaultbutton=self.gui.DLG_YESNO_NO_BTN,
         ) is True
 
     def begin_download(self, publication):

@@ -215,6 +215,9 @@ class FirmwareCycle:
             elif recovered.reason == "FAILED":
                 self.ui.notify("No se ha podido verificar la actualización de KodiELEC.")
 
+        if recovered.status == resume.TRANSACTION_ARCHIVED:
+            self.preparer.registry.cleanup_completed(self.journal)
+
         if recovered.status in (
             resume.CANDIDATE_RECOVERED,
             resume.TRANSACTION_ARCHIVED,
@@ -243,6 +246,8 @@ class FirmwareCycle:
                 else policy.INSTALL_CHECK_SECONDS,
             )
 
+        # Recover consumed candidate records before another network transfer.
+        self.preparer.registry.cleanup_completed(self.journal)
         return self.discover()
 
     def install_pending(self):

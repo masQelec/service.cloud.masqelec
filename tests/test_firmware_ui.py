@@ -25,6 +25,7 @@ class FirmwareUITest(unittest.TestCase):
     def test_reboot_decline(self):
         self.gui.Dialog.return_value.yesno.return_value = False
         self.assertFalse(self.ui.offer_reboot(self.release))
+        self.assertEqual(self.gui.Dialog.return_value.yesno.call_args.kwargs['defaultbutton'], self.gui.DLG_YESNO_NO_BTN)
 
     def test_progress_throttled_and_never_100_before_verification(self):
         self.ui.begin_download(self.release)

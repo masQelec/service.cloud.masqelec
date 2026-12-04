@@ -88,6 +88,14 @@ class FirmwareCandidateTests(unittest.TestCase):
             authorized=True,
         )
 
+    def test_missing_candidate_without_history_is_preserved(self):
+        directory, path = self.make_ready()
+        path.unlink()
+        directory.rmdir()
+        journal = tx.FirmwareTransaction(self.manager, "Amlogic-ng.arm", b"test")
+        self.assertEqual(self.registry.cleanup_completed(journal), ())
+        self.assertEqual(self.registry.read(directory.name)["phase"], candidates.READY)
+
     def test_create_registered_candidate(self):
 
         directory = self.create()

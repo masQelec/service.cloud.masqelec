@@ -668,6 +668,59 @@ class CandidateRegistry:
 
         return "CANDIDATE_REMOVED"
 
+    def cleanup_completed(self, journal):
+        """Retire only empty or absent candidates backed by verified history."""
+        from lib import firmware_transaction as tx
+
+        self.require_context()
+        require(isinstance(journal, tx.FirmwareTransaction)
+                and journal.manager is self.manager,
+                "INVALID_HISTORY_CONTEXT")
+        history = self.manager.state / "history"
+        if not os.path.lexists(history):
+            return ()
+        storage.validate_directory(history, private=True)
+        inventory = self.inventory()
+        removed = []
+        for entry in sorted(history.iterdir()):
+            if entry.suffix != ".json" or not tx.validate_uuid(entry.stem):
+                continue
+            try:
+                raw = state.decode_state(state.read_private_file(entry))
+                if not isinstance(raw, dict):
+                    continue
+                name = raw.get("candidate")
+                if not isinstance(name, str) or inventory.get(name) not in (READY, DISPOSABLE):
+                    continue
+                if raw.get("phase") != tx.COMPLETED:
+                    continue
+                data = journal.validate(raw)
+                require(data["transaction_id"] == entry.stem
+                        and data["reason"] == "FIRMWARE_AND_SERVICES_VERIFIED",
+                        "INVALID_COMPLETED_HISTORY")
+                self.protect_active_transaction(name)
+                record = self.read(name)
+                publication = journal.publication(data).publication
+                require(record["kind"] == "package"
+                        and record["filename"] == publication.package.filename,
+                        "HISTORY_CANDIDATE_MISMATCH")
+                directory = self.manager.workspace / name
+                if os.path.lexists(directory):
+                    _, files = self.inspect_entries(record)
+                    require(not files, "COMPLETED_CANDIDATE_NOT_EMPTY")
+                self.manager.require_lock()
+                self.protect_active_transaction(name)
+                require(self.read(name) == record, "CANDIDATE_RECORD_CHANGED")
+                if record["phase"] == READY:
+                    record["phase"] = DISPOSABLE
+                    state.atomic_write_state(self.record_path(name), record)
+                if self.cleanup(name, authorized=True) == "CANDIDATE_REMOVED":
+                    removed.append(name)
+                    inventory.pop(name, None)
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return tuple(removed)
+
     def cleanup_inactive(self):
 
         self.require_context()
