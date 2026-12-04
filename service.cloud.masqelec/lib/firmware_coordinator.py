@@ -59,6 +59,7 @@ def _build_cycle(
     initialize_registry=False,
     production_bootstrap=None,
     production_reboot=False,
+    ui=None,
 ):
 
     require(
@@ -156,6 +157,14 @@ def _build_cycle(
             abort_requested=abort_requested,
         )
 
+    if not laboratory:
+        require(ui is not None, "PRODUCTION_FIRMWARE_UI_REQUIRED")
+
+    consent = None
+    if ui is not None:
+        from lib import firmware_consent
+        consent = firmware_consent.DownloadConsent(journal, ui)
+
     def download(
         release,
         local_identity,
@@ -167,21 +176,38 @@ def _build_cycle(
             "DOWNLOAD_TARGET_MISMATCH",
         )
 
-        return transport.download_package(
-            manager,
-            transport_provider,
-            release,
-            trusted_public_key,
-            local_identity,
-            addon_version,
-            authorized=True,
-            abort_requested=abort_requested,
-        )
+        if ui is not None:
+            try:
+                ui.begin_download(release.publication)
+            except Exception:
+                pass
+            transport_provider.package_progress = ui.update_download
+
+        try:
+            return transport.download_package(
+                manager,
+                transport_provider,
+                release,
+                trusted_public_key,
+                local_identity,
+                addon_version,
+                authorized=True,
+                abort_requested=abort_requested,
+            )
+        except Exception:
+            if ui is not None and not abort_requested():
+                ui.notify("No se ha podido descargar o verificar la actualización.")
+            raise
+        finally:
+            if ui is not None:
+                transport_provider.package_progress = None
+                ui.close_download()
 
     preparer = prepare.FirmwarePrepare(
         journal,
         download_provider=download,
         abort_requested=abort_requested,
+        download_consent=consent,
     )
 
     installer = install.FirmwareInstaller(
@@ -319,6 +345,9 @@ def build_production_cycle(
 
     manager.initialize()
 
+    import xbmcgui
+    from lib.firmware_ui import FirmwareUI
+
     provider = transport.GitHubTransport(
         laboratory=False,
     )
@@ -345,4 +374,5 @@ def build_production_cycle(
         initialize_registry=False,
         production_bootstrap=initial,
         production_reboot=True,
+        ui=FirmwareUI(xbmcgui),
     )
