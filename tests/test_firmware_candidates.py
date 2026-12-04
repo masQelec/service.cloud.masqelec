@@ -564,6 +564,37 @@ class FirmwareCandidateIntegrationTests(
                 downloaded.path.exists()
             )
 
+    def test_completed_history_retires_only_consumed_candidate(self):
+        lab = tx_tests.FirmwareTransactionTests()
+        self.addCleanup(lab.doCleanups)
+        lab.setUp()
+        registry = candidates.CandidateRegistry(lab.manager)
+        directory = registry.create("package", lab.path.name)
+        destination = directory / lab.path.name
+        lab.path.rename(destination)
+        registry.mark_ready(directory.name)
+        data = lab.journal.begin(destination, lab.release, tx.read_boot_id(), authorized=True)
+        for previous, following in (
+            (tx.VERIFIED, tx.HANDOFF_INTENT),
+            (tx.HANDOFF_INTENT, tx.STAGED),
+            (tx.STAGED, tx.REBOOT_PENDING),
+            (tx.REBOOT_PENDING, tx.POST_BOOT_VERIFY),
+            (tx.POST_BOOT_VERIFY, tx.COMPLETED),
+        ):
+            data = lab.journal.advance(previous, following, "FIRMWARE_AND_SERVICES_VERIFIED", authorized=True)
+        history = storage.create_private_directory(lab.manager.state / "history")
+        state.atomic_write_state(history / (data["transaction_id"] + ".json"), data, create=True)
+        self.assertEqual(registry.cleanup_completed(lab.journal), ())
+        lab.journal.path.unlink()
+        self.assertEqual(registry.cleanup_completed(lab.journal), ())
+        self.assertTrue(destination.exists())
+        destination.unlink()
+        directory.rmdir()
+        self.assertEqual(registry.cleanup_completed(lab.journal), (directory.name,))
+        self.assertFalse(registry.record_path(directory.name).exists())
+        self.assertTrue((history / (data["transaction_id"] + ".json")).exists())
+        self.assertEqual(registry.cleanup_completed(lab.journal), ())
+
     def test_active_transaction_protected(self):
 
         lab = tx_tests.FirmwareTransactionTests()
