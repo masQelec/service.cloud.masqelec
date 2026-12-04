@@ -439,6 +439,41 @@ class ExternalDBusReader:
         return RebootDecision(UNAVAILABLE)
 
 
+    def request(self, journal, data):
+        """Pass the already-held flock to the child, never reacquire it."""
+        import hashlib
+        import os
+        import subprocess
+        from pathlib import Path
+        from lib import firmware_state as state
+
+        try:
+            journal.manager.require_lock()
+            if journal.read() != data:
+                return install.UNKNOWN
+            fd = journal.manager._lock_fd
+            digest = hashlib.sha256(state.read_private_file(journal.path)).hexdigest()
+            result = subprocess.run(
+                ["/usr/bin/python3", "-I", "-B",
+                 str(Path(__file__).resolve().with_name("firmware_dbus_helper.py")),
+                 "request", str(fd), digest, str(os.getpid())],
+                pass_fds=(fd,),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=25,
+                check=False,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+            )
+            if result.returncode == 0:
+                for status in (install.ACCEPTED, install.REJECTED, install.UNKNOWN):
+                    if result.stdout == (status + "\n").encode("ascii"):
+                        return status
+        except Exception:
+            pass
+        return install.UNKNOWN
+
+
 class RebootAdapter:
 
     """Clasificacion de resultados en laboratorio.

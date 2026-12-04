@@ -153,9 +153,10 @@ class LogindRebootRequest:
             return install.REJECTED
 
         if isinstance(self.reader, reboot.ExternalDBusReader):
-            # Until the external irreversible request protocol is validated,
-            # keep the verified package for the next ordinary reboot.
-            return install.REJECTED
+            if self.journal.read() != data or self.aborted():
+                return install.REJECTED
+            self.attempted_transactions.add(transaction_id)
+            return self.reader.request(self.journal, data)
 
         bus = None
 

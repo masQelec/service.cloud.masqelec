@@ -29,7 +29,7 @@ class ExternalDBusTests(unittest.TestCase):
             run.side_effect = subprocess.TimeoutExpired("probe", 15)
             self.assertEqual(reader.decision().status, reboot.UNAVAILABLE)
 
-    def test_external_reader_does_not_send_reboot_yet(self):
+    def test_external_reader_delegates_once(self):
         journal = Mock(spec=tx.FirmwareTransaction)
         journal.manager.laboratory = False
         journal.read.return_value = {
@@ -41,4 +41,7 @@ class ExternalDBusTests(unittest.TestCase):
         reader = reboot.ExternalDBusReader()
         with patch.object(policy, "RUNTIME_ENABLED", True), patch.object(tx, "read_boot_id", return_value="boot"), patch.object(reader, "decision", return_value=reboot.RebootDecision(reboot.READY)):
             adapter = provider.LogindRebootRequest(journal, reader=reader, abort_requested=lambda: False)
-            self.assertEqual(adapter.request(), install.REJECTED)
+            with patch.object(reader, "request", return_value=install.ACCEPTED) as request:
+                self.assertEqual(adapter.request(), install.ACCEPTED)
+                self.assertEqual(adapter.request(), install.UNKNOWN)
+                request.assert_called_once_with(journal, journal.read.return_value)
