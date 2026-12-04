@@ -63,6 +63,7 @@ class FirmwareCycle:
         addon_version_provider,
         abort_requested,
         clock=time.monotonic,
+        ui=None,
     ):
 
         require(
@@ -90,6 +91,7 @@ class FirmwareCycle:
             "RECOVERY_INSTALLER_CONTEXT_MISMATCH",
         )
 
+        self.ui = ui
         self.journal = journal
         self.manager = journal.manager
 
@@ -207,6 +209,12 @@ class FirmwareCycle:
             "INVALID_RECOVERY_RESULT",
         )
 
+        if self.ui is not None and recovered.status == resume.TRANSACTION_ARCHIVED:
+            if recovered.reason == "COMPLETED":
+                self.ui.notify("KodiELEC actualizado y verificado correctamente.")
+            elif recovered.reason == "FAILED":
+                self.ui.notify("No se ha podido verificar la actualización de KodiELEC.")
+
         if recovered.status in (
             resume.CANDIDATE_RECOVERED,
             resume.TRANSACTION_ARCHIVED,
@@ -231,6 +239,8 @@ class FirmwareCycle:
             return CycleResult(
                 recovered.status,
                 recovered.reason,
+                300 if recovered.reason == install.USER_REBOOT_DEFERRED
+                else policy.INSTALL_CHECK_SECONDS,
             )
 
         return self.discover()
@@ -276,6 +286,7 @@ class FirmwareCycle:
         return CycleResult(
             result.status,
             result.detail,
+            300 if result.status in (install.USER_REBOOT_DEFERRED, "DEFERRED_DOWNLOAD_CONSENT") else policy.INSTALL_CHECK_SECONDS,
         )
 
     def discover(self):

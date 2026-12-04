@@ -254,6 +254,7 @@ def _build_cycle(
         identity_provider=identity_provider,
         addon_version_provider=addon_version_provider,
         abort_requested=abort_requested,
+        ui=ui,
     )
 
     # La inicializacion no puede regenerar

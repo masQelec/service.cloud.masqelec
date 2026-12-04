@@ -471,6 +471,9 @@ class FirmwareInstaller:
             )
 
         if self.ui is not None:
+            refreshed = self.refresh_authorization(release)
+            if refreshed.status != "AUTHORIZED":
+                return refreshed
             # Also obtains consent for a candidate inherited from an older addon.
             if self.download_consent is not None and self.download_consent(
                 release, local_identity
@@ -525,7 +528,7 @@ class FirmwareInstaller:
         try:
             self.manager.handoff(path, publication, authorized=True)
             data = self.io.adopt_staged_package(authorized=True)
-            data = self.mark_user_deferred(data)
+            require(data["reason"] == USER_REBOOT_DEFERRED, "USER_STAGE_NOT_PERSISTED")
         except Exception:
             return InstallResult("HANDOFF_RECOVERY_REQUIRED")
         # Persist the safe default BEFORE opening a modal dialog.
@@ -536,7 +539,9 @@ class FirmwareInstaller:
         if not accepted:
             return InstallResult(USER_REBOOT_DEFERRED)
         result = self.request_interactive_reboot(release)
-        if result.status not in (REBOOT_REQUEST_ACCEPTED, REBOOT_REQUEST_UNKNOWN):
+        if result.status == "RELEASE_SUPERSEDED":
+            self.ui.notify("La actualización ha sido retirada.")
+        elif result.status not in (REBOOT_REQUEST_ACCEPTED, REBOOT_REQUEST_UNKNOWN):
             self.ui.notify("No es seguro reiniciar ahora. Actualización preparada para el próximo reinicio.")
         return result
 
