@@ -288,6 +288,12 @@ class FirmwareEnvironmentTests(unittest.TestCase):
             )
         )
 
+    def test_tvheadend_api_relative_path(self):
+        from unittest.mock import Mock
+        api = Mock(return_value=(True, 200, {"version": "test"}, ""))
+        self.assertTrue(env.tvheadend_responding(api))
+        api.assert_called_once_with("serverinfo")
+
     def test_tvheadend_api_failure(self):
 
         self.assertFalse(

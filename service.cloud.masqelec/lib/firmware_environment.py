@@ -382,7 +382,7 @@ def tvheadend_responding(api_get):
 
     try:
 
-        result = api_get("/api/serverinfo")
+        result = api_get("serverinfo")
 
         require(
             type(result) is tuple
