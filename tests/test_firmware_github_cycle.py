@@ -71,6 +71,9 @@ class GitHubCycleTests(unittest.TestCase):
 
         self.timestamp = 1000.0
 
+        self.addon_version = "2.3.11"
+        self.schema = 1
+
         self.identity = version.FirmwareIdentity(
             "21.2.5"
         )
@@ -193,7 +196,7 @@ class GitHubCycleTests(unittest.TestCase):
                 installed_identity_provider=lambda: (
                     self.installed
                 ),
-                addon_version_provider=lambda: "2.3.11",
+                addon_version_provider=lambda: self.addon_version,
                 activity_check=self.activity_check,
                 reboot_check=lambda: (
                     reboot.RebootDecision(
@@ -221,7 +224,19 @@ class GitHubCycleTests(unittest.TestCase):
         self.publication = self.lab.publish(
             target,
             enabled=enabled,
+            schema=self.schema,
         )
+
+        self.assertEqual(
+            self.publication.schema,
+            self.schema,
+        )
+
+        if self.schema == 2:
+
+            self.assertIsNone(
+                self.publication.source_versions
+            )
 
         self.destination = (
             self.manager.update_directory
@@ -524,6 +539,152 @@ class GitHubCycleTests(unittest.TestCase):
         )
 
         self.assert_native_empty()
+
+    def configure_schema2(
+        self,
+        source="21.0",
+        addon_version="2.3.20",
+    ):
+
+        self.schema = 2
+
+        self.addon_version = addon_version
+
+        self.identity = version.FirmwareIdentity(
+            source
+        )
+
+    def assert_schema2_cleanup(self):
+
+        self.assertFalse(
+            self.director.journal.path.exists()
+        )
+
+        self.assert_native_empty()
+
+        self.assertEqual(
+            list(self.manager.workspace.iterdir()),
+            [],
+            "SCHEMA2_CANDIDATE_NOT_CLEANED",
+        )
+
+        with self.manager.locked():
+
+            registry = (
+                self.director.journal.registry.read()
+            )
+
+            self.assertEqual(
+                registry["highest_sequence"],
+                self.publication.release_sequence,
+            )
+
+            self.assertFalse(
+                self.director.journal.registry.package_blocked(
+                    self.publication.package.sha256
+                )
+            )
+
+    def test_schema2_complete_ng_21_0(self):
+
+        self.configure_schema2("21.0")
+
+        self.complete(NG)
+
+        self.assert_schema2_cleanup()
+
+    def test_schema2_complete_ne_21_1(self):
+
+        self.configure_schema2("21.1")
+
+        self.complete(NE)
+
+        self.assert_schema2_cleanup()
+
+    def test_schema2_complete_ng_21_2_3(self):
+
+        self.configure_schema2("21.2.3")
+
+        self.complete(NG)
+
+        self.assert_schema2_cleanup()
+
+    def test_schema2_complete_ne_21_2_4(self):
+
+        self.configure_schema2("21.2.4")
+
+        self.complete(NE)
+
+        self.assert_schema2_cleanup()
+
+    def test_schema2_old_director_blocked(self):
+
+        self.configure_schema2(
+            source="21.0",
+            addon_version="2.3.19",
+        )
+
+        self.initialize(NG)
+
+        self.assertEqual(
+            self.run_cycle().status,
+            "DIRECTOR_UPDATE_REQUIRED",
+        )
+
+        self.assertFalse(
+            self.director.journal.path.exists()
+        )
+
+        self.assert_native_empty()
+
+        self.assertEqual(
+            list(self.manager.workspace.iterdir()),
+            [],
+        )
+
+        self.assertEqual(self.calls, [])
+
+    def test_schema2_downgrade_blocked(self):
+
+        self.configure_schema2("21.99")
+
+        self.initialize(NE)
+
+        self.assertEqual(
+            self.run_cycle().status,
+            "LOCAL_NEWER",
+        )
+
+        self.assertFalse(
+            self.director.journal.path.exists()
+        )
+
+        self.assert_native_empty()
+
+        self.assertEqual(
+            list(self.manager.workspace.iterdir()),
+            [],
+        )
+
+        self.assertEqual(self.calls, [])
+
+    def test_schema2_revocation_before_handoff(self):
+
+        self.configure_schema2("21.0")
+
+        self.test_revocation_before_handoff()
+
+    def test_schema2_invalid_signature(self):
+
+        self.configure_schema2("21.1")
+
+        self.test_invalid_signature_blocks_cycle()
+
+    def test_schema2_corrupted_installed_system(self):
+
+        self.configure_schema2("21.2.3")
+
+        self.test_corrupted_installed_system()
 
     def test_complete_ng(self):
 

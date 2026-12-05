@@ -140,7 +140,13 @@ with destination.open("xb") as stream:
 
         return self.remote / name
 
-    def publish(self, target=NG, enabled=True):
+    def publish(
+        self,
+        target=NG,
+        enabled=True,
+        *,
+        schema=1,
+    ):
 
         folder = self.base / "build"
         folder.mkdir(exist_ok=True)
@@ -155,6 +161,16 @@ with destination.open("xb") as stream:
 
         data["enabled"] = enabled
         data["release_sequence"] = 2
+
+        if schema == 2:
+
+            data["schema"] = 2
+            data.pop("source_versions")
+            data["minimum_addon_version"] = "2.3.20"
+
+        elif schema != 1:
+
+            raise ValueError("UNSUPPORTED_TEST_SCHEMA")
 
         raw_manifest = encode(data)
 

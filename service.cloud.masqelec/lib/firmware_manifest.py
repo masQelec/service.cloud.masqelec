@@ -43,6 +43,10 @@ ROOT_FIELDS = frozenset({
     "package",
 })
 
+GENERATION_ROOT_FIELDS = (
+    ROOT_FIELDS - {"source_versions"}
+)
+
 PACKAGE_FIELDS = frozenset({
     "filename",
     "sha256",
@@ -81,7 +85,7 @@ class FirmwareManifest:
     build: str
     build_id: str
     minimum_addon_version: str
-    source_versions: tuple
+    source_versions: tuple | None
     package: FirmwarePackage
 
     @property
@@ -171,14 +175,25 @@ def parse_manifest(raw, target):
 
     require(
         type(data) is dict
-        and set(data) == ROOT_FIELDS,
+        and "schema" in data,
         "INVALID_MANIFEST_FIELDS",
     )
 
     require(
         type(data["schema"]) is int
-        and data["schema"] == policy.MANIFEST_SCHEMA,
+        and data["schema"] in policy.SUPPORTED_MANIFEST_SCHEMAS,
         "UNSUPPORTED_MANIFEST_SCHEMA",
+    )
+
+    expected_fields = (
+        ROOT_FIELDS
+        if data["schema"] == policy.MANIFEST_SCHEMA
+        else GENERATION_ROOT_FIELDS
+    )
+
+    require(
+        set(data) == expected_fields,
+        "INVALID_MANIFEST_FIELDS",
     )
 
     require(
@@ -244,37 +259,41 @@ def parse_manifest(raw, target):
         "INVALID_BUILD_ID",
     )
 
-    sources = data["source_versions"]
+    sources = None
 
-    require(
-        type(sources) is list
-        and 0 < len(sources) <= MAX_SOURCE_VERSIONS,
-        "INVALID_SOURCE_VERSIONS",
-    )
+    if data["schema"] == policy.MANIFEST_SCHEMA:
 
-    try:
-        normalized_sources = [
-            version.parse_version(item)
-            for item in sources
-        ]
+        sources = data["source_versions"]
 
-    except version.FirmwareVersionError:
+        require(
+            type(sources) is list
+            and 0 < len(sources) <= MAX_SOURCE_VERSIONS,
+            "INVALID_SOURCE_VERSIONS",
+        )
 
-        raise FirmwareManifestError(
-            "INVALID_SOURCE_VERSION"
-        ) from None
+        try:
+            normalized_sources = [
+                version.parse_version(item)
+                for item in sources
+            ]
 
-    require(
-        len(set(normalized_sources))
-        == len(normalized_sources),
-        "DUPLICATE_SOURCE_VERSION",
-    )
+        except version.FirmwareVersionError:
 
-    require(
-        all(item <= destination
-            for item in normalized_sources),
-        "SOURCE_NEWER_THAN_DESTINATION",
-    )
+            raise FirmwareManifestError(
+                "INVALID_SOURCE_VERSION"
+            ) from None
+
+        require(
+            len(set(normalized_sources))
+            == len(normalized_sources),
+            "DUPLICATE_SOURCE_VERSION",
+        )
+
+        require(
+            all(item <= destination
+                for item in normalized_sources),
+            "SOURCE_NEWER_THAN_DESTINATION",
+        )
 
     package = data["package"]
 
@@ -346,7 +365,9 @@ def parse_manifest(raw, target):
 
     fields = dict(data)
 
-    fields["source_versions"] = tuple(sources)
+    fields["source_versions"] = (
+        None if sources is None else tuple(sources)
+    )
     fields["package"] = FirmwarePackage(**package)
 
     return FirmwareManifest(**fields)
@@ -405,15 +426,25 @@ def evaluate_release(
         local_identity.version
     )
 
-    allowed_sources = {
-        version.parse_version(item)
-        for item in publication.source_versions
-    }
+    if local_version[0] != publication.kodi_generation:
+        return "UNSUPPORTED_SOURCE_GENERATION"
 
-    if local_version not in allowed_sources:
-        return "UNSUPPORTED_SOURCE_VERSION"
-
-    return version.decide_update(
+    decision = version.decide_update(
         local_identity,
         publication.identity,
     )
+
+    if decision != version.UPDATE_AVAILABLE:
+        return decision
+
+    if publication.schema == policy.MANIFEST_SCHEMA:
+
+        allowed_sources = {
+            version.parse_version(item)
+            for item in publication.source_versions
+        }
+
+        if local_version not in allowed_sources:
+            return "UNSUPPORTED_SOURCE_VERSION"
+
+    return decision

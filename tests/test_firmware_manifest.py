@@ -380,5 +380,231 @@ class FirmwareManifestTests(unittest.TestCase):
         )
 
 
+    def generation_fixture(self, target=NG):
+
+        data = fixture(target)
+        data["schema"] = 2
+        data.pop("source_versions")
+        data["minimum_addon_version"] = "2.3.20"
+
+        return data
+
+    def test_schema2_all_previous_versions(self):
+
+        for target in (NG, NE):
+
+            publication = self.parse(
+                self.generation_fixture(target),
+                target=target,
+            )
+
+            for source in (
+                "21.0", "21.0.1",
+                "21.1", "21.1.1",
+                "21.2", "21.2.1",
+                "21.2.2", "21.2.3",
+                "21.2.4", "21.2.5",
+                "21.2.99",
+            ):
+                with self.subTest(target=target, source=source):
+
+                    self.assertEqual(
+                        manifest.evaluate_release(
+                            publication,
+                            version.FirmwareIdentity(source),
+                            "2.3.20",
+                        ),
+                        version.UPDATE_AVAILABLE,
+                    )
+
+    def test_schema2_same_version_build_order(self):
+
+        publication = self.parse(
+            self.generation_fixture()
+        )
+
+        for build, expected in (
+            ("20261201120000", version.UPDATE_AVAILABLE),
+            (BUILD, version.UP_TO_DATE),
+            ("20261203120000", version.LOCAL_NEWER),
+            (None, version.LOCAL_BUILD_UNKNOWN),
+        ):
+            with self.subTest(build=build):
+
+                self.assertEqual(
+                    manifest.evaluate_release(
+                        publication,
+                        version.FirmwareIdentity("21.3", build),
+                        "2.3.20",
+                    ),
+                    expected,
+                )
+
+    def test_schema2_future_local_version(self):
+
+        publication = self.parse(
+            self.generation_fixture()
+        )
+
+        for source in ("21.3.1", "21.4", "21.10"):
+
+            self.assertEqual(
+                manifest.evaluate_release(
+                    publication,
+                    version.FirmwareIdentity(source),
+                    "2.3.20",
+                ),
+                version.LOCAL_NEWER,
+            )
+
+    def test_cross_generation_rejected(self):
+
+        for data in (
+            fixture(),
+            self.generation_fixture(),
+        ):
+
+            publication = self.parse(data)
+
+            for source in ("19.5", "20.5", "22.0"):
+
+                self.assertEqual(
+                    manifest.evaluate_release(
+                        publication,
+                        version.FirmwareIdentity(source),
+                        "2.3.20",
+                    ),
+                    "UNSUPPORTED_SOURCE_GENERATION",
+                )
+
+    def test_schema2_source_versions_forbidden(self):
+
+        data = self.generation_fixture()
+
+        for sources in ([], None, ["21.2.5"], ["*"]):
+
+            data["source_versions"] = sources
+
+            self.assert_rejected(data)
+
+    def test_schema2_missing_fields(self):
+
+        for field in manifest.GENERATION_ROOT_FIELDS:
+
+            data = self.generation_fixture()
+            del data[field]
+
+            self.assert_rejected(data)
+
+    def test_schema2_unknown_field(self):
+
+        data = self.generation_fixture()
+        data["download_url"] = "https://example.invalid"
+
+        self.assert_rejected(data)
+
+    def test_schema2_unknown_schema(self):
+
+        data = self.generation_fixture()
+
+        for schema in (True, 0, 3, 99, "2", None):
+
+            data["schema"] = schema
+
+            self.assert_rejected(data)
+
+    def test_schema2_minimum_director(self):
+
+        publication = self.parse(
+            self.generation_fixture()
+        )
+
+        self.assertEqual(
+            manifest.evaluate_release(
+                publication,
+                version.FirmwareIdentity("21.2.5"),
+                "2.3.19",
+            ),
+            "DIRECTOR_UPDATE_REQUIRED",
+        )
+
+    def test_schema2_disabled(self):
+
+        data = self.generation_fixture()
+        data["enabled"] = False
+
+        self.assertEqual(
+            manifest.evaluate_release(
+                self.parse(data),
+                version.FirmwareIdentity("21.2.5"),
+                "2.3.20",
+            ),
+            "RELEASE_DISABLED",
+        )
+
+    def test_schema2_cross_platform(self):
+
+        self.assert_rejected(
+            self.generation_fixture(NE)
+        )
+
+    def test_schema1_up_to_date_not_in_source_list(self):
+
+        data = fixture()
+        data["source_versions"] = ["21.2.5"]
+
+        publication = self.parse(data)
+
+        self.assertEqual(
+            manifest.evaluate_release(
+                publication,
+                version.FirmwareIdentity("21.3", BUILD),
+                "2.3.20",
+            ),
+            version.UP_TO_DATE,
+        )
+
+        self.assertEqual(
+            manifest.evaluate_release(
+                publication,
+                version.FirmwareIdentity("21.1"),
+                "2.3.20",
+            ),
+            "UNSUPPORTED_SOURCE_VERSION",
+        )
+
+    def test_schema1_downgrade_not_in_source_list(self):
+
+        data = fixture()
+        data["source_versions"] = ["21.2.5"]
+
+        self.assertEqual(
+            manifest.evaluate_release(
+                self.parse(data),
+                version.FirmwareIdentity("21.4"),
+                "2.3.20",
+            ),
+            version.LOCAL_NEWER,
+        )
+
+    def test_schema2_numeric_version_order(self):
+
+        data = self.generation_fixture()
+        data["version"] = "21.10"
+
+        data["package"]["filename"] = (
+            f"CoreELEC-{NG}-21.10-Omega_devel_{BUILD}.tar"
+        )
+
+        self.assertEqual(
+            manifest.evaluate_release(
+                self.parse(data),
+                version.FirmwareIdentity("21.9"),
+                "2.3.20",
+            ),
+            version.UPDATE_AVAILABLE,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
