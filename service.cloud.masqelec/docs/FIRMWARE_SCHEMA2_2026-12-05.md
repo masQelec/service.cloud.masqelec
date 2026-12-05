@@ -184,8 +184,8 @@ NE:
 - Automated schema 2 integration passed.
 - Physical NE firmware migration remains unverified.
 
-Physical MASTER validation used production schema 1
-metadata. Production schema 2 validation remains pending.
+Physical MASTER validation passed with both production
+schema 1 and schema 2 metadata.
 
 ## Known observations
 
@@ -219,11 +219,85 @@ the generated release package version.
 The project owner confirmed distribution of 2.3.20
 through the Kodi addon repository.
 
-## Pending production activation
+## Final production activation
 
-- NG schema 2 sequence 4.
-- NE schema 2 sequence 3.
-- Verify signed publications and public assets.
-- Verify MASTER against production schema 2 metadata.
+Date: 2026-12-05
 
-No firmware rebuild is required.
+Both production schema 2 publications were completed
+successfully using the revised administrative publisher.
+
+NG:
+- Release: firmware-21-ng-000004
+- Sequence: 4
+- Release ID: 469896583
+- Asset ID: 834637990
+
+NE:
+- Release: firmware-21-ne-000003
+- Sequence: 3
+- Release ID: 469897374
+- Asset ID: 834641623
+
+Both publications:
+- Firmware version 21.3.1.
+- Minimum Cloud version 2.3.20.
+- Enabled.
+- No source_versions field.
+- Same-generation update policy.
+- Signed metadata verified.
+- GitHub asset digest verified.
+- Administrative journals closed.
+- Previous releases preserved.
+
+Production distribution commit after both publications:
+edffae0caa90edbd6e0bde4f492e1fcb8db9e67c
+
+## Final MASTER production validation
+
+G3BD-P334D36K7: PASS
+
+The MASTER recognized the production NG schema 2 manifest.
+
+- Highest sequence: 4.
+- Firmware result: UP_TO_DATE.
+- Failed packages: zero.
+- No active transaction detected by preflight.
+- Native update directory empty at preflight.
+- Kodi PID unchanged: 4321.
+- No Kodi or system restart during K7.
+- PVR maintenance: PASS.
+- Tvheadend: UP_TO_DATE.
+- rclone mounts operational.
+- STRM catalogue unchanged.
+- Periodic workers started.
+- Startup report uploaded successfully.
+
+Authenticated manifest SHA256:
+040d5d11a93e670a7b3cbf8ad77a72be0451efc94271e27d16350aacfbb5e900
+
+The persistent release-state schema remains 1.
+This is independent of the signed manifest schema 2.
+
+No addon restart was required by K7 because sequence 4
+had already been received.
+
+The inspected startup log shows initialization at
+01:54:01 and firmware UP_TO_DATE at 01:54:30.
+
+Total initialization time: 29 seconds.
+VideoLibrary.Scan duration: 13 seconds.
+
+The reason for the preceding addon startup was not
+established by K7. Autonomous six-hour periodic
+refresh was not independently demonstrated.
+
+## Remaining validation limitations
+
+- CLIENT 2.3.20 accepted by project-owner equivalence.
+- Physical NE firmware migration remains unverified.
+- Cross-generation migration is outside this release.
+- Native installer interruption rollback is not guaranteed.
+- Delayed GitHub draft visibility recovery is tested
+  automatically but was not observed during K6.
+
+Development and production publication phase completed.
