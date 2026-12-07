@@ -87,6 +87,7 @@ class CoordinatorTests(unittest.TestCase):
                 ),
                 "log_utils": Mock(),
                 "pending_transaction": self.pending,
+                "native_playlist": SimpleNamespace(busy=Mock(return_value=False)),
                 "sync_compatible_playlist": self.playlist,
                 "update_installed_tvheadend": self.runtime,
                 "convergence": SimpleNamespace(check=Mock(return_value="CONVERGED"), CONVERGED="CONVERGED"),

@@ -13,6 +13,7 @@ from lib import pvr_config
 from lib import pvr_credentials
 from lib import pvr_epg_settings
 from lib import pvr_playlist
+from lib import pvr_native_playlist as native_playlist
 from lib import pvr_playlist_convergence as convergence
 from lib import tvheadend_lifecycle as lifecycle
 from lib import tvheadend_version as version
@@ -134,22 +135,49 @@ def sync_compatible_playlist(branch, base):
     with lifecycle.Lifecycle(boot.TRANSACTION_ROOT).locked():
         if pending_transaction():
             return {"status": "DEFERRED_PENDING_TVH_TRANSACTION"}
+        def check_no_native_transition():
+            if native_playlist.busy():
+                raise version.VersionError("NATIVE_PLAYLIST_TRANSITION_PENDING")
+
         try:
             verified = verify_playlist_identity(branch)
         except (OSError, ValueError, RuntimeError) as error:
             reason = error.args[0] if isinstance(error, (version.VersionError,
                          health.HealthError)) and error.args else type(error).__name__
             log_utils.write_log("[PVR] Versión efectiva de Tvheadend: " + reason, "WARNING")
-            if os.path.lexists(pvr_playlist.PLAYLIST):
+            if native_playlist.busy() or os.path.lexists(pvr_playlist.PLAYLIST):
                 return {"status": "DEFERRED_TVH_VERSION_UNVERIFIED"}
             # Both confirmed HLS-capable and older builds accept traditional.
-            return pvr_playlist.update(base)
+            return pvr_playlist.update(base, before_install=check_no_native_transition)
 
         def recheck():
             if pending_transaction() or verify_playlist_identity(branch) != verified:
                 raise version.VersionError("TVH_CHANGED_DURING_PLAYLIST_UPDATE")
 
-        return pvr_playlist.update(base, variant=verified[0], before_install=recheck)
+        if native_playlist.busy() or os.path.lexists(native_playlist.APPROVAL):
+            import xbmc
+
+            from lib import jsonrpc_utils, tvheadend_activity, tvheadend_boot_install
+
+            result = native_playlist.coordinate(
+                branch, verified, base, api_get=_tvh_api_get_json,
+                post=_tvh_api_post_form,
+                idle=lambda: tvheadend_activity.check_activity(
+                    xbmc.executeJSONRPC, _tvh_api_get_json
+                ).allowed,
+                restart=lambda: tvheadend_boot_install.systemctl(
+                    "--no-block", "restart", boot.TVH_UNIT
+                ),
+                rpc=jsonrpc_utils.jsonrpc_try, recheck=recheck,
+            )
+            if result is not None:
+                return result
+
+        def recheck_ordinary():
+            recheck()
+            check_no_native_transition()
+
+        return pvr_playlist.update(base, variant=verified[0], before_install=recheck_ordinary)
 
 
 def update_installed_tvheadend(branch, base):
@@ -176,7 +204,7 @@ def update_playlist():
         log_utils.write_log(
             "[pvr][playlist] {} channels={}".format(
                 result["status"],
-                result["channels"],
+                result.get("channels", 0),
             )
         )
 
@@ -368,7 +396,7 @@ def update_pvr():
         failures.append("xmltv_settings")
 
     # The updater retains its gate for convergence of the current local list.
-    if not recovered and credentials_ok and settings_ok:
+    if not recovered and credentials_ok and settings_ok and not native_playlist.busy():
 
         ok, outcome = run_step(
             "tvheadend_update",

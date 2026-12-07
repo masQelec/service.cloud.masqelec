@@ -420,6 +420,15 @@ def has_hls(data):
                if line.strip() and not line.lstrip().startswith("#"))
 
 
+def require_hls(data):
+    require(
+        all(urlsplit(line).path.lower().endswith(".m3u8")
+            for line in normalize(data).splitlines()
+            if line and not line.lstrip().startswith("#")),
+        "INVALID_HLS_STREAM_URL",
+    )
+
+
 def update(
     base,
     *,
@@ -442,12 +451,7 @@ def update(
                 channels == count and metadata(candidate) == metadata(traditional),
                 "HLS_PLAYLIST_METADATA_MISMATCH",
             )
-            require(
-                all(urlsplit(line).path.lower().endswith(".m3u8")
-                    for line in normalize(candidate).splitlines()
-                    if line and not line.lstrip().startswith("#")),
-                "INVALID_HLS_STREAM_URL",
-            )
+            require_hls(candidate)
             data = candidate
         except (PlaylistError, OSError, UnicodeError, ValueError, EOFError,
                 zlib.error, http.client.HTTPException):

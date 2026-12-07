@@ -1,0 +1,158 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from lib import pvr_native_playlist as native
+from lib import pvr_playlist as playlist
+
+from test_pvr_playlist import BASE, TEMPLATE
+
+
+NETWORK = "1" * 32
+TARGET = TEMPLATE.replace(".ts", ".m3u8").replace('CUID="242"', 'CUID="260"')
+
+
+class NativePlaylistTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.playlist = self.root / "playlist.m3u"
+        self.credentials = self.root / "credentials"
+        self.credentials.write_text('USER_CODE="test-user"\nPASS_CODE="test-pass"\n')
+        credentials = playlist.read_credentials(self.credentials)
+        self.original = playlist.render_playlist(TEMPLATE, credentials)[0]
+        self.target = playlist.render_playlist(TARGET, credentials)[0]
+        self.playlist.write_bytes(self.original)
+        self.approval = self.root / "approval"
+        self.receipt = self.root / "receipt"
+        self.marker = self.root / "input/iptv/networks" / NETWORK / ".playlist-transition"
+        self.marker.parent.mkdir(parents=True)
+        self.plan = {
+            "schema": 1, "network": NETWORK,
+            "old_sha256": native.digest(self.original),
+            "hls_template_sha256": native.digest(TARGET.encode()),
+            "transport_origin": "http://example.org", "restart_until": 100,
+            "identity_changes": {"add": [], "remove": [], "add_channels": [], "retire_channels": []},
+            "kodi": {"present": ["Channel A"], "absent": ["Retired"], "groups": ["Managed"]},
+        }
+        native.write_receipt(self.approval, self.plan)
+        self.preview = dict(revision="a" * 64, matched=2, ambiguous=0, unresolved_cuid=0,
+                            active_removals=0, pending_dvr_removals=0, unmatched_new=0, unmatched_old=0)
+        self.fetch = Mock(return_value=TARGET)
+        self.idle = Mock(return_value=True)
+        self.restart = Mock()
+        self.post = Mock(side_effect=self.native_post)
+        self.recheck = Mock()
+        self.rpc = Mock(side_effect=[
+            (True, {"channels": [{"label": "Channel A"}]}, None),
+            (True, {"channelgroups": [{"label": "Managed"}]}, None),
+        ])
+
+    def api_get(self, endpoint, **kwargs):
+        self.assertEqual(endpoint, "mpegts/network/grid")
+        return True, 200, {"total": 1, "entries": [
+            {"uuid": NETWORK, "url": "file://" + str(self.playlist)}
+        ]}, ""
+
+    def native_post(self, endpoint, form):
+        self.assertEqual(form["uuid"], NETWORK)
+        self.assertEqual(form["playlist"].encode(), self.target)
+        if endpoint.endswith("/preview_playlist"):
+            return True, 200, json.dumps(self.preview)
+        self.assertEqual(form["revision"], self.preview["revision"])
+        self.assertEqual(json.loads(form["identity_changes"]), self.plan["identity_changes"])
+        self.assertTrue(self.receipt.exists())
+        self.marker.touch()
+        return True, 200, '{"status":"restart_required"}'
+
+    def run_step(self, version="21.3.15", now=10, branch="21"):
+        return native.coordinate(
+            branch, ("hls", {"version": version}, 123), BASE,
+            api_get=self.api_get, post=self.post, idle=self.idle,
+            restart=self.restart, rpc=self.rpc, recheck=self.recheck,
+            approval=self.approval, receipt=self.receipt, config=self.root,
+            playlist=self.playlist, credentials=self.credentials, fetch=self.fetch, now=lambda: now,
+        )
+
+    def test_version_gate_and_ordinary_maintenance(self):
+        for version in ("21.2.13", "21.3.14", "22.3.15"):
+            self.assertIsNone(self.run_step(version))
+        self.assertIsNone(self.run_step(branch="20"))
+        self.approval.unlink()
+        self.assertIsNone(self.run_step())
+        self.fetch.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_activity_before_stage_and_after_stage(self):
+        self.idle.return_value = False
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_ACTIVITY")
+        self.post.assert_not_called()
+        self.idle.side_effect = [True, True, False]
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_ACTIVITY")
+        self.assertTrue(self.marker.exists())
+        self.restart.assert_not_called()
+        self.idle.side_effect = None
+        self.idle.return_value = True
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_RECOVERY")
+        self.restart.assert_called_once()
+        self.assertEqual(self.playlist.read_bytes(), self.original)
+
+    def test_restart_once_and_convergence_after_recovery(self):
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_RECOVERY")
+        self.assertEqual(native.read_private(self.receipt)["phase"], "restart_attempted")
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_RECOVERY")
+        self.restart.assert_called_once()
+        self.marker.unlink()
+        self.playlist.write_bytes(self.target)  # Simulate the native journal replay.
+        with patch.object(native.pvr_playlist_convergence, "check", side_effect=["PENDING", "CONVERGED", "CONVERGED"]):
+            self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_CONVERGENCE")
+            with patch.object(native, "kodi_converged", return_value=False):
+                self.assertEqual(self.run_step()["status"], "DEFERRED_KODI_CONVERGENCE")
+            self.assertEqual(self.run_step()["status"], "UPDATED")
+        self.assertFalse(self.receipt.exists())
+        self.assertEqual(self.run_step()["status"], "UNCHANGED")
+        self.assertEqual(self.post.call_count, 2)
+        self.restart.assert_called_once()
+
+    def test_preview_conflict_keeps_existing_guard(self):
+        self.preview["reason"] = "conflicting_transport_evidence"
+        with self.assertRaisesRegex(playlist.PlaylistError, "HLS_PLAYLIST_METADATA_MISMATCH"):
+            self.run_step()
+        self.assertEqual(self.playlist.read_bytes(), self.original)
+        self.assertFalse(self.receipt.exists())
+        self.restart.assert_not_called()
+
+    def test_lost_stage_reply_waits_for_native_recovery(self):
+        def lose_reply(endpoint, form):
+            result = self.native_post(endpoint, form)
+            return result if endpoint.endswith("/preview_playlist") else (False, 0, "")
+
+        self.post.side_effect = lose_reply
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_REVIEW")
+        self.assertTrue(self.marker.exists())
+        self.restart.assert_not_called()
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_REVIEW")
+        self.restart.assert_not_called()
+        self.marker.unlink()
+        self.playlist.write_bytes(self.target)
+        with patch.object(native.pvr_playlist_convergence, "check", return_value="CONVERGED"):
+            self.assertEqual(self.run_step()["status"], "UPDATED")
+
+    def test_external_marker_and_expired_window_do_not_restart(self):
+        self.marker.touch()
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST")
+        self.marker.unlink()
+        self.assertEqual(self.run_step(now=100)["status"], "DEFERRED_NATIVE_PLAYLIST_ACTIVITY")
+        self.post.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_changed_source_or_target_does_not_stage(self):
+        self.playlist.write_bytes(self.original + b"\n")
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_REVIEW")
+        self.playlist.write_bytes(self.original)
+        self.fetch.return_value = TARGET + "\n"
+        self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_REVIEW")
+        self.post.assert_not_called()
