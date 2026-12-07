@@ -21,6 +21,7 @@ APPROVAL = ROOT / "playlist-transition-approval.json"
 RECEIPT = ROOT / "playlist-transition-receipt.json"
 UUID = re.compile(r"[0-9a-f]{32}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+CUID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 ATTESTATIONS = {"add", "remove", "add_channels", "retire_channels"}
 
 
@@ -71,6 +72,18 @@ def busy(config=boot.ACTIVE_CONFIG, receipt=RECEIPT):
     return os.path.lexists(receipt) or bool(pending_networks(config))
 
 
+def valid_rejections(pairs):
+    return (
+        isinstance(pairs, dict) and bool(pairs)
+        and all(isinstance(new, str) and CUID.fullmatch(new)
+                and isinstance(old, list) and bool(old)
+                and all(isinstance(cuid, str) and CUID.fullmatch(cuid) for cuid in old)
+                and len(set(old)) == len(old)
+                for new, old in pairs.items())
+        and sum(map(len, pairs.values())) <= 2048
+    )
+
+
 def valid_approval(plan):
     origin = urlsplit(plan["transport_origin"])
     expected = plan["kodi"]
@@ -78,6 +91,7 @@ def valid_approval(plan):
     return (
         plan["schema"] == 1
         and UUID.fullmatch(plan["network"])
+        and ("reject_matches" not in plan or valid_rejections(plan["reject_matches"]))
         and all(DIGEST.fullmatch(plan[k]) for k in ("old_sha256", "hls_template_sha256"))
         and type(plan["restart_until"]) is int
         and origin.scheme in ("http", "https") and bool(origin.hostname)
@@ -199,6 +213,11 @@ def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, rec
             raise pvr_playlist.PlaylistError("HLS_PLAYLIST_METADATA_MISMATCH")
         form = {"uuid": net, "playlist": candidate.decode("utf-8"),
                 "transport_origin": plan["transport_origin"]}
+        if "reject_matches" in plan:
+            form["reject_matches"] = json.dumps({
+                "old_sha256": plan["old_sha256"], "new_sha256": target,
+                "pairs": plan["reject_matches"],
+            }, sort_keys=True, separators=(",", ":"))
         preview = native_call(post, "preview_playlist", form)
         expected = dict(ambiguous=0, unresolved_cuid=0, active_removals=0, pending_dvr_removals=0,
                         unmatched_new=len(plan["identity_changes"]["add"]),

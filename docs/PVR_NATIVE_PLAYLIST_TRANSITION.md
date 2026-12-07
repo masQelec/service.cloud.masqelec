@@ -35,6 +35,7 @@ pruebas no instalan una aprobación real. Los campos son:
 | `hls_template_sha256` | SHA256 de la plantilla HLS decodificada en UTF-8, antes de renderizar. |
 | `transport_origin` | Origen acreditado para el planificador nativo, sin rutas ni credenciales. |
 | `restart_until` | Fin de la ventana autorizada, como segundos Unix. |
+| `reject_matches` | Opcional. Mapa de CUID HLS a listas de CUID TS cuya asociación se rechaza. Cloud envía el mismo mapa y los SHA256 de ambas listas renderizadas en la prevalidación y la preparación nativa. |
 | `identity_changes` | Atestaciones nativas `add`, `remove`, `add_channels`, `retire_channels`. CUID para las altas, UUID locales para las bajas. |
 | `kodi` | Listas `present`, `absent` y `groups` con etiquetas esperadas en Kodi. |
 

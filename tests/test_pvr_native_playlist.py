@@ -141,6 +141,26 @@ class NativePlaylistTests(unittest.TestCase):
         with patch.object(native.pvr_playlist_convergence, "check", return_value="CONVERGED"):
             self.assertEqual(self.run_step()["status"], "UPDATED")
 
+    def test_rejections_bind_both_exact_playlists_and_are_sent_unchanged(self):
+        self.plan["reject_matches"] = {"260": ["242", "243"]}
+        native.write_receipt(self.approval, self.plan)
+        self.run_step()
+        preview, stage = [call.args[1] for call in self.post.call_args_list]
+        self.assertEqual(preview["reject_matches"], stage["reject_matches"])
+        self.assertEqual(json.loads(stage["reject_matches"]), {
+            "old_sha256": native.digest(self.original), "new_sha256": native.digest(self.target),
+            "pairs": self.plan["reject_matches"],
+        })
+        self.assertEqual(stage["revision"], self.preview["revision"])
+
+    def test_invalid_rejection_authorization_is_not_sent(self):
+        self.plan["reject_matches"] = {"260": ["242", "242"]}
+        native.write_receipt(self.approval, self.plan)
+        with self.assertRaisesRegex(ValueError, "INVALID_PLAYLIST_TRANSITION_APPROVAL"):
+            self.run_step()
+        self.post.assert_not_called()
+        self.restart.assert_not_called()
+
     def test_external_marker_and_expired_window_do_not_restart(self):
         self.marker.touch()
         self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST")
