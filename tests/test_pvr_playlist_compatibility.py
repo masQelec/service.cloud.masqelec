@@ -82,6 +82,24 @@ class PlaylistTransition(unittest.TestCase):
                         self.update("hls")
                 self.assertEqual(self.path.read_bytes(), reference)
 
+    def test_url_refresh_uses_installed_hls_identity_after_native_transition(self):
+        self.hls = self.hls.replace('CUID="242"', 'CUID="910"')
+        installed, _ = playlist.render_playlist(self.hls, playlist.read_credentials(self.credentials))
+        self.path.write_bytes(installed)
+        self.hls = self.hls.replace("/1.m3u8", "/101.m3u8")
+        self.assertEqual(self.update("hls")["status"], "UPDATED")
+        self.assertEqual(playlist.metadata(self.path.read_bytes()), playlist.metadata(installed))
+        self.assertEqual(self.update("hls")["status"], "UNCHANGED")
+
+    def test_installed_hls_does_not_authorize_another_identity_change(self):
+        self.hls = self.hls.replace('CUID="242"', 'CUID="910"')
+        installed, _ = playlist.render_playlist(self.hls, playlist.read_credentials(self.credentials))
+        self.path.write_bytes(installed)
+        self.hls = self.hls.replace('CUID="910"', 'CUID="920"')
+        with self.assertRaisesRegex(playlist.PlaylistError, "HLS_PLAYLIST_METADATA_MISMATCH"):
+            self.update("hls")
+        self.assertEqual(self.path.read_bytes(), installed)
+
     def test_downgrade_refuses_to_change_incompatible_metadata(self):
         self.update("hls")
         previous = self.path.read_bytes().replace(b'Channel B', b'Other')

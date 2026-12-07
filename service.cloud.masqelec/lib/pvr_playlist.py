@@ -447,12 +447,14 @@ def update(
     if variant == "hls":
         try:
             candidate, channels = render_playlist(fetch(base, variant="hls"), user)
-            require(
-                channels == count and metadata(candidate) == metadata(traditional),
-                "HLS_PLAYLIST_METADATA_MISMATCH",
-            )
             require_hls(candidate)
-            data = candidate
+            candidate_metadata = metadata(candidate)
+            compatible = channels == count and candidate_metadata == metadata(traditional)
+            if not compatible and os.path.lexists(playlist):
+                previous = read_limited(playlist, MAX_PLAYLIST)
+                compatible = has_hls(previous) and candidate_metadata == metadata(previous)
+            require(compatible, "HLS_PLAYLIST_METADATA_MISMATCH")
+            data, count = candidate, channels
         except (PlaylistError, OSError, UnicodeError, ValueError, EOFError,
                 zlib.error, http.client.HTTPException):
             # A new installation can start with the validated traditional list.

@@ -3,9 +3,15 @@
 El mantenimiento PVR usa la versión instalada y la confirma con el proceso y
 la API HTTP activos. La lista tradicional se usa en versiones antiguas.
 Tvheadend 21.3.14 puede reproducir HLS cuando la lista supera la validación de
-metadatos ya existente. La transición excepcional requiere Tvheadend 21.3.15
+metadatos. Cuando ya hay una lista HLS instalada, un cambio de URLs con los
+mismos metadatos exactos sigue la vía ordinaria, aunque la lista TS remota
+use otros CUID. La transición excepcional requiere Tvheadend 21.3.15
 o posterior de la familia 21, respuesta válida de la API nativa y una
 aprobación local explícita vinculada a esa red y a ambas listas.
+
+Cloud intenta el mantenimiento ordinario primero. Solo consulta la
+aprobación ante un conflicto de metadatos o para continuar una transición
+pendiente. Un refresco ordinario no requiere huellas aprobadas ni reinicio.
 
 El destino sigue siendo `/storage/.user/playlist.m3u`. Para una transición
 aprobada Cloud descarga y valida HLS, consulta `preview_playlist` y entrega

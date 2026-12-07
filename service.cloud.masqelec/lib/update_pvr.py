@@ -154,12 +154,12 @@ def sync_compatible_playlist(branch, base):
             if pending_transaction() or verify_playlist_identity(branch) != verified:
                 raise version.VersionError("TVH_CHANGED_DURING_PLAYLIST_UPDATE")
 
-        if native_playlist.busy() or os.path.lexists(native_playlist.APPROVAL):
+        def coordinate_transition():
             import xbmc
 
             from lib import jsonrpc_utils, tvheadend_activity, tvheadend_boot_install
 
-            result = native_playlist.coordinate(
+            return native_playlist.coordinate(
                 branch, verified, base, api_get=_tvh_api_get_json,
                 post=_tvh_api_post_form,
                 idle=lambda: tvheadend_activity.check_activity(
@@ -170,14 +170,24 @@ def sync_compatible_playlist(branch, base):
                 ),
                 rpc=jsonrpc_utils.jsonrpc_try, recheck=recheck,
             )
-            if result is not None:
-                return result
+
+        if native_playlist.busy():
+            return coordinate_transition() or {"status": "DEFERRED_NATIVE_PLAYLIST"}
 
         def recheck_ordinary():
             recheck()
             check_no_native_transition()
 
-        return pvr_playlist.update(base, variant=verified[0], before_install=recheck_ordinary)
+        try:
+            return pvr_playlist.update(base, variant=verified[0], before_install=recheck_ordinary)
+        except pvr_playlist.PlaylistError as error:
+            if (error.args != ("HLS_PLAYLIST_METADATA_MISMATCH",)
+                    or not os.path.lexists(native_playlist.APPROVAL)):
+                raise
+            result = coordinate_transition()
+            if result is not None:
+                return result
+            raise
 
 
 def update_installed_tvheadend(branch, base):
