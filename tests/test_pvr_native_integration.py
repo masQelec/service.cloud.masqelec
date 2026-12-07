@@ -87,6 +87,10 @@ class CoordinatorTests(unittest.TestCase):
                 ),
                 "log_utils": Mock(),
                 "pending_transaction": self.pending,
+                "sync_compatible_playlist": self.playlist,
+                "update_installed_tvheadend": self.runtime,
+                "convergence": SimpleNamespace(check=Mock(return_value="CONVERGED"), CONVERGED="CONVERGED"),
+                "_tvh_api_get_json": Mock(),
                 "runtime": SimpleNamespace(
                     run=self.runtime
                 ),
@@ -97,7 +101,7 @@ class CoordinatorTests(unittest.TestCase):
                     ensure_credentials=self.credentials
                 ),
                 "pvr_playlist": SimpleNamespace(
-                    update=self.playlist
+                    update=self.playlist, PlaylistError=ValueError
                 ),
                 "pvr_config": SimpleNamespace(
                     ensure_config=self.config
@@ -108,6 +112,8 @@ class CoordinatorTests(unittest.TestCase):
                     "UP_TO_DATE",
                     "NO_RELEASE",
                     "LOCAL_NEWER",
+                    "ROLLED_BACK",
+                    "FAILED_PACKAGE_BLOCKED",
                 },
                 "RECOVERY_TERMINAL": {
                     "NO_PENDING",
@@ -144,9 +150,9 @@ class CoordinatorTests(unittest.TestCase):
             self.calls,
             [
                 "credentials",
-                "playlist",
                 "xmltv_settings",
                 "tvheadend_update",
+                "playlist",
                 "tvheadend_config",
                 "health",
             ],
@@ -154,7 +160,7 @@ class CoordinatorTests(unittest.TestCase):
 
     def test_recovery_has_priority(self):
 
-        self.pending.side_effect = [True, False]
+        self.pending.side_effect = [True, False, False]
 
         self.runtime.side_effect = None
         self.runtime.return_value = "ROLLED_BACK"
@@ -169,9 +175,10 @@ class CoordinatorTests(unittest.TestCase):
             self.runtime.call_args.kwargs["recover_only"]
         )
 
-        self.settings.assert_not_called()
-        self.playlist.assert_not_called()
-        self.config.assert_not_called()
+        self.settings.assert_called_once()
+        self.playlist.assert_called_once()
+        self.config.assert_called_once()
+        self.runtime.assert_called_once()
 
     def test_recovery_failure_blocks_other_operations(self):
 
@@ -231,13 +238,13 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED")
 
         self.credentials.assert_called_once()
-        self.playlist.assert_called_once()
+        self.playlist.assert_not_called()
         self.settings.assert_called_once()
         self.runtime.assert_called_once()
 
         self.assertEqual(
             self.calls,
-            ["credentials", "playlist", "xmltv_settings"],
+            ["credentials", "xmltv_settings"],
         )
 
         self.assertIn(
@@ -275,7 +282,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertIn("health", result["failures"])
 
 
-    def test_playlist_download_failure_blocks_update(self):
+    def test_playlist_download_failure_blocks_convergence(self):
 
         self.playlist.side_effect = RuntimeError(
             "download failed"
@@ -286,12 +293,12 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED")
         self.assertIn("playlist", result["failures"])
 
-        self.runtime.assert_not_called()
-        self.config.assert_called_once()
-        self.health.assert_called_once()
+        self.runtime.assert_called_once()
+        self.config.assert_not_called()
+        self.health.assert_not_called()
 
 
-    def test_playlist_invalid_status_blocks_update(self):
+    def test_playlist_invalid_status_blocks_convergence(self):
 
         self.playlist.side_effect = None
         self.playlist.return_value = {
@@ -303,7 +310,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED")
         self.assertIn("playlist", result["failures"])
 
-        self.runtime.assert_not_called()
+        self.runtime.assert_called_once()
 
 
     def test_credentials_invalid_status_blocks_update(self):
@@ -320,7 +327,7 @@ class CoordinatorTests(unittest.TestCase):
         self.runtime.assert_not_called()
 
 
-    def test_updated_playlist_precedes_binary_update(self):
+    def test_updated_playlist_follows_binary_update(self):
 
         def update_playlist(*args, **kwargs):
 
@@ -336,7 +343,6 @@ class CoordinatorTests(unittest.TestCase):
                 self.calls,
                 [
                     "credentials",
-                    "playlist",
                     "xmltv_settings",
                     "tvheadend_update",
                 ],
@@ -407,9 +413,9 @@ class CoordinatorTests(unittest.TestCase):
             self.calls,
             [
                 "credentials",
-                "playlist",
                 "xmltv_settings",
                 "tvheadend_update",
+                "playlist",
                 "tvheadend_config",
                 "health",
             ],
