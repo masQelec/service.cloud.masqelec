@@ -1,6 +1,9 @@
 # Actualización de pvr.hts en KodiELEC 21.3.3
 
-Cloud 2.3.25 admite el salto de pvr.hts 21.2.6.1 a 21.2.6.2.1.
+Cloud 2.3.25 admite la actualización a pvr.hts 21.3.0 desde 21.2.6.1 y 21.2.6.2.1.
+Se conserva el nombre de la biblioteca validada y el identificador de addon.
+El diario de 21.2.6.2.1 se conserva. Una transacción anterior sin resolver
+aplaza la actualización.
 La publicación es independiente de Tvheadend. Cada entrada de
 `pvr/pvr.hts/manifest.json` declara compilación exacta de KodiELEC,
 versión, SHA256 y tamaño. Los ZIP se resuelven bajo

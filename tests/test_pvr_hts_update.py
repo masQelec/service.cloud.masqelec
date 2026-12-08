@@ -82,7 +82,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr("pvr.hts/addon.xml",
-                             '<addon id="pvr.hts" version="21.2.6.2.1">'
+                             '<addon id="pvr.hts" version="21.3.0">'
                              '<extension point="kodi.pvrclient" library_linux="pvr.hts.so.21.2.6.2"/>'
                              '</addon>')
             header = bytearray(64)
