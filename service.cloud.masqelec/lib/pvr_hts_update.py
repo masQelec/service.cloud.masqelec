@@ -134,17 +134,21 @@ def boot_recover():
         return "IDLE"
     with lifecycle.Lifecycle(ROOT).locked():
         require(boot_policy.boot_context(), "PVR_HTS_NOT_QUIESCENT")
-        current = tx.inspect()["state"]
-        if current == "ROLLED_BACK" or (ROOT / "confirmed").is_file():
+        state = tx.inspect()
+        current = state["state"]
+        if current == "ROLLED_BACK":
             return current
         device = platform.detect()
-        if (current == "PREPARED" and compatible(device)
-                and (ROOT / "build").read_text() == device.coreelec_build):
+        matching_build = compatible(device) and (ROOT / "build").read_text() == device.coreelec_build
+        confirmed = (ROOT / "confirmed").is_file()
+        if confirmed and (not matching_build or state["orientation"] != "NEW_ACTIVE"):
+            return "MANAGED_BUILD_CHANGED"
+        if matching_build and (current == "PREPARED" or confirmed):
             policy.ensure_offline_policy(
                 policy.DATABASE, ROOT, boot_policy.boot_context,
                 authorized=True, addon_id=ADDON_ID,
             )
-            return tx.swap(boot_policy.boot_context)
+            return current if confirmed else tx.swap(boot_policy.boot_context)
         return tx.rollback(boot_policy.boot_context)
 
 
@@ -168,7 +172,7 @@ def run(branch, base, rpc, api_get):
     with lifecycle.Lifecycle(ROOT).locked():
         if tx.journal.exists():
             if (ROOT / "confirmed").is_file():
-                return "UP_TO_DATE"
+                return "UP_TO_DATE" if protected() else "DEFERRED_BOOT_PROTECTION"
             current = tx.inspect()["state"]
             if current == "SWAPPED":
                 try:
