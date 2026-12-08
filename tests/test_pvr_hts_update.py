@@ -116,3 +116,30 @@ class PvrHtsUpdateTests(unittest.TestCase):
             self.assertEqual(run(), "STAGED_FOR_BOOT")
             self.assertEqual(update.manager(self.active, state).inspect()["state"], "PREPARED")
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
+
+    def test_firmware_change_after_staging_blocks_install_and_policy(self):
+        tx = update.manager(self.active, self.root)
+        (self.root / "build").write_text("21.3.3-Omega_other")
+        tx.prepare()
+        with patch.object(update, "ROOT", self.root), patch.object(update, "manager", return_value=tx), \
+                patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update.policy, "ensure_offline_policy") as protect, \
+                patch.object(update.boot_policy, "boot_context", return_value=True):
+            self.assertEqual(update.boot_recover(), "ROLLED_BACK")
+            protect.assert_not_called()
+            self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
+
+    def test_interrupted_exchange_recovers_without_overwriting_old_addon(self):
+        tx = update.manager(self.active, self.root)
+        (self.root / "build").write_text(self.device.coreelec_build)
+        tx.prepare()
+        with patch.object(update, "ROOT", self.root), patch.object(update, "manager", return_value=tx), \
+                patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update.policy, "ensure_offline_policy"), \
+                patch.object(update.boot_policy, "boot_context", return_value=True):
+            with patch.object(update.transaction, "atomic_exchange", side_effect=OSError("test I/O fault")):
+                with self.assertRaises(OSError):
+                    update.boot_recover()
+            self.assertEqual(tx.inspect()["state"], "SWAPPING")
+            self.assertEqual(update.boot_recover(), "ROLLED_BACK")
+            self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
