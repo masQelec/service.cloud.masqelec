@@ -158,3 +158,17 @@ class PvrHtsUpdateTests(unittest.TestCase):
                         patch.object(update.transfer, "_transfer") as transfer:
                     self.assertEqual(update.run("21", "", None, None), "DEFERRED_ACTIVITY")
                     transfer.assert_not_called()
+
+    def test_interrupted_legacy_transaction_rolls_back_before_new_upgrade(self):
+        old_root = self.root.with_name("previous")
+        self.make_addon(old_root / "candidate", "21.2.6.2.1")
+        old_root.chmod(0o700)
+        prior = update.manager(self.active, old_root)
+        prior.prepare()
+        prior.swap(lambda: True)
+        with patch.object(update, "PREVIOUS_ROOT", old_root), \
+                patch.object(update, "ACTIVE", self.active), \
+                patch.object(update.boot_policy, "boot_context", return_value=True):
+            self.assertTrue(update.recover_previous())
+            self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
+            self.assertFalse(update.recover_previous())
