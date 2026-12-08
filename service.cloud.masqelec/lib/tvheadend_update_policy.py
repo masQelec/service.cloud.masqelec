@@ -163,7 +163,7 @@ def rules_snapshot(conn):
     ).fetchall()
 
 
-def protected(conn):
+def protected(conn, addon_id=ADDON_ID):
 
     result = conn.execute(
         """
@@ -173,7 +173,7 @@ def protected(conn):
           AND updateRule = ?
         """,
         (
-            ADDON_ID,
+            addon_id,
             USER_DISABLED_AUTO_UPDATE,
         ),
     ).fetchone()
@@ -181,7 +181,7 @@ def protected(conn):
     return result == (1,)
 
 
-def inspect_policy(path=DATABASE):
+def inspect_policy(path=DATABASE, *, addon_id=ADDON_ID):
     """Consulta persistencia, no la cache de Kodi."""
 
     path = validate_database(path)
@@ -192,7 +192,7 @@ def inspect_policy(path=DATABASE):
 
         validate_schema(conn)
 
-        return protected(conn)
+        return protected(conn, addon_id)
 
 
 def create_database_backup(path, folder, expected_rules):
