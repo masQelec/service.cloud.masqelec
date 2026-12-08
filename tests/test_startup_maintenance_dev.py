@@ -2,6 +2,9 @@
 """Regresión del mantenimiento DEVELOP sin cargar dependencias Kodi."""
 import ast
 import unittest
+from types import SimpleNamespace
+from threading import Lock
+from unittest.mock import Mock
 from pathlib import Path
 
 
@@ -67,6 +70,96 @@ class StartupMaintenanceDevelopTests(unittest.TestCase):
                     for t in n.targets)
         ]
         self.assertTrue(assignments, "No se difiere el primer Scan periódico")
+
+
+class StartupShutdownTests(unittest.TestCase):
+    def run_maintenance(self, phase=None, client=False):
+        monitor = Mock()
+        monitor.abortRequested.return_value = False
+
+        def abort():
+            monitor.abortRequested.return_value = True
+            return False
+
+        catalog = Mock()
+        publish = Mock()
+        clean = Mock()
+        scan = Mock()
+        verify = Mock()
+        lock = Lock()
+        phases = {"sync": catalog.sync_catalog_https, "verify": verify,
+                  "clean": clean, "scan": scan, "generate": catalog.generate_catalog}
+        catalog.sync_catalog_https.return_value = False
+        verify.return_value = {"total": {"extra": 1}}
+        if phase:
+            phases[phase].side_effect = abort
+
+        namespace = {
+            "utils": SimpleNamespace(is_online=lambda: True, is_client=lambda: client,
+                                     load_catalog_github=publish),
+            "core_catalog": catalog,
+            "_mounts_ready": lambda: True,
+            "_load_library_prefs": dict,
+            "_client_verify_db_vs_fs": verify,
+            "_LIBRARY_LOCK": lock,
+            "clean_library_silent": clean,
+            "update_library_silent": scan,
+            "log": Mock(),
+            "time": Mock(),
+        }
+        code = compile(ast.Module(body=[_function("_startup_maintenance_wrapper")],
+                                  type_ignores=[]), str(_SERVICE), "exec")
+        exec(code, namespace)
+        namespace["_startup_maintenance_wrapper"](monitor)
+        self.assertFalse(lock.locked())
+        return catalog, publish, clean, scan, verify
+
+    def test_abort_during_master_scan_does_not_start_catalog(self):
+        catalog, publish, _, scan, _ = self.run_maintenance("scan")
+        scan.assert_called_once()
+        catalog.generate_catalog.assert_not_called()
+        publish.assert_not_called()
+
+    def test_abort_during_master_clean_does_not_start_scan(self):
+        catalog, publish, clean, scan, _ = self.run_maintenance("clean")
+        clean.assert_called_once()
+        scan.assert_not_called()
+        catalog.generate_catalog.assert_not_called()
+        publish.assert_not_called()
+
+    def test_abort_during_master_generation_does_not_publish(self):
+        catalog, publish, _, _, _ = self.run_maintenance("generate")
+        catalog.generate_catalog.assert_called_once()
+        publish.assert_not_called()
+
+    def test_abort_during_client_sync_does_not_start_verification(self):
+        catalog, _, clean, scan, verify = self.run_maintenance("sync", client=True)
+        catalog.sync_catalog_https.assert_called_once()
+        verify.assert_not_called()
+        clean.assert_not_called()
+        scan.assert_not_called()
+
+    def test_abort_during_client_verification_does_not_start_clean(self):
+        _, _, clean, scan, verify = self.run_maintenance("verify", client=True)
+        verify.assert_called_once()
+        clean.assert_not_called()
+        scan.assert_not_called()
+
+    def test_normal_master_generates_and_publishes(self):
+        catalog, publish, clean, scan, _ = self.run_maintenance()
+        clean.assert_called_once()
+        scan.assert_called_once()
+        catalog.generate_catalog.assert_called_once()
+        publish.assert_called_once()
+
+    def test_normal_client_syncs_and_scans(self):
+        catalog, publish, clean, scan, verify = self.run_maintenance(client=True)
+        catalog.sync_catalog_https.assert_called_once()
+        verify.assert_called_once()
+        clean.assert_called_once()
+        scan.assert_called_once()
+        catalog.generate_catalog.assert_not_called()
+        publish.assert_not_called()
 
 
 if __name__ == "__main__":
