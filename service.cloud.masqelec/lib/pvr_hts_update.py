@@ -138,8 +138,12 @@ def boot_recover():
         if current == "ROLLED_BACK" or (ROOT / "confirmed").is_file():
             return current
         device = platform.detect()
-        if (current == "PREPARED" and compatible(device) and protected()
+        if (current == "PREPARED" and compatible(device)
                 and (ROOT / "build").read_text() == device.coreelec_build):
+            policy.ensure_offline_policy(
+                policy.DATABASE, ROOT, boot_policy.boot_context,
+                authorized=True, addon_id=ADDON_ID,
+            )
             return tx.swap(boot_policy.boot_context)
         return tx.rollback(boot_policy.boot_context)
 
@@ -183,8 +187,8 @@ def run(branch, base, rpc, api_get):
         current = addon_metadata((ACTIVE / "addon.xml").read_bytes()).get("version")
         if compare(current, TARGET_VERSION) >= 0:
             return "UP_TO_DATE"
-        if current != "21.2.6.1" or not protected() or not boot_policy.policy_ready():
-            return "DEFERRED_OFFICIAL_UPDATE_POLICY"
+        if current != "21.2.6.1" or not boot_policy.policy_ready():
+            return "DEFERRED_BOOT_PROTECTION"
         installed = runtime_addon(rpc)
         if installed["enabled"] is not True or installed["version"] != current:
             return "DEFERRED_INSTALLED_STATE_UNVERIFIED"
@@ -215,7 +219,6 @@ def run(branch, base, rpc, api_get):
             prepared.chmod(0o700)
             staging.extract_validated_zip(package, candidate, addon_id=ADDON_ID)
             require(activity.check_activity(rpc, api_get).allowed
-                    and protected()
                     and addon_metadata((ACTIVE / "addon.xml").read_bytes()).get("version") == current,
                     "PVR_HTS_STATE_CHANGED")
             atomic.install_exclusive(str(prepared / "build"), device.coreelec_build.encode(), 0o600)

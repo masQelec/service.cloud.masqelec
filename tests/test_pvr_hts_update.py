@@ -47,21 +47,22 @@ class PvrHtsUpdateTests(unittest.TestCase):
         tx.prepare()
         with patch.object(update, "ROOT", self.root), patch.object(update, "manager", return_value=tx), \
                 patch.object(update.platform, "detect", return_value=self.device), \
-                patch.object(update, "protected", return_value=True), \
+                patch.object(update.policy, "ensure_offline_policy") as protect, \
                 patch.object(update.boot_policy, "boot_context", return_value=True):
             self.assertEqual(update.boot_recover(), "SWAPPED")
+            self.assertEqual(protect.call_args.kwargs["addon_id"], update.ADDON_ID)
             self.assertEqual(update.identify(self.active)["version"], update.TARGET_VERSION)
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
 
-    def test_existing_official_update_policy_prevents_staging(self):
+    def test_missing_boot_protection_prevents_staging(self):
         with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
                 patch.object(update.platform, "detect", return_value=self.device), \
                 patch.object(update, "manager", return_value=update.manager(self.active, self.root)), \
-                patch.object(update, "protected", return_value=False), \
+                patch.object(update.boot_policy, "policy_ready", return_value=False), \
                 patch.object(update.transfer, "_transfer") as transfer:
-            self.assertEqual(update.run("21", "", None, None), "DEFERRED_OFFICIAL_UPDATE_POLICY")
+            self.assertEqual(update.run("21", "", None, None), "DEFERRED_BOOT_PROTECTION")
             transfer.assert_not_called()
 
     def test_activity_prevents_staging(self):

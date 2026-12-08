@@ -7,11 +7,12 @@ versión, SHA256 y tamaño. Los ZIP se resuelven bajo
 `pvr/pvr.hts/<COREELEC_ARCH>/`. El cliente comprueba el identificador de
 addon y la arquitectura ELF antes de extraer el contenido.
 
-El gestor opera si Kodi ya tiene desactivada la actualización oficial
-para pvr.hts. La preferencia sigue perteneciendo al usuario. Si está
-habilitada o no se puede acreditar, Cloud aplaza la entrega. También
-aplaza si hay reproducción, suscripciones, grabaciones o temporizadores
-próximos, o si la protección de arranque no está acreditada.
+Cloud registra la regla nativa de Kodi que bloquea la actualización
+oficial de pvr.hts antes del intercambio, durante el arranque protegido.
+La regla se escribe únicamente tras preparar un paquete verificado y con
+Kodi detenido. Se respalda la base de addons antes del cambio. Cloud
+aplaza la preparación si hay actividad PVR o falta la protección de
+arranque.
 
 La preparación conserva el addon original y se completa en el siguiente
 arranque normal. La unidad existente realiza el intercambio de directorios

@@ -255,8 +255,9 @@ def ensure_offline_policy(
     assert_quiescent,
     *,
     authorized=False,
+    addon_id=ADDON_ID,
 ):
-    """Inserta solo la regla nativa de TVH.
+    """Inserta solo la regla nativa del addon gestionado.
 
     La llamada real requiere exclusividad de arranque
     systemd y un bloqueo externo estable.
@@ -292,7 +293,7 @@ def ensure_offline_policy(
             validate_schema(conn)
             check_integrity(conn)
 
-            if protected(conn):
+            if protected(conn, addon_id):
 
                 conn.execute("ROLLBACK")
 
@@ -318,7 +319,7 @@ def ensure_offline_policy(
                 VALUES (?, ?)
                 """,
                 (
-                    ADDON_ID,
+                    addon_id,
                     USER_DISABLED_AUTO_UPDATE,
                 ),
             )
@@ -330,7 +331,7 @@ def ensure_offline_policy(
 
             inserted = (
                 cursor.lastrowid,
-                ADDON_ID,
+                addon_id,
                 USER_DISABLED_AUTO_UPDATE,
             )
 
@@ -341,7 +342,7 @@ def ensure_offline_policy(
             )
 
             require(
-                protected(conn),
+                protected(conn, addon_id),
                 "POLICY_NOT_CONFIRMED",
             )
 
@@ -363,7 +364,7 @@ def ensure_offline_policy(
             raise
 
     require(
-        inspect_policy(path) is True,
+        inspect_policy(path, addon_id=addon_id) is True,
         "POLICY_PERSISTENCE_NOT_CONFIRMED",
     )
 
