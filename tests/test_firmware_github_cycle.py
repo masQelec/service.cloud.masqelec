@@ -2,6 +2,7 @@
 
 import json
 import tarfile
+import tempfile
 import threading
 import unittest
 import uuid
@@ -51,7 +52,7 @@ class GitHubCycleTests(unittest.TestCase):
 
         self.assertTrue(
             self.lab.base.resolve().is_relative_to(
-                Path("/tmp")
+                Path(tempfile.gettempdir()).resolve()
             )
         )
 
