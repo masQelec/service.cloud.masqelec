@@ -16,11 +16,13 @@ class FirmwareUITest(unittest.TestCase):
         self.release = Mock(version="21.3.1")
         self.release.package.size_bytes = 104857600
 
-    def test_explicit_download_acceptance(self):
-        self.gui.Dialog.return_value.yesno.return_value = True
-        self.assertTrue(self.ui.offer_download("21.3", self.release))
-        self.gui.Dialog.return_value.yesno.return_value = False
-        self.assertFalse(self.ui.offer_download("21.3", self.release))
+    def test_automatic_download_notifies_without_modal(self):
+        self.ui.begin_download(self.release)
+        self.gui.Dialog.return_value.notification.assert_called_once_with(
+            "KodiELEC", "Nueva actualización disponible. Iniciando descarga automática", time=5000,
+        )
+        self.gui.Dialog.return_value.yesno.assert_not_called()
+        self.gui.DialogProgressBG.return_value.create.assert_called_once()
 
     def test_reboot_decline(self):
         self.gui.Dialog.return_value.yesno.return_value = False

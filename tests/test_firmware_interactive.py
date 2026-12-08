@@ -1,13 +1,11 @@
 """Interactive firmware tests using the existing signed laboratory fixture."""
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from lib import firmware_activity as activity
 from lib import firmware_install as install
 from lib import firmware_transaction as tx
-from lib import firmware_consent as consent
 from lib import firmware_resume as resume
-from lib import firmware_version as version
 
 import test_firmware_resume as fixtures
 
@@ -22,7 +20,6 @@ class InteractiveFirmwareTests(unittest.TestCase):
         self.ui = Mock()
         self.ui.offer_reboot.return_value = False
         self.installer.ui = self.ui
-        self.installer.download_consent = Mock(return_value=True)
         self.installer.explicit_activity_check = Mock(return_value=activity.decision(activity.IDLE))
 
     def test_stage_while_playing_and_resume_without_reboot(self):
@@ -63,23 +60,3 @@ class InteractiveFirmwareTests(unittest.TestCase):
         self.assertEqual(self.lab.run_install().status, install.REBOOT_REQUEST_UNKNOWN)
         self.assertEqual(self.fixture.run_resume().status, resume.WAITING_REBOOT)
         self.assertEqual(self.lab.calls.count("reboot"), 1)
-
-    def test_declined_consent_keeps_old_candidate_private(self):
-        self.installer.download_consent.return_value = False
-        self.assertEqual(self.lab.run_install().status, "DEFERRED_DOWNLOAD_CONSENT")
-        self.assertTrue(self.lab.path.exists())
-        self.assertFalse(self.lab.destination.exists())
-
-    def test_persistent_download_consent(self):
-        clock = Mock(return_value=100)
-        self.ui.offer_download.return_value = False
-        gate = consent.DownloadConsent(self.lab.journal, self.ui, clock=clock)
-        identity = version.FirmwareIdentity("21.2.5")
-        self.assertFalse(gate(self.lab.release, identity))
-        self.assertFalse(consent.DownloadConsent(self.lab.journal, self.ui, clock=clock)(self.lab.release, identity))
-        self.ui.offer_download.assert_called_once()
-        clock.return_value += consent.REMINDER_SECONDS
-        self.ui.offer_download.return_value = True
-        self.assertTrue(gate(self.lab.release, identity))
-        self.assertTrue(gate(self.lab.release, identity))
-        self.assertEqual(self.ui.offer_download.call_count, 2)

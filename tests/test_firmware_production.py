@@ -127,7 +127,7 @@ class FirmwareProductionFactoryTests(unittest.TestCase):
         env.target.return_value = target
 
         with (
-            patch.dict("sys.modules", {"xbmcgui": Mock()}),
+            patch.dict("sys.modules", {"xbmcgui": Mock(), "xbmcaddon": Mock()}),
             patch.object(
                 policy, "RUNTIME_ENABLED", True
             ),
