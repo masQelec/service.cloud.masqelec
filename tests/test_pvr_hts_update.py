@@ -143,3 +143,18 @@ class PvrHtsUpdateTests(unittest.TestCase):
             self.assertEqual(tx.inspect()["state"], "SWAPPING")
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
+
+    def test_both_upgrade_sources_reach_activity_gate(self):
+        for installed in ("21.2.6.1", "21.2.6.2.1"):
+            with self.subTest(installed=installed):
+                (self.active / "addon.xml").write_text(
+                    f'<addon id="pvr.hts" version="{installed}"/>'
+                )
+                with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
+                        patch.object(update.platform, "detect", return_value=self.device), \
+                        patch.object(update.boot_policy, "policy_ready", return_value=True), \
+                        patch.object(update, "runtime_addon", return_value={"enabled": True, "version": installed}), \
+                        patch.object(update.activity, "check_activity", return_value=type("Activity", (), {"allowed": False})()), \
+                        patch.object(update.transfer, "_transfer") as transfer:
+                    self.assertEqual(update.run("21", "", None, None), "DEFERRED_ACTIVITY")
+                    transfer.assert_not_called()
