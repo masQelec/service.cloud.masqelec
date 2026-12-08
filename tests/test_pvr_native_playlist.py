@@ -68,9 +68,9 @@ class NativePlaylistTests(unittest.TestCase):
         self.marker.touch()
         return True, 200, '{"status":"restart_required"}'
 
-    def run_step(self, version="21.3.15", now=10, branch="21"):
+    def run_step(self, version="21.3.20", now=10, branch="21"):
         return native.coordinate(
-            branch, ("hls", {"version": version}, 123), BASE,
+            branch, ("hls", {"version": version, "binary_sha256": "b" * 64}, 123), BASE,
             api_get=self.api_get, post=self.post, idle=self.idle,
             restart=self.restart, rpc=self.rpc, recheck=self.recheck,
             approval=self.approval, receipt=self.receipt, config=self.root,
@@ -82,7 +82,7 @@ class NativePlaylistTests(unittest.TestCase):
             self.assertIsNone(self.run_step(version))
         self.assertIsNone(self.run_step(branch="20"))
         self.approval.unlink()
-        self.assertIsNone(self.run_step())
+        self.assertIsNone(self.run_step("21.3.19"))
         self.fetch.assert_not_called()
         self.restart.assert_not_called()
 
@@ -176,3 +176,64 @@ class NativePlaylistTests(unittest.TestCase):
         self.fetch.return_value = TARGET + "\n"
         self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_REVIEW")
         self.post.assert_not_called()
+
+    def test_automatic_profile_approval_and_recovery(self):
+        retire_mux = "2" * 32
+        retire_service = "3" * 32
+        retire_channel = "4" * 32
+        policy = {
+            "ts_template_sha256": native.digest(TEMPLATE.encode()),
+            "hls_template_sha256": native.digest(TARGET.encode()),
+            "retire": ["242"], "add": ["260"], "reject_matches": {"260": ["242"]},
+            "kodi": self.plan["kodi"],
+        }
+        rows = {
+            "mpegts/network/grid": [{"uuid": NETWORK, "url": "file://" + str(self.playlist)}],
+            "mpegts/mux/grid": [{"uuid": retire_mux, "network_uuid": NETWORK, "iptv_cuid": 242}],
+            "mpegts/service/grid": [{"uuid": retire_service, "multiplex_uuid": retire_mux}],
+            "channel/grid": [{"uuid": retire_channel, "services": [retire_service]}],
+        }
+        self.api_get = lambda route, **kw: (
+            True, 200, {"total": len(rows[route]), "entries": rows[route]}, ""
+        )
+        self.plan["identity_changes"] = {
+            "remove": [retire_mux], "retire_channels": [retire_channel],
+            "add": ["260"], "add_channels": ["260"],
+        }
+        self.preview.update(matched=1, unmatched_old=1, unmatched_new=1)
+        self.fetch.side_effect = lambda base, variant="traditional": (
+            TEMPLATE if variant == "traditional" else TARGET
+        )
+        self.approval.unlink()
+        with patch.object(Path, "read_text", return_value=json.dumps(policy)), patch.object(
+            native.pvr_playlist_convergence, "check", return_value="CONVERGED"
+        ):
+            self.idle.return_value = False
+            self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_ACTIVITY")
+            self.assertFalse(self.approval.exists())
+            self.idle.return_value = True
+            rows["channel/grid"][0]["services"].append("5" * 32)
+            self.assertIsNone(self.run_step())
+            rows["channel/grid"][0]["services"].pop()
+            self.playlist.write_bytes(self.original + b"\n")
+            self.assertIsNone(self.run_step())
+            self.playlist.write_bytes(self.original)
+            self.post.assert_not_called()
+            self.assertEqual(self.run_step()["status"], "DEFERRED_NATIVE_PLAYLIST_RECOVERY")
+            effective = native.read_private(self.approval)
+            self.assertEqual(effective["identity_changes"], self.plan["identity_changes"])
+            self.assertEqual(effective["binary_sha256"], "b" * 64)
+            self.assertEqual(effective["network"], NETWORK)
+            self.assertEqual(self.approval.stat().st_mode & 0o777, 0o600)
+            self.restart.assert_called_once()
+            self.marker.unlink()
+            self.playlist.write_bytes(self.target)
+            self.assertEqual(self.run_step()["status"], "UPDATED")
+            self.assertEqual(self.run_step()["status"], "UNCHANGED")
+            self.restart.assert_called_once()
+
+    def test_automatic_policy_rejects_unreviewed_template(self):
+        self.approval.unlink()
+        self.assertIsNone(self.run_step())
+        self.post.assert_not_called()
+        self.restart.assert_not_called()

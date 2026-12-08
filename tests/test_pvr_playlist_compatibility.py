@@ -17,8 +17,9 @@ class VersionSelection(unittest.TestCase):
     def test_numeric_version_boundaries(self):
         for item, expected in {
             "21.2.13": "traditional", "21.3.9": "traditional",
-            "21.3.13": "traditional", "21.3.14": "hls", "21.3.15": "hls",
-            "21.10.0": "hls", "21.3.14.2": "hls", "22.0.0": "traditional",
+            "21.3.13": "traditional", "21.3.14": "traditional", "21.3.15": "traditional",
+            "21.3.19": "traditional", "21.3.20": "hls",
+            "21.10.0": "hls", "21.3.19.2": "traditional", "22.0.0": "traditional",
         }.items():
             with self.subTest(item=item):
                 self.assertEqual(version.playlist_variant("21", item, reported(item)), expected)
