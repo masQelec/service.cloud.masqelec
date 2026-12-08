@@ -171,14 +171,17 @@ def run(branch, base, rpc, api_get):
                 return "UP_TO_DATE"
             current = tx.inspect()["state"]
             if current == "SWAPPED":
-                details = runtime_addon(rpc)
-                controller = kodi.KodiController(rpc, None)
-                pvr = controller._rpc("PVR.GetProperties", {"properties": ["available"]})
-                channels = controller._rpc("PVR.GetChannels", {
-                    "channelgroupid": "alltv", "limits": {"start": 0, "end": 1},
-                })
-                mapped = any(str(ACTIVE / LIBRARY) in Path(f"/proc/{pid}/maps").read_text()
-                             for pid in boot_policy.kodi_processes())
+                try:
+                    details = runtime_addon(rpc)
+                    controller = kodi.KodiController(rpc, None)
+                    pvr = controller._rpc("PVR.GetProperties", {"properties": ["available"]})
+                    channels = controller._rpc("PVR.GetChannels", {
+                        "channelgroupid": "alltv", "limits": {"start": 0, "end": 1},
+                    })
+                    mapped = any(str(ACTIVE / LIBRARY) in Path(f"/proc/{pid}/maps").read_text()
+                                 for pid in boot_policy.kodi_processes())
+                except (kodi.KodiAddonError, FileNotFoundError):
+                    return "AWAITING_PVR_HEALTH"
                 if (details["enabled"] and details["version"] == TARGET_VERSION and mapped
                         and pvr["available"] is True and channels.get("channels") and protected()):
                     atomic.install_exclusive(str(ROOT / "confirmed"), b"confirmed\n", 0o600)
