@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from lib import log_records
 
 
 ROOT = Path(__file__).resolve().parents[1] / "service.cloud.masqelec"
@@ -93,6 +94,7 @@ class CoordinatorTests(unittest.TestCase):
                     CLOUD_RAW_BASE="https://example.org",
                 ),
                 "log_utils": Mock(),
+                "log_records": log_records,
                 "re": re,
                 "xmltv_activity_allowed": lambda: True,
                 "reconcile_xmltv_config": self.config,
