@@ -25,8 +25,8 @@ from lib import tvheadend_transaction as transaction
 from lib import tvheadend_update_policy as policy
 
 ADDON_ID = "pvr.hts"
-TARGET_VERSION = "21.3.0"
-UPGRADE_FROM = {"21.2.6.1", "21.2.6.2.1"}
+TARGET_VERSION = "21.3.1"
+UPGRADE_FROM = {"21.2.6.1", "21.2.6.2.1", "21.3.0"}
 ACTIVE = Path("/storage/.kodi/addons") / ADDON_ID
 PREVIOUS_ROOT = Path("/storage/.kodi/userdata/addon_data/service.cloud.masqelec/pvr-hts-update")
 ROOT = PREVIOUS_ROOT.with_name("pvr-hts-update-" + TARGET_VERSION)
@@ -107,7 +107,7 @@ def validate_zip(path, device):
 
 
 def compatible(device):
-    return device.coreelec_build.startswith("21.3.3-Omega_")
+    return device.coreelec_build.startswith(("21.3.3-Omega_", "21.3.4-Omega_"))
 
 
 def load_release(raw, device):
@@ -130,16 +130,27 @@ def protected():
     return policy.inspect_policy(addon_id=ADDON_ID)
 
 
+def previous_roots():
+    return (PREVIOUS_ROOT.with_name(PREVIOUS_ROOT.name + "-21.3.0"), PREVIOUS_ROOT)
+
+
+def pending_previous(root):
+    tx = manager(ACTIVE, root)
+    return (tx.journal.exists() and not (root / "confirmed").is_file()
+            and tx.journal_state() != "ROLLED_BACK")
+
+
 def recover_previous():
-    previous = manager(ACTIVE, PREVIOUS_ROOT)
-    if not (PREVIOUS_ROOT / "journal.json").exists() or (PREVIOUS_ROOT / "confirmed").is_file():
-        return False
-    with lifecycle.Lifecycle(PREVIOUS_ROOT).locked():
-        require(boot_policy.boot_context(), "PVR_HTS_NOT_QUIESCENT")
-        if previous.inspect()["state"] == "ROLLED_BACK":
-            return False
-        previous.rollback(boot_policy.boot_context)
-        return True
+    recovered = False
+    for root in previous_roots():
+        if not (root / "journal.json").exists() or (root / "confirmed").is_file():
+            continue
+        with lifecycle.Lifecycle(root).locked():
+            if pending_previous(root):
+                require(boot_policy.boot_context(), "PVR_HTS_NOT_QUIESCENT")
+                manager(ACTIVE, root).rollback(boot_policy.boot_context)
+                recovered = True
+    return recovered
 
 
 def boot_recover():
@@ -184,11 +195,8 @@ def run(branch, base, rpc, api_get):
         return "UNSUPPORTED"
     if not compatible(device):
         return "UNSUPPORTED"
-    previous = manager(ACTIVE, PREVIOUS_ROOT)
-    if previous.journal.exists() and not (PREVIOUS_ROOT / "confirmed").is_file():
-        state = previous.inspect()
-        if state != {"state": "ROLLED_BACK", "orientation": "OLD_ACTIVE"}:
-            return "DEFERRED_PREVIOUS_PVR_HTS_TRANSACTION"
+    if any(pending_previous(root) for root in previous_roots()):
+        return "DEFERRED_PREVIOUS_PVR_HTS_TRANSACTION"
     tx = manager()
     with lifecycle.Lifecycle(ROOT).locked():
         if tx.journal.exists():

@@ -82,7 +82,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr("pvr.hts/addon.xml",
-                             '<addon id="pvr.hts" version="21.3.0">'
+                             f'<addon id="pvr.hts" version="{update.TARGET_VERSION}">'
                              '<extension point="kodi.pvrclient" library_linux="pvr.hts.so.21.2.6.2"/>'
                              '</addon>')
             header = bytearray(64)
@@ -144,8 +144,8 @@ class PvrHtsUpdateTests(unittest.TestCase):
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
 
-    def test_both_upgrade_sources_reach_activity_gate(self):
-        for installed in ("21.2.6.1", "21.2.6.2.1"):
+    def test_supported_upgrade_sources_reach_activity_gate(self):
+        for installed in ("21.2.6.1", "21.2.6.2.1", "21.3.0"):
             with self.subTest(installed=installed):
                 (self.active / "addon.xml").write_text(
                     f'<addon id="pvr.hts" version="{installed}"/>'
@@ -172,3 +172,26 @@ class PvrHtsUpdateTests(unittest.TestCase):
             self.assertTrue(update.recover_previous())
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
             self.assertFalse(update.recover_previous())
+
+
+    def test_rolled_back_2130_journal_does_not_block_new_active_identity(self):
+        older = self.root.with_name("previous")
+        old_root = older.with_name(older.name + "-21.3.0")
+        self.make_addon(old_root / "candidate", "21.3.0")
+        old_root.chmod(0o700)
+        prior = update.manager(self.active, old_root)
+        prior.prepare()
+        prior.swap(lambda: True)
+        with patch.object(update, "PREVIOUS_ROOT", older), \
+                patch.object(update, "ACTIVE", self.active), \
+                patch.object(update, "ROOT", self.root), \
+                patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update.boot_policy, "boot_context", return_value=True):
+            self.assertEqual(update.run("21", "", None, None),
+                             "DEFERRED_PREVIOUS_PVR_HTS_TRANSACTION")
+            self.assertEqual(update.boot_recover(), "PREVIOUS_ROLLED_BACK")
+            self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
+            update.manager().prepare()
+            update.manager().swap(lambda: True)
+            self.assertFalse(update.pending_previous(old_root))
+            self.assertEqual(update.identify(self.active)["version"], update.TARGET_VERSION)
