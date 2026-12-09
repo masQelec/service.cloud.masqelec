@@ -27,6 +27,19 @@ _HEADER = re.compile(r"(?i)\b(?:Bearer|Basic)\s+[^\s,'\";}]+")
 _TELEGRAM = re.compile(r"(?i)\b(?:bot)?\d{5,16}:[A-Za-z0-9_-]{18,}\b")
 _MAC = re.compile(r"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b")
 _IP = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|(?i:(?<![\w:])(?:[0-9a-f]{0,4}:){2,}[0-9a-f]{0,4}(?![\w:]))")
+_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]")
+_VERSION_LABEL = re.compile(r"(?:versi[oó]n|version)\s*[:=]?\s*$", re.I)
+
+
+def redact_address(match):
+    value = match.group()
+    if _CLOCK.fullmatch(value):
+        return value
+    if "." in value and _VERSION_LABEL.search(match.string[:match.start()]):
+        return value
+    return "[omitido]"
+
+
 _ID = re.compile(r"(?i)\b[0-9a-f]{16,}\b")
 _KEY = re.compile(r"-----BEGIN [^-]+KEY-----.*?(?:-----END [^-]+KEY-----|$)", re.S)
 _SSH = re.compile(r"\b(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-[\w-]+)\s+\S+(?:[^\r\n]*)")
@@ -58,7 +71,10 @@ def sanitize(value, limit=280):
     text = _HTTP_HEADERS.sub(r"\1[omitido]", text)
     text = _URL.sub("[URL omitida]", text)
     text = _SECRET.sub(r"\1[omitido]", text)
-    for pattern in (_HEADER, _TELEGRAM, _MAC, _IP, _ID, _JWT):
+    for pattern in (_HEADER, _TELEGRAM, _MAC):
+        text = pattern.sub("[omitido]", text)
+    text = _IP.sub(redact_address, text)
+    for pattern in (_ID, _JWT):
         text = pattern.sub("[omitido]", text)
     text = _PATH.sub("[ruta local]", text)
     text = _REMOTE.sub("[ruta remota]", text)

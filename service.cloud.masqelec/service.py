@@ -108,11 +108,12 @@ def _task_mark_success(name: str):
     _TASK_COOLDOWN_UNTIL[name] = 0.0
     log_utils.resolved(_TASK_MODULE[name], name)
 
-def _task_mark_failure(name: str, where: str, exc_text: str):
+def _task_mark_failure(name: str, where: str, exc_text: str, *, log_error=True):
     _TASK_FAILS[name] = int(_TASK_FAILS.get(name, 0) or 0) + 1
     fails = _TASK_FAILS[name]
     reason = exc_text.rstrip().splitlines()[-1] if exc_text.strip() else "sin detalle"
-    log_utils.write_log(f"{where}: {reason}", "ERROR", module=_TASK_MODULE[name], incident=name)
+    if log_error:
+        log_utils.write_log(f"{where}: {reason}", "ERROR", module=_TASK_MODULE[name], incident=name)
     log_utils.write_log(exc_text, "DEBUG", module=_TASK_MODULE[name])
 
     if fails >= _TASK_FAIL_THRESHOLD:
@@ -407,7 +408,8 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 0.25
 
     if not xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        log(f"Clean NO arrancó en {timeout_start}s (posible: ya estaba en curso, o no hay nada que limpiar).",  "INFO", module="LIBRARY")
+        log(f"Kodi aceptó la limpieza. No se observó una tarea activa en {timeout_start} s.",
+            "INFO", module="LIBRARY")
         return False
 
     waited = 0
@@ -674,6 +676,7 @@ def _run_pvr_cycle():
                 "pvr",
                 "Mantenimiento PVR",
                 str(result.get("failures")),
+                log_error=not result.get("failures"),
             )
 
     except Exception as error:
@@ -940,17 +943,17 @@ def _periodic_clean_worker():
         return
 
     if not utils.is_online():
-        log_utils.state("clean", "Limpieza aplazado: sin conexión.", "WARNING", module="LIBRARY")
+        log_utils.state("clean", "Limpieza aplazada: sin conexión.", "WARNING", module="LIBRARY")
         return
     if not utils.kodi_is_idle():
-        log_utils.state("clean", "Limpieza aplazado: Kodi ocupado.", "INFO", module="LIBRARY")
+        log_utils.state("clean", "Limpieza aplazada: Kodi ocupado.", "INFO", module="LIBRARY")
         return
     if not _mounts_ready():
-        log_utils.state("clean", "Limpieza aplazado: montajes no disponibles.", "WARNING", module="LIBRARY")
+        log_utils.state("clean", "Limpieza aplazada: montajes no disponibles.", "WARNING", module="LIBRARY")
         return
 
     if _task_is_in_cooldown("clean"):
-        log_utils.state("clean", "Limpieza aplazado: pausa tras fallos.", "WARNING", module="LIBRARY")
+        log_utils.state("clean", "Limpieza aplazada: pausa tras fallos.", "WARNING", module="LIBRARY")
         return
 
     if _LIBRARY_LOCK.acquire(blocking=False):
@@ -1007,7 +1010,7 @@ def _periodic_clean_worker():
                 _task_mark_success("clean")
             _LIBRARY_LOCK.release()
     else:
-        log_utils.state("clean", "Limpieza aplazado: otra tarea en curso.", "INFO", module="LIBRARY")
+        log_utils.state("clean", "Limpieza aplazada: otra tarea en curso.", "INFO", module="LIBRARY")
 
 def _nz(x, idx=None, key=None):
     """Devuelve x[key] si dict, x[idx] si secuencia, o None."""
@@ -1070,7 +1073,9 @@ def _run_service(monitor, role, alerts):
         name  = kodi_version.get("name",  name)
         major = kodi_version.get("major", major)
         minor = kodi_version.get("minor", minor)
-        log(f"Kodi {name} {major}.{minor}.", module="SYSTEM")
+        name = name.strip() if isinstance(name, str) else ""
+        label = "Kodi" if name.casefold() in ("", "0", "kodi") else f"Kodi ({name})"
+        log(f"{label} {major}.{minor}.", module="SYSTEM")
 
     n         = "no_name"
     nwid      = "no_networks"

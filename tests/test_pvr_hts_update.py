@@ -2,6 +2,8 @@ import hashlib
 import io
 import zipfile
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +30,48 @@ class PvrHtsUpdateTests(unittest.TestCase):
     def make_addon(folder, version):
         folder.mkdir(parents=True)
         (folder / "addon.xml").write_text(f'<addon id="pvr.hts" version="{version}"/>')
+
+    def test_factory_and_user_proven_by_real_process_mapping(self):
+        factory = self.active.parent / "factory/pvr.hts"
+        for root, installed in ((factory, "21.3.1"), (self.active, "21.3.0")):
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "addon.xml").write_text(f'<addon id="pvr.hts" version="{installed}">'
+                                           f'<extension point="kodi.pvrclient" library_linux="{update.LIBRARY}"/>'
+                                           '</addon>')
+            header = bytearray(256)
+            header[:7] = b"\x7fELF\x01\x01\x01"
+            header[16] = 3
+            header[18] = 40
+            (root / update.LIBRARY).write_bytes(header)
+        for root, installed in ((factory, "21.3.1"), (self.active, "21.3.0")):
+            command = ("import mmap,sys; f=open(sys.argv[1],'rb'); "
+                       "m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ); "
+                       "print('mapped',flush=True); sys.stdin.readline()")
+            with subprocess.Popen([sys.executable, "-c", command, str(root / update.LIBRARY)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+                try:
+                    self.assertEqual(process.stdout.readline().strip(), "mapped")
+                    with patch.object(update, "FACTORY", factory), patch.object(update, "ACTIVE", self.active), \
+                            patch.object(update.boot_policy, "kodi_processes", return_value=(process.pid,)), \
+                            patch.object(update, "runtime_addon", return_value={"enabled": True, "version": installed}):
+                        self.assertEqual(update.effective_installation(None, self.device)[:2], (root, installed))
+                        with patch.object(update, "runtime_addon", return_value={"enabled": True, "version": "21.3.9"}):
+                            with self.assertRaisesRegex(ValueError, "VERSION_CONTRADICTORY"):
+                                update.effective_installation(None, self.device)
+                finally:
+                    process.stdin.write("\n")
+                    process.stdin.flush()
+                    process.wait(timeout=3)
+
+    def test_factory_target_wins_without_user_or_protection(self):
+        factory = self.active.parent / "pvr-factory"
+        factory.mkdir()
+        with patch.object(update, "FACTORY", factory), patch.object(update, "ACTIVE", factory / "absent"), \
+                patch.object(update, "ROOT", self.root), patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update, "effective_installation", return_value=(factory, update.TARGET_VERSION, "hash")), \
+                patch.object(update.transfer, "_transfer") as transfer:
+            self.assertEqual(update.run("21", "", None, None), "UP_TO_DATE")
+            transfer.assert_not_called()
 
     def test_exact_firmware_build_and_target(self):
         entry = dict(build=self.device.coreelec_build, version=update.TARGET_VERSION,
@@ -59,6 +103,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
     def test_missing_boot_protection_prevents_staging(self):
         with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
                 patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update, "effective_installation", return_value=(self.active, "21.2.6.1", "hash")), \
                 patch.object(update, "manager", return_value=update.manager(self.active, self.root)), \
                 patch.object(update.boot_policy, "policy_ready", return_value=False), \
                 patch.object(update.transfer, "_transfer") as transfer:
@@ -68,6 +113,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
     def test_activity_prevents_staging(self):
         with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
                 patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update, "effective_installation", return_value=(self.active, "21.2.6.1", "hash")), \
                 patch.object(update, "manager", return_value=update.manager(self.active, self.root)), \
                 patch.object(update, "protected", return_value=True), \
                 patch.object(update.boot_policy, "policy_ready", return_value=True), \
@@ -104,6 +150,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
 
         with patch.object(update, "ROOT", state), patch.object(update, "ACTIVE", self.active), \
                 patch.object(update.platform, "detect", return_value=self.device), \
+                patch.object(update, "effective_installation", return_value=(self.active, "21.2.6.1", "hash")), \
                 patch.object(update, "protected", return_value=True), \
                 patch.object(update.boot_policy, "policy_ready", return_value=True), \
                 patch.object(update, "runtime_addon", return_value={"enabled": True, "version": "21.2.6.1"}), \
@@ -152,6 +199,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
                 )
                 with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
                         patch.object(update.platform, "detect", return_value=self.device), \
+                        patch.object(update, "effective_installation", return_value=(self.active, installed, "hash")), \
                         patch.object(update.boot_policy, "policy_ready", return_value=True), \
                         patch.object(update, "runtime_addon", return_value={"enabled": True, "version": installed}), \
                         patch.object(update.activity, "check_activity", return_value=type("Activity", (), {"allowed": False})()), \

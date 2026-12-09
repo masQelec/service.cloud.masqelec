@@ -1,4 +1,5 @@
 import ast
+import re
 import threading
 import unittest
 
@@ -39,6 +40,12 @@ def load_functions(relative, names, namespace):
 class CoordinatorTests(unittest.TestCase):
 
     def setUp(self):
+
+        from lib import pvr_hts_update
+        from unittest.mock import patch
+        patcher = patch.object(pvr_hts_update, "FACTORY", Path("/nonexistent-cloud-pvr-test"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
         self.calls = []
 
@@ -86,6 +93,9 @@ class CoordinatorTests(unittest.TestCase):
                     CLOUD_RAW_BASE="https://example.org",
                 ),
                 "log_utils": Mock(),
+                "re": re,
+                "xmltv_activity_allowed": lambda: True,
+                "reconcile_xmltv_config": self.config,
                 "pending_transaction": self.pending,
                 "native_playlist": SimpleNamespace(busy=Mock(return_value=False)),
                 "sync_compatible_playlist": self.playlist,
@@ -96,7 +106,7 @@ class CoordinatorTests(unittest.TestCase):
                     run=self.runtime
                 ),
                 "pvr_epg_settings": SimpleNamespace(
-                    ensure_settings=self.settings
+                    ensure_settings=self.settings, EpgSettingsError=ValueError
                 ),
                 "pvr_credentials": SimpleNamespace(
                     ensure_credentials=self.credentials
@@ -105,7 +115,7 @@ class CoordinatorTests(unittest.TestCase):
                     update=self.playlist, PlaylistError=ValueError
                 ),
                 "pvr_config": SimpleNamespace(
-                    ensure_config=self.config
+                    ensure_config=self.config, ConfigError=ValueError
                 ),
                 "check_stack": self.health,
                 "UPDATE_SUCCESS": {

@@ -54,7 +54,7 @@ class EpgSettingsTests(unittest.TestCase):
         self.assertEqual(
             epg.ensure_settings(
                 self.factory,
-                authorized=True,
+                authorized=True, activity_allowed=lambda: True,
             ),
             "UPDATED",
         )
@@ -86,7 +86,7 @@ class EpgSettingsTests(unittest.TestCase):
         self.assertEqual(
             epg.ensure_settings(
                 self.factory,
-                authorized=True,
+                authorized=True, activity_allowed=lambda: True,
             ),
             "UNCHANGED",
         )
@@ -100,7 +100,7 @@ class EpgSettingsTests(unittest.TestCase):
         self.assertEqual(
             epg.ensure_settings(
                 self.factory,
-                authorized=True,
+                authorized=True, activity_allowed=lambda: True,
             ),
             "UPDATED",
         )
@@ -120,7 +120,7 @@ class EpgSettingsTests(unittest.TestCase):
 
             epg.ensure_settings(
                 self.factory,
-                authorized=True,
+                authorized=True, activity_allowed=lambda: True,
             )
 
         self.assertEqual(

@@ -28,6 +28,35 @@ def selected(user, factory=FACTORY, selector=SELECTOR):
     raise tx.TransactionError("TVH_SELECTION_UNVERIFIED")
 
 
+def running_root(user):
+    """Prove the process matches the packaged binary and the firmware selection."""
+    from lib import tvheadend_health as health
+
+    before = health.read_service()
+    if not before.running:
+        raise tx.TransactionError("TVH_PROCESS_UNVERIFIED")
+    proc = Path("/proc") / str(before.pid)
+    executable = Path(os.readlink(proc / "exe"))
+    root = executable.parent.parent
+    if root not in (FACTORY, user) or executable != root / "bin/tvheadend":
+        raise tx.TransactionError("TVH_PROCESS_UNVERIFIED")
+    if SELECTOR.is_file() and selected(user) != root:
+        raise tx.TransactionError("TVH_SELECTION_CONTRADICTORY")
+    with (proc / "environ").open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise tx.TransactionError("TVH_PROCESS_ENVIRONMENT_UNVERIFIED")
+    prefix = b"MASQELEC_TVH_ADDON_ROOT="
+    hints = [value[len(prefix):] for value in raw.split(b"\0") if value.startswith(prefix)]
+    if hints and hints != [os.fsencode(root)]:
+        raise tx.TransactionError("TVH_SELECTION_CONTRADICTORY")
+    token, digest = health.prove_process(before.pid, executable)
+    if (digest != tx.identity(root)["binary_sha256"] or health.read_service() != before
+            or health.process_token(before.pid, executable) != token):
+        raise tx.TransactionError("TVH_PROCESS_UNVERIFIED")
+    return root
+
+
 def seed_factory(factory, active, transaction_root, expected):
     """Provide an exchangeable rollback copy without replacing the running factory tree."""
     if active.parent.resolve() != active.parent:

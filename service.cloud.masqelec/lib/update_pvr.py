@@ -6,6 +6,7 @@ No se modifica TVxx.db ni se reconstruyen canales.
 """
 
 import os
+import re
 
 from lib import constants
 from lib import log_utils
@@ -235,6 +236,21 @@ def update_playlist():
         return False, False
 
 
+def xmltv_activity_allowed():
+    import xbmc
+
+    from lib import tvheadend_activity
+
+    return tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed
+
+
+def reconcile_xmltv_config():
+    with lifecycle.Lifecycle(boot.TRANSACTION_ROOT).locked():
+        if pending_transaction():
+            return {"status": "DEFERRED_PENDING_TVH_TRANSACTION"}
+        return pvr_config.ensure_config(authorized=True, activity_allowed=xmltv_activity_allowed)
+
+
 def update_pvr():
 
     steps = {}
@@ -262,7 +278,7 @@ def update_pvr():
             "playlist": "Playlist",
             "xmltv_settings": "XMLTV",
             "tvheadend_update": "Tvheadend",
-            "tvheadend_config": "Configuración",
+            "tvheadend_config": "Configuración XMLTV",
             "health": "Salud",
             "convergence": "Convergencia IPTV",
             "recovery": "Recuperación",
@@ -292,7 +308,7 @@ def update_pvr():
             )
 
             if level == "ERROR":
-                log_utils.write_log(f"{labels.get(name, name)}: {result}", level, module="PVR", incident=name)
+                log_utils.write_log(f"{labels.get(name, name)}: {result}.", level, module="PVR", incident=name)
             else:
                 log_utils.state("pvr-" + name, f"{labels.get(name, name)}: {result}", level, module="PVR")
                 if name not in deferred:
@@ -331,10 +347,13 @@ def update_pvr():
         except Exception as error:
 
             code = error.args[0] if error.args else None
+            if isinstance(error, (pvr_config.ConfigError, pvr_epg_settings.EpgSettingsError)) and isinstance(code, str):
+                code = code.partition(":")[0]
             steps[name] = (
-                code if isinstance(error, pvr_playlist.PlaylistError)
-                and isinstance(code, str) and code.isascii()
-                and code.replace("_", "").isupper() else type(error).__name__
+                code if isinstance(error, (pvr_config.ConfigError, pvr_epg_settings.EpgSettingsError,
+                                           pvr_playlist.PlaylistError))
+                and isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z_0-9]{0,80}", code)
+                else type(error).__name__
             )
             failures.append(name)
 
@@ -389,7 +408,7 @@ def update_pvr():
     settings_ok, settings = run_step(
         "xmltv_settings",
         lambda: pvr_epg_settings.ensure_settings(
-            authorized=True
+            authorized=True, activity_allowed=xmltv_activity_allowed,
         ),
     )
 
@@ -398,7 +417,7 @@ def update_pvr():
     ):
 
         settings_ok = False
-        failures.append("xmltv_settings")
+        (deferred if str(settings).startswith("DEFERRED_") else failures).append("xmltv_settings")
 
     # The updater retains its gate for convergence of the current local list.
     if not recovered and credentials_ok and settings_ok and not native_playlist.busy():
@@ -448,12 +467,10 @@ def update_pvr():
 
     # 5. Configuracion mediante la API nativa.
 
-    run_step(
-        "tvheadend_config",
-        lambda: pvr_config.ensure_config(
-            authorized=True
-        ),
-    )
+    if settings_ok:
+        ok, configured = run_step("tvheadend_config", reconcile_xmltv_config)
+        if ok and str(configured.get("status", "")).startswith("DEFERRED_"):
+            deferred.append("tvheadend_config")
 
     # 6. Diagnostico final, sin resets.
 
@@ -465,7 +482,7 @@ def update_pvr():
     if branch == "21":
         from lib import pvr_hts_update
 
-        if pvr_hts_update.ACTIVE.is_dir():
+        if pvr_hts_update.ACTIVE.is_dir() or pvr_hts_update.FACTORY.is_dir():
             def update_pvr_hts():
                 import xbmc
 
@@ -473,6 +490,8 @@ def update_pvr():
                     branch, base, xbmc.executeJSONRPC, _tvh_api_get_json
                 )
 
-            run_step("pvr_hts_update", update_pvr_hts)
+            ok, outcome = run_step("pvr_hts_update", update_pvr_hts)
+            if ok and str(outcome).startswith("DEFERRED_"):
+                deferred.append("pvr_hts_update")
 
     return finish()

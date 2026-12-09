@@ -1,4 +1,6 @@
 2.3.28
+- Selecciona el grabber XMLTV nativo del Tvheadend efectivo y conserva los enlaces de guía durante la transición.
+- Verifica la biblioteca pvr.hts cargada y evita alertas PVR duplicadas.
 - Normaliza los registros y confirma ambos envíos de Telegram antes de deduplicar una alerta.
 - Usa la instalación efectiva de Tvheadend y conserva la actualización protegida desde fábrica.
 

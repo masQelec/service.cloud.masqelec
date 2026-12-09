@@ -1,19 +1,37 @@
+import hashlib
 import json
+import tempfile
+from pathlib import Path
 import unittest
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from lib import pvr_config as config
 
 
 UUID = "1" * 32
 EXTERNAL = "2" * 32
+USER = "3" * 32
+TARGET_SOURCE = "4" * 32
+LEGACY_SOURCE = "5" * 32
+LINEAR = "6" * 32
 
 
 class NativeConfigTests(unittest.TestCase):
 
     def setUp(self):
 
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.factory = Path(temp.name) / "factory"
+        self.user = Path(temp.name) / "user"
+        for root in (self.factory, self.user):
+            grabber = root / "bin/tv_grab_file"
+            grabber.parent.mkdir(parents=True)
+            grabber.write_bytes(b"native")
+        patcher = patch.object(config, "NATIVE_GRABBER_SHA256", hashlib.sha256(b"native").hexdigest())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.general = {
             "http_user_agent": "old",
         }
@@ -25,7 +43,7 @@ class NativeConfigTests(unittest.TestCase):
         }
 
         self.internal = {
-            "path": "/bin/tv_grab_file",
+            "path": str(self.factory / "bin/tv_grab_file"),
             "enabled": False,
             "scrape_extra": False,
         }
@@ -36,6 +54,8 @@ class NativeConfigTests(unittest.TestCase):
             "scrape_extra": False,
         }
 
+        self.user_module = {"path": str(self.user / "bin/tv_grab_file"), "enabled": True, "scrape_extra": True}
+        self.sources = {}
         self.modules = [UUID, EXTERNAL]
 
         self.api_get = Mock(
@@ -57,6 +77,10 @@ class NativeConfigTests(unittest.TestCase):
                 ],
             }, ""
 
+        if endpoint == "epggrab/channel/list":
+            return True, 200, {"entries": [
+                {"uuid": uid, "params": [{"id": key, "value": val} for key, val in src.items()]}
+                for uid, src in self.sources.items()]}, ""
         if endpoint == "config/load":
 
             values = self.general
@@ -80,6 +104,12 @@ class NativeConfigTests(unittest.TestCase):
                     "class": config.XMLTV_CLASS,
                 }
 
+            elif uuid == USER:
+                values = self.user_module
+                node = {"uuid": uuid, "class": config.XMLTV_CLASS}
+            elif uuid in self.sources:
+                values = self.sources[uuid]
+                node = {"uuid": uuid, "class": "epggrab_channel"}
             else:
 
                 values = self.external
@@ -115,9 +145,8 @@ class NativeConfigTests(unittest.TestCase):
 
             uuid = payload.pop("uuid")
 
-            self.assertEqual(uuid, UUID)
-
-            self.internal.update(payload)
+            obj = self.internal if uuid == UUID else self.user_module if uuid == USER else self.sources[uuid]
+            obj.update(payload)
 
         else:
             raise AssertionError(endpoint)
@@ -129,7 +158,8 @@ class NativeConfigTests(unittest.TestCase):
         return config.ensure_config(
             self.api_get,
             self.api_post,
-            authorized=True,
+            authorized=True, active_root=self.factory, allowed_roots=(self.factory, self.user),
+            activity_allowed=lambda: True,
         )
 
     def test_not_authorized(self):
@@ -195,7 +225,7 @@ class NativeConfigTests(unittest.TestCase):
 
         with self.assertRaisesRegex(
             config.ConfigError,
-            "XMLTV_MODULE_NOT_UNIQUE",
+            "XMLTV_EFFECTIVE_MODULE_MISSING",
         ):
             self.ensure()
 
@@ -239,6 +269,62 @@ class NativeConfigTests(unittest.TestCase):
             "CONFIG_WRITE_NOT_CONFIRMED",
         ):
             self.ensure()
+
+    def with_legacy(self, target=True):
+        self.modules.append(USER)
+        self.sources[LEGACY_SOURCE] = {"id": "test.id", "path": self.user_module["path"],
+                                       "channels": [LINEAR], "enabled": True}
+        if target:
+            self.sources[TARGET_SOURCE] = {"id": "test.id", "path": self.internal["path"],
+                                           "channels": [], "enabled": True}
+
+    def test_associations_copied_before_duplicate_disabled(self):
+        self.with_legacy()
+        self.assertEqual(self.ensure()["status"], "UPDATED")
+        self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [LINEAR])
+        self.assertEqual(self.sources[LEGACY_SOURCE]["channels"], [LINEAR])
+        self.assertFalse(self.user_module["enabled"])
+        self.assertEqual(self.ensure()["status"], "UNCHANGED")
+
+    def test_discovery_can_resume_after_restart_without_disabling_old_source(self):
+        self.with_legacy(target=False)
+        self.assertEqual(self.ensure()["status"], "DEFERRED_XMLTV_DISCOVERY")
+        self.assertTrue(self.user_module["enabled"])
+        self.assertTrue(self.internal["enabled"])
+        self.assertEqual(self.ensure()["status"], "DEFERRED_XMLTV_DISCOVERY")
+        self.sources[TARGET_SOURCE] = {"id": "test.id", "path": self.internal["path"],
+                                       "channels": [], "enabled": True}
+        self.assertEqual(self.ensure()["status"], "UPDATED")
+
+    def test_rejected_duplicate_disable_rolls_back_target_links(self):
+        self.with_legacy()
+        def fail(endpoint, form, **options):
+            node = json.loads(form["node"])
+            if node.get("uuid") == USER:
+                return False, 403, ""
+            return self.post(endpoint, form, **options)
+        self.api_post.side_effect = fail
+        with self.assertRaisesRegex(config.ConfigError, "API_SAVE_FAILED"):
+            self.ensure()
+        self.assertTrue(self.user_module["enabled"])
+        self.assertFalse(self.internal["enabled"])
+        self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [])
+        self.assertEqual(self.sources[LEGACY_SOURCE]["channels"], [LINEAR])
+
+    def test_duplicate_matches_effective_root_only(self):
+        self.with_legacy()
+        self.user_module["path"] = self.internal["path"]
+        with self.assertRaisesRegex(config.ConfigError, "XMLTV_MODULE_NOT_UNIQUE"):
+            self.ensure()
+        self.api_post.assert_not_called()
+
+    def test_blocked_activity_prevents_all_writes(self):
+        self.with_legacy()
+        status = config.ensure_config(self.api_get, self.api_post, authorized=True,
+                                      active_root=self.factory, allowed_roots=(self.factory, self.user),
+                                      activity_allowed=lambda: False)
+        self.assertEqual(status["status"], "DEFERRED_ACTIVITY")
+        self.api_post.assert_not_called()
 
     def test_only_owned_settings_written(self):
 
