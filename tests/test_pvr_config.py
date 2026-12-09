@@ -56,6 +56,7 @@ class NativeConfigTests(unittest.TestCase):
 
         self.user_module = {"path": str(self.user / "bin/tv_grab_file"), "enabled": True, "scrape_extra": True}
         self.sources = {}
+        self.channels = {LINEAR: True}
         self.modules = [UUID, EXTERNAL]
 
         self.api_get = Mock(
@@ -77,6 +78,10 @@ class NativeConfigTests(unittest.TestCase):
                 ],
             }, ""
 
+        if endpoint == "channel/grid":
+            return True, 200, {"total": len(self.channels), "entries": [
+                {"uuid": uid, "enabled": enabled} for uid, enabled in self.channels.items()
+            ]}, ""
         if endpoint == "epggrab/channel/list":
             return True, 200, {"entries": [
                 {"uuid": uid, "params": [{"id": key, "value": val} for key, val in src.items()]}
@@ -365,6 +370,60 @@ class NativeConfigTests(unittest.TestCase):
         self.assertEqual(result["status"], "DEFERRED_XMLTV_PERSISTENCE")
         self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [LINEAR])
         self.assertEqual(json.loads(origin.read_text()), old)
+
+    def test_multi_channel_links_are_unordered(self):
+        self.with_legacy()
+        other = "7" * 32
+        self.channels[other] = True
+        self.sources[LEGACY_SOURCE]["channels"].append(other)
+
+        def prepend_links(endpoint, form, **options):
+            result = self.post(endpoint, form, **options)
+            if json.loads(form["node"]).get("uuid") == TARGET_SOURCE:
+                self.sources[TARGET_SOURCE]["channels"].reverse()
+            return result
+
+        self.api_post.side_effect = prepend_links
+        self.assertEqual(self.ensure()["status"], "UPDATED")
+        self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [other, LINEAR])
+        self.assertFalse(self.user_module["enabled"])
+        self.assertEqual(self.ensure()["status"], "UNCHANGED")
+
+    def test_missing_channel_uuid_is_not_migrated(self):
+        self.with_legacy()
+        orphan = "7" * 32
+        self.sources[LEGACY_SOURCE]["channels"].append(orphan)
+        self.assertEqual(self.ensure()["status"], "UPDATED")
+        self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [LINEAR])
+        self.assertEqual(self.sources[LEGACY_SOURCE]["channels"], [LINEAR, orphan])
+
+    def test_disabled_channel_defers_migration_without_unlinking(self):
+        self.with_legacy()
+        self.channels[LINEAR] = False
+        self.assertEqual(self.ensure()["status"], "DEFERRED_XMLTV_CHANNEL_DISABLED")
+        self.assertTrue(self.user_module["enabled"])
+        self.api_post.assert_not_called()
+
+    def test_partial_save_rolls_back_without_removing_original_links(self):
+        self.with_legacy()
+        other, last = "7" * 32, "8" * 32
+        self.channels.update({other: True, last: True})
+        self.sources[LEGACY_SOURCE]["channels"].extend((other, last))
+        self.sources[TARGET_SOURCE]["channels"] = [LINEAR]
+
+        def only_first_link(endpoint, form, **options):
+            node = json.loads(form["node"])
+            if node.get("uuid") == TARGET_SOURCE and len(node["channels"]) == 3:
+                node["channels"] = [other, LINEAR]
+                form = {"node": json.dumps(node)}
+            return self.post(endpoint, form, **options)
+
+        self.api_post.side_effect = only_first_link
+        with self.assertRaisesRegex(config.ConfigError, "^CONFIG_WRITE_NOT_CONFIRMED$"):
+            self.ensure()
+        self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [LINEAR])
+        self.assertTrue(self.user_module["enabled"])
+        self.assertFalse(self.internal["enabled"])
 
     def test_native_arguments_are_cleared_when_configured(self):
         self.internal["args"] = "--description"

@@ -126,6 +126,10 @@ def load_module(api_get, uuid):
     return node
 
 
+def links_property(node, key):
+    return node.get("class") == "epggrab_channel" and key == "channels"
+
+
 def changes_for(node, desired):
 
     props = properties(node)
@@ -138,7 +142,8 @@ def changes_for(node, desired):
             props, key, type(value)
         )
 
-        if observed == value:
+        # Tvheadend inserts new mappings at the head of its internal list.
+        if (set(observed) == set(value) if links_property(node, key) else observed == value):
             continue
 
         require(
@@ -262,17 +267,43 @@ def xmltv_links(api_get, target, others, saved):
     for (path, identity), (_, links, _) in sources.items():
         if path != target and links:
             required.setdefault(identity, set()).update(links)
+    needs_links = any(links.difference(sources.get((target, identity), (None, [], None))[1])
+                      for identity, links in required.items())
+    channels = {}
+    if needs_links:
+        ok, code, data, _ = api_get("channel/grid", query={"all": 1, "list": "enabled",
+                                                             "limit": 12001}, timeout_s=10)
+        require(ok is True and code == 200 and isinstance(data, dict)
+                and isinstance(data.get("entries"), list)
+                and len(data["entries"]) == data.get("total") <= 12000,
+                "XMLTV_CHANNEL_INVENTORY_UNVERIFIED")
+        for row in data["entries"]:
+            require(isinstance(row, dict) and isinstance(row.get("uuid"), str)
+                    and UUID_PATTERN.fullmatch(row["uuid"]) and row["uuid"] not in channels
+                    and type(row.get("enabled")) is bool, "XMLTV_CHANNEL_INVENTORY_UNVERIFIED")
+            channels[row["uuid"]] = row["enabled"]
+
     missing = False
+    blocked = False
     plan = []
     expected = {}
     for identity, links in required.items():
         effective = sources.get((target, identity))
+        observed = effective[1] if effective else []
+        # Missing UUIDs cannot be restored by idnode/save. Leave donor rows intact.
+        additions = links.difference(observed).intersection(channels)
+        if not additions and not observed:
+            continue
         if effective is None:
             missing = True
             continue
         uuid, observed, enabled = effective
         require(enabled, "XMLTV_EFFECTIVE_SOURCE_DISABLED")
-        desired = observed + sorted(links.difference(observed))
+        if additions and not all(channels.get(link, False) for link in (*observed, *additions)):
+            # Saving this field is a replacement and can unlink a disabled channel.
+            blocked = True
+            continue
+        desired = observed + sorted(additions)
         expected[uuid] = (identity, set(desired))
         if desired != observed:
             def load(uuid=uuid, identity=identity):
@@ -281,7 +312,7 @@ def xmltv_links(api_get, target, others, saved):
                         "XMLTV_SOURCE_IDENTITY_CHANGED")
                 return node
             plan.append(("idnode/save", uuid, load, {"channels": desired}))
-    return missing, plan, expected
+    return missing, blocked, plan, expected
 
 
 def apply_verified(api_post, plan, writable, verify):
@@ -295,6 +326,9 @@ def apply_verified(api_post, plan, writable, verify):
             require(writable(), "XMLTV_ACTIVITY_CHANGED")
             original = {key: property_value(properties(node), key, type(desired[key]))
                         for key in modifications}
+            for key, value in original.items():
+                if links_property(node, key):
+                    require(set(value) <= set(modifications[key]), "XMLTV_CONCURRENT_CHANGE")
             changed.append((endpoint, uuid, load, original, modifications))
             reconcile(api_post, load, endpoint, modifications, uuid=uuid)
         verify()
@@ -302,9 +336,15 @@ def apply_verified(api_post, plan, writable, verify):
         restored = True
         for endpoint, uuid, load, original, intended in reversed(changed):
             try:
-                props = properties(load())
-                require(all(property_value(props, key, type(value)) in (value, intended[key])
-                            for key, value in original.items()), "XMLTV_CONCURRENT_CHANGE")
+                node = load()
+                props = properties(node)
+                for key, value in original.items():
+                    observed = property_value(props, key, type(value))
+                    if links_property(node, key):
+                        require(set(value) <= set(observed) <= set(intended[key]),
+                                "XMLTV_CONCURRENT_CHANGE")
+                    else:
+                        require(observed in (value, intended[key]), "XMLTV_CONCURRENT_CHANGE")
                 reconcile(api_post, load, endpoint, original, uuid=uuid)
             except Exception:
                 restored = False
@@ -426,8 +466,10 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
     active_path = modules[active]
     has_donors = bool(duplicates or saved)
     duplicate_paths = set(duplicates.values())
-    missing, links, expected = (xmltv_links(api_get, active_path, duplicate_paths, saved)
-                                if has_donors else (False, [], {}))
+    missing, blocked, links, expected = (xmltv_links(api_get, active_path, duplicate_paths, saved)
+                                         if has_donors else (False, False, [], {}))
+    if blocked:
+        return {"status": "DEFERRED_XMLTV_CHANNEL_DISABLED"}
     disable = [("idnode/save", uuid, module(uuid), {"enabled": False}) for uuid in duplicates]
 
     if missing or links:
@@ -459,8 +501,8 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
         return {"status": "DEFERRED_ACTIVITY"}
     def verify():
         if has_donors and not missing:
-            pending, remaining, _ = xmltv_links(api_get, active_path, duplicate_paths, saved)
-            require(not pending and not remaining, "XMLTV_LINKS_NOT_CONFIRMED")
+            pending, blocked, remaining, _ = xmltv_links(api_get, active_path, duplicate_paths, saved)
+            require(not pending and not blocked and not remaining, "XMLTV_LINKS_NOT_CONFIRMED")
 
     try:
         apply_verified(api_post, plan, activity_allowed, verify)
