@@ -97,12 +97,13 @@ def get_device_role():
     try:
         log_utils.write_log(
             "Rol dispositivo detectado: {}".format(_DEVICE_ROLE),
-            "INFO"
+            "INFO",
+            module="SYSTEM",
         )
     except Exception as e:
         # FIX: antes referenciaba 'path' que no existe
         try:
-            log_utils.write_log("[role] Log falló: {}".format(e), "DEBUG")
+            log_utils.write_log("[role] Log falló: {}".format(e), "DEBUG", module="SYSTEM")
         except Exception:
             pass
 
@@ -132,6 +133,7 @@ def get_key_from_authorized_keys(filename=AUTH_KEYS_FILE):
         log_utils.write_log(
             "[device] error leyendo authorized_keys:\n{}".format(traceback.format_exc()),
             "WARNING",
+            module="SYSTEM",
         )
 
     return None
@@ -140,7 +142,7 @@ def get_net_info():
     def _read_mac(interface):
         mac_path = "/sys/class/net/{}/address".format(interface)
         if not os.path.exists(mac_path):
-            log_utils.write_log("[net] La interfaz '{}' no existe.".format(interface), level="WARNING")
+            log_utils.write_log("[net] La interfaz '{}' no existe.".format(interface), level="WARNING", module="SYSTEM")
             return "unknown_mac"
         try:
             with open(mac_path, "r") as f:
@@ -148,10 +150,10 @@ def get_net_info():
                 if len(mac) == 12 and all(c in "0123456789abcdef" for c in mac):
                     return mac
                 else:
-                    log_utils.write_log("[net] MAC inválida en {}: {}".format(interface, mac), level="WARNING")
+                    log_utils.write_log("[net] MAC inválida en {}: {}".format(interface, mac), level="WARNING", module="SYSTEM")
                     return "unknown_mac"
         except Exception as e:
-            log_utils.write_log("[net] Error leyendo MAC de {}: {}".format(interface, e), level="WARNING")
+            log_utils.write_log("[net] Error leyendo MAC de {}: {}".format(interface, e), level="WARNING", module="SYSTEM")
             return "unknown_mac"
 
     return {"eth0": _read_mac("eth0"), "wlan0": _read_mac("wlan0")}
@@ -179,14 +181,14 @@ def get_zerotier_ids(ZT_DIRS=None):
                 break
 
         if not base:
-            log_utils.write_log("[zerotier] networks.d no existe en: {}".format(", ".join(ZT_DIRS)), "WARNING")
+            log_utils.write_log("[zerotier] networks.d no existe en: {}".format(", ".join(ZT_DIRS)), "WARNING", module="SYSTEM")
             return {}
 
         confs = sorted(glob.glob(os.path.join(base, "*.conf")))
         confs = [p for p in confs if not p.endswith(".local.conf")]
 
         if not confs:
-            log_utils.write_log("[zerotier] no hay .conf en {}".format(base), "WARNING")
+            log_utils.write_log("[zerotier] no hay .conf en {}".format(base), "WARNING", module="SYSTEM")
             return {}
 
         best = max(confs, key=lambda p: os.path.getmtime(p))
@@ -221,11 +223,11 @@ def get_zerotier_ids(ZT_DIRS=None):
 
         # LOG útil si algo falta (para que no vuelvas a “no_name” a ciegas)
         if not out.get("nwid"):
-            log_utils.write_log("[zerotier] no se pudo extraer nwid desde {}".format(best), "WARNING")
+            log_utils.write_log("[zerotier] no se pudo extraer nwid desde {}".format(best), "WARNING", module="SYSTEM")
 
         return out
 
     except Exception:
-        log_utils.write_log("[zerotier] fallo leyendo conf:\n{}".format(traceback.format_exc()), "WARNING")
+        log_utils.exception("No se pudo leer la identidad de ZeroTier.", level="WARNING", module="NETWORK")
         return {}
 

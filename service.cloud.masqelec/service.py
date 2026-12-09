@@ -16,6 +16,7 @@ import sys
 import threading
 import traceback
 import json
+import hashlib
 import time
 
 import xbmc
@@ -27,17 +28,17 @@ import urllib.parse
 # Resolver cloud antes de importar consumidores.
 from lib import constants
 from lib import cloud_version_routes as cloud_routes
-
 try:
     cloud_routes.initialize_runtime_route(
         constants,
         getattr(xbmc, "executeJSONRPC", None),
     )
 except cloud_routes.CloudVersionError as exc:
-    xbmc.log(
-        "[masQelec][cloud] Inicio bloqueado: " + str(exc),
-        xbmc.LOGERROR,
-    )
+    from lib import early_log, log_records
+
+    event = log_records.record(f"Inicio bloqueado: {exc}", "ERROR", "CLOUD")
+    xbmc.log(f"[Cloud masQelec] [{event.module}] {event.message}", xbmc.LOGERROR)
+    early_log.emit(event.message, event.level, module=event.module, journal=False)
     raise SystemExit(1)
 
 from lib import log_utils
@@ -51,6 +52,8 @@ from lib.jsonrpc_utils import get_library_stats, get_installed_addons_filtered, 
 from lib.fix_settings import fix_skin_home_menu_visibility_and_reload
 from lib import utils
 from lib import device_utils
+from lib import telegram_utils
+from lib import tvheadend_platform
 from lib import core_catalog
 from lib import rclone_token_sync
 from lib import rclone_two_mount_rollout
@@ -94,6 +97,7 @@ _TASK_COOLDOWN_UNTIL = {"pvr": 0.0, "update": 0.0, "clean": 0.0}
 
 _TASK_FAIL_THRESHOLD = 3          # fallos consecutivos antes de enfriar
 _TASK_COOLDOWN_SECS  = 60 * 60    # 60 min de enfriamiento
+_TASK_MODULE = {"pvr": "PVR", "update": "LIBRARY", "clean": "LIBRARY"}
 
 def _task_is_in_cooldown(name: str) -> bool:
     until = float(_TASK_COOLDOWN_UNTIL.get(name, 0.0) or 0.0)
@@ -102,17 +106,21 @@ def _task_is_in_cooldown(name: str) -> bool:
 def _task_mark_success(name: str):
     _TASK_FAILS[name] = 0
     _TASK_COOLDOWN_UNTIL[name] = 0.0
+    log_utils.resolved(_TASK_MODULE[name], name)
 
 def _task_mark_failure(name: str, where: str, exc_text: str):
     _TASK_FAILS[name] = int(_TASK_FAILS.get(name, 0) or 0) + 1
     fails = _TASK_FAILS[name]
-    log(f"{where}: fallo #{fails} en tarea '{name}'.\n{exc_text}", "ERROR")
+    reason = exc_text.rstrip().splitlines()[-1] if exc_text.strip() else "sin detalle"
+    log_utils.write_log(f"{where}: {reason}", "ERROR", module=_TASK_MODULE[name], incident=name)
+    log_utils.write_log(exc_text, "DEBUG", module=_TASK_MODULE[name])
 
     if fails >= _TASK_FAIL_THRESHOLD:
         _TASK_COOLDOWN_UNTIL[name] = time.time() + _TASK_COOLDOWN_SECS
         log(
             f"Tarea '{name}' entra en cooldown {int(_TASK_COOLDOWN_SECS/60)} min tras {fails} fallos consecutivos.",
-            "WARNING"
+            "WARNING",
+            module="CLOUD",
         )
 
 def _log_metrics_snapshot() -> None:
@@ -133,7 +141,7 @@ def _log_metrics_snapshot() -> None:
             else:
                 parts.append(f"{t}={lr}")
         if parts:
-            log_utils.write_log("Estado tareas: " + " | ".join(parts), "INFO")
+            log_utils.write_log("Estado tareas: " + " | ".join(parts), "DEBUG", module="CLOUD")
     except Exception:
         return
 
@@ -152,6 +160,7 @@ class StoppableWorker(threading.Thread):
             f"Hilo '{self.name}' iniciado "
             f"(run_once={self._run_once}, intervalo={self._interval}s)",
             "DEBUG",
+            module="CLOUD",
         )
         try:
             while not self._monitor.abortRequested():
@@ -161,10 +170,7 @@ class StoppableWorker(threading.Thread):
                     finally:
                         self.first_tick_done.set()
                 except Exception:
-                    log(
-                        f"Error en hilo '{self.name}':\n{traceback.format_exc()}",
-                        "ERROR"
-                    )
+                    log_utils.exception(f"Falló el trabajador {self.name}.", module="CLOUD")
                     if self._monitor.waitForAbort(RETRY_BACKOFF_SECS):
                         break
 
@@ -174,10 +180,10 @@ class StoppableWorker(threading.Thread):
                 if self._interval > 0 and self._monitor.waitForAbort(self._interval):
                     break
         finally:
-            log(f"Hilo '{self.name}' finalizado", "DEBUG")
+            log(f"Hilo '{self.name}' finalizado", "DEBUG", module="CLOUD")
 
-def log(msg, level="INFO"):
-    log_utils.write_log(msg, level)
+def log(msg, level="INFO", *, module="CLOUD"):
+    log_utils.write_log(msg, level, module=module)
 
 def view_log():
     """Abre el log en un cuadro de texto."""
@@ -185,8 +191,7 @@ def view_log():
         xbmcgui.Dialog().ok(utils.ADDON_NAME, "No hay log disponible")
         return
     try:
-        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
-            contenido = f.read()[-4000:]
+        contenido = log_utils.read_log_preview()
         xbmcgui.Dialog().textviewer(utils.addon.getLocalizedString(30007), contenido)
     except Exception as e:
         xbmcgui.Dialog().ok(utils.ADDON_NAME, f"Error al abrir log: {e}")
@@ -198,7 +203,7 @@ def _get_bool_setting(key: str, default: bool) -> bool:
         try:
             return bool(fn(key, default))
         except Exception as e:
-            log_utils.write_log(f"Excepción ignorada en service.py: {e}", "DEBUG")
+            log_utils.write_log(f"Excepción ignorada en service.py: {e}", "DEBUG", module="CLOUD")
     try:
         import xbmcaddon
         addon = xbmcaddon.Addon()
@@ -212,7 +217,7 @@ def _get_int_setting(key: str, default: int) -> int:
         try:
             return int(fn(key, default))
         except Exception as e:
-            log_utils.write_log(f"Excepción ignorada en service.py: {e}", "DEBUG")
+            log_utils.write_log(f"Excepción ignorada en service.py: {e}", "DEBUG", module="CLOUD")
     try:
         import xbmcaddon
         addon = xbmcaddon.Addon()
@@ -291,14 +296,16 @@ def _two_mounts_ready() -> bool:
         if len(entries) > 1024 * 1024:
             return False
         if not rclone_two_mount_health.check_two_fuse_four_bind(entries):
-            log("_two_mounts_ready: árbol FUSE/bind incorrecto", "WARNING")
+            log_utils.state("rclone-mounts", "Montajes FUSE/bind incompletos.", "WARNING", module="RCLONE")
             return False
+        log_utils.state("rclone-mounts", "Topología de montajes verificada: 2 FUSE y 4 bind.",
+                        module="RCLONE")
         # MASTER/CLIENTES: no enumerar OneDrive para comprobar montaje.
         # check_two_fuse_four_bind valida las seis entradas y fsroot exacto
         # usando solo información del kernel, sin os.listdir/FUSE I/O.
         return True
     except Exception:
-        log("_two_mounts_ready: fallo leyendo mountinfo", "WARNING")
+        log("_two_mounts_ready: fallo leyendo mountinfo", "WARNING", module="RCLONE")
         return False
 
 
@@ -314,14 +321,14 @@ def _mounts_ready() -> bool:
             feature_allowed=getattr(
                 constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)):
         log("_mounts_ready: transición interrumpida; escaneo remoto/local bloqueado",
-            "ERROR")
+            "ERROR", module="RCLONE")
         return False
     mode = rclone_two_mount_rollout.mode(
         getattr(constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)
     )
     if mode == "unsafe":
         log("_mounts_ready: marcador de migración inválido o no autorizado",
-            "ERROR")
+            "ERROR", module="RCLONE")
         return False
     if mode == "active":
         return _two_mounts_ready()
@@ -331,7 +338,7 @@ def _mounts_ready() -> bool:
             with open("/proc/mounts", "r") as f:
                 lines = f.readlines()
         except Exception as e:
-            log(f"_mounts_ready: no se pudo leer /proc/mounts: {e}", "ERROR")
+            log(f"_mounts_ready: no se pudo leer /proc/mounts: {e}", "ERROR", module="RCLONE")
             return False
 
         rclone_mounts = []
@@ -350,7 +357,7 @@ def _mounts_ready() -> bool:
                 rclone_mounts.append((src, target))
 
         if not rclone_mounts:
-            log("_mounts_ready: no hay montajes fuse.rclone en /proc/mounts", "WARNING")
+            log_utils.state("rclone-mounts", "No hay montajes FUSE activos.", "WARNING", module="RCLONE")
             return False
 
         required_targets = {t for _, t in REQUIRED_RCLONE_MOUNTS}
@@ -358,7 +365,7 @@ def _mounts_ready() -> bool:
 
         missing = required_targets - mounted_targets
         if missing:
-            log(f"_mounts_ready: faltan targets montados: {sorted(missing)}", "WARNING")
+            log_utils.state("rclone-mounts", f"Montajes pendientes: {len(missing)}.", "WARNING", module="RCLONE")
             return False
 
         # Sin listados remotos (4 rutas por comprobación). El sistema
@@ -367,7 +374,7 @@ def _mounts_ready() -> bool:
         return True
 
     except Exception as e:
-        log(f"_mounts_ready: excepción inesperada: {e}", "ERROR")
+        log(f"_mounts_ready: excepción inesperada: {e}", "ERROR", module="RCLONE")
         return False
 
 # ------------- Tareas silenciosas JSON-RPC -------------
@@ -383,11 +390,11 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         raw = xbmc.executeJSONRPC(json.dumps(payload))
         resp = json.loads(raw) if raw else {}
     except Exception as e:
-        log(f"JSON-RPC inválido/exception: {e}",  "ERROR")
+        log(f"JSON-RPC inválido/exception: {e}",  "ERROR", module="LIBRARY")
         return False
 
     if isinstance(resp, dict) and resp.get("error"):
-        log(f"JSON-RPC error: {resp['error']}",  "ERROR")
+        log(f"JSON-RPC error: {resp['error']}",  "ERROR", module="LIBRARY")
         return False
 
     mon = xbmc.Monitor()
@@ -400,7 +407,7 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 0.25
 
     if not xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        log(f"Clean NO arrancó en {timeout_start}s (posible: ya estaba en curso, o no hay nada que limpiar).",  "INFO")
+        log(f"Clean NO arrancó en {timeout_start}s (posible: ya estaba en curso, o no hay nada que limpiar).",  "INFO", module="LIBRARY")
         return False
 
     waited = 0
@@ -409,11 +416,11 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 1
 
     if mon.abortRequested():
-        log("AbortRequested mientras limpiaba.",  "INFO")
+        log("AbortRequested mientras limpiaba.",  "INFO", module="LIBRARY")
         return False
 
     if xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        log(f"Timeout total esperando fin del clean ({timeout_total}s).",  "INFO")
+        log(f"Timeout total esperando fin del clean ({timeout_total}s).",  "INFO", module="LIBRARY")
         return False
 
     return True
@@ -430,11 +437,11 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         raw = xbmc.executeJSONRPC(json.dumps(payload))
         resp = json.loads(raw) if raw else {}
     except Exception as e:
-        log(f"JSON-RPC inválido/exception: {e}", "ERROR")
+        log(f"JSON-RPC inválido/exception: {e}", "ERROR", module="LIBRARY")
         return False
 
     if isinstance(resp, dict) and resp.get("error"):
-        log(f"JSON-RPC error: {resp['error']}", "ERROR")
+        log(f"JSON-RPC error: {resp['error']}", "ERROR", module="LIBRARY")
         return False
 
     mon = xbmc.Monitor()
@@ -447,7 +454,7 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 0.25
 
     if not xbmc.getCondVisibility("Library.IsScanningVideo"):
-        log(f"Scan NO arrancó en {timeout_start}s (posible: ya estaba escaneando, colgado, o no hay fuentes).",  "INFO")
+        log(f"Scan NO arrancó en {timeout_start}s (posible: ya estaba escaneando, colgado, o no hay fuentes).",  "INFO", module="LIBRARY")
         return False
 
     waited = 0
@@ -456,11 +463,11 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 1
 
     if mon.abortRequested():
-        log("AbortRequested mientras escaneaba.",  "INFO")
+        log("AbortRequested mientras escaneaba.",  "INFO", module="LIBRARY")
         return False
 
     if xbmc.getCondVisibility("Library.IsScanningVideo"):
-        log(f"Timeout total esperando fin del scan ({timeout_total}s).",  "INFO")
+        log(f"Timeout total esperando fin del scan ({timeout_total}s).",  "INFO", module="LIBRARY")
         return False
 
     return True
@@ -472,56 +479,34 @@ def _client_verify_db_vs_fs() -> dict:
         tot = (res or {}).get("total") or {}
         missing = int(tot.get("missing", 0) or 0)
         extra   = int(tot.get("extra", 0) or 0)
-        log(f"Cliente: DB↔FS catálogo => Missing={missing} Extra={extra}", "INFO")
+        log_utils.state("catalog-db-fs", f"Catálogo DB/FS: {missing} ausentes y {extra} adicionales.", module="CATALOG")
         return res
     except Exception:
-        log(f"Cliente: fallo verificación DB↔FS:\n{traceback.format_exc()}", "ERROR")
+        log_utils.exception("Falló la comprobación DB/FS del catálogo.", module="CATALOG")
         return {"total": {"missing": 0, "extra": 0}}
 
 # ---------- Subida de log post-workers ----------
 def _upload_log(n: str, nwid: str, id_device: str, eth0: str, wlan0: str):
     snapshot = None
-
     try:
+        log("Subiendo informe de arranque.", module="REPORT")
         snapshot = log_utils.create_log_snapshot()
-
         if snapshot is None:
-            log("[Log] Sin archivo para enviar")
+            log("Informe no disponible.", module="REPORT")
             return
 
-        with open(snapshot, "r", encoding="utf-8", errors="replace") as f:
-            error_found = any("[ERROR]" in line for line in f)
-
         destination_filename = f"{n}_{nwid}_{id_device}_{eth0}_{wlan0}_service.log"
-
         ok = rclone_utils.copy_to_tmp_then_move_remote(
             snapshot,
             "log",
             f"masqelec/log/{destination_filename}",
         )
-
         if ok:
-            log("[Log] Envío completado")
-        else:
-            log("[Log] No se pudo enviar el informe", "ERROR")
-
-        if error_found:
-            network_info = f"Dispositivo: {n}_{nwid}_{id_device}_{eth0}_{wlan0}"
-
-            ok = utils.telegram_send_log_with_summary_if_problem(
-                snapshot, destination_filename, network_info
-            )
-
-            if ok:
-                log("[Telegram] Informe enviado")
-            else:
-                log("[Telegram] Error de envío", "WARNING")
-        else:
-            log("[Log] Informe sin errores")
-
+            log("Informe enviado correctamente.", module="REPORT")
+            log_utils.resolved("REPORT", "subida")
     except Exception:
-        log(f"[Log] Error de envío:\\n{traceback.format_exc()}", "ERROR")
-
+        log_utils.exception("No se pudo enviar el informe de arranque.",
+                            module="REPORT", incident="subida")
     finally:
         if snapshot is not None:
             try:
@@ -547,9 +532,9 @@ def _rclone_v2_autostart_worker():
             compact = split.retire_once(
                 authorized=True, health_verified=True)
             if compact not in ("CLEANED", "ALREADY_CLEAN"):
-                log("rclone v2 general config: " + compact, "WARNING")
+                log("rclone v2 general config: " + compact, "WARNING", module="RCLONE")
             elif compact == "CLEANED":
-                log("rclone v2 general config: ONEDRIVE_ISOLATED", "INFO")
+                log("rclone v2 general config: ONEDRIVE_ISOLATED", "INFO", module="RCLONE")
         # Lista cerrada para no volcar tokens/errores de procesos externos.
         if status not in rclone_two_mount_autostart._STATUSES:
             status = "BLOCKED_LOCAL_ERROR"
@@ -558,11 +543,11 @@ def _rclone_v2_autostart_worker():
             if status not in ("DISABLED", "ACTIVE_CLEAN_ALREADY"):
                 log("rclone v2 autostart: " + status,
                     "INFO" if status == "ACTIVE_VERIFIED_LEGACY_RETIRED"
-                    else "WARNING")
+                    else "WARNING", module="RCLONE")
     except Exception:
         if _rclone_v2_autostart_last != "BLOCKED_LOCAL_ERROR":
             _rclone_v2_autostart_last = "BLOCKED_LOCAL_ERROR"
-            log("rclone v2 autostart: BLOCKED_LOCAL_ERROR", "WARNING")
+            log("rclone v2 autostart: BLOCKED_LOCAL_ERROR", "WARNING", module="RCLONE")
 
 
 def _rclone_v2_oauth_worker():
@@ -582,7 +567,7 @@ def _rclone_v2_oauth_worker():
                 release_authorized=True)
             if result not in ("unchanged", "created_verified",
                               "updated_verified"):
-                log("rclone v2 MASTER MQC2: BLOCKED_OR_DEFERRED", "WARNING")
+                log("rclone v2 MASTER MQC2: BLOCKED_OR_DEFERRED", "WARNING", module="RCLONE")
         elif (role == "CLIENT"
                 and getattr(constants,
                             "RCLONE_TWO_MOUNT_CLIENT_RECOVERY_ENABLED",
@@ -591,18 +576,18 @@ def _rclone_v2_oauth_worker():
                 xbmc.executeJSONRPC, authorized=True, role=role)
             if result not in ("HEALTHY_OR_UNAVAILABLE",
                               "DEFERRED_INTERVAL", "DEFERRED_PLAYBACK"):
-                log("rclone v2 CLIENT OAuth: CHECK_REQUIRED", "WARNING")
+                log("rclone v2 CLIENT OAuth: CHECK_REQUIRED", "WARNING", module="RCLONE")
     except Exception:
-        log("rclone v2 OAuth: BLOCKED_UNEXPECTED_ERROR", "WARNING")
+        log("rclone v2 OAuth: BLOCKED_UNEXPECTED_ERROR", "WARNING", module="RCLONE")
 
 
 # ------------- FASES -------------
 def _phase1_cloud_storage_blocking(monitor: xbmc.Monitor):
-    log("Fase 1: cloud_storage (start_cloud_storage) -> inicio")
+    log("Preparando almacenamiento Cloud.", module="RCLONE")
     try:
         start_cloud_storage()
     except Exception:
-        log(f"Fallo en cloud_storage:\n{traceback.format_exc()}", "ERROR")
+        log_utils.exception("No se pudo completar la fase de almacenamiento.", module="RCLONE")
     # Staging local de 2 FUSE + 4 bind: sólo cuando la bandera específica
     # esté autorizada. La habilitacion depende de los flags de release.
     if getattr(constants, "RCLONE_TWO_MOUNT_STAGING_ENABLED", False) is True:
@@ -611,11 +596,11 @@ def _phase1_cloud_storage_blocking(monitor: xbmc.Monitor):
                 staging_enabled=True)
             # Sólo marcadores cerrados, nunca rutas, excepciones o credenciales.
             if stage_result not in ("disabled",):
-                log("rclone v2 local staging: " + stage_result, "INFO")
+                log("rclone v2 local staging: " + stage_result, "INFO", module="RCLONE")
         except Exception:
             # La fase de staging NO debe interrumpir el servicio legado.
-            log("rclone v2 local staging: blocked_unexpected_error", "WARNING")
-    log("Fase 1: cloud_storage -> finalizado")
+            log("rclone v2 local staging: blocked_unexpected_error", "WARNING", module="RCLONE")
+    log("Fase de almacenamiento finalizada.", module="RCLONE")
     if monitor.abortRequested():
         raise SystemExit
 
@@ -624,7 +609,7 @@ def _fix_settings_wrapper():
     try:
         fix_skin_home_menu_visibility_and_reload(log_summary=True)
     except Exception:
-        log(f"Fallo en fix_settings:\n{traceback.format_exc()}", "WARNING")
+        log_utils.exception("No se pudieron aplicar los ajustes opcionales.", level="WARNING", module="SYSTEM")
 
 
 def _update_library_wrapper():
@@ -632,7 +617,7 @@ def _update_library_wrapper():
     try:
         prefs = _load_library_prefs()
         if prefs["update_enabled"] and prefs["update_on_start"]:
-            log("Actualizando biblioteca al inicio mediante update_library()")
+            log("Actualizando biblioteca al inicio mediante update_library()", module="LIBRARY")
             if _LIBRARY_LOCK.acquire(blocking=False):
                 try:
                     update_library()
@@ -640,11 +625,11 @@ def _update_library_wrapper():
                 finally:
                     _LIBRARY_LOCK.release()
             else:
-                log("Omitiendo update_library al inicio: ya hay una operación de biblioteca en curso.", "DEBUG")
+                log("Omitiendo update_library al inicio: ya hay una operación de biblioteca en curso.", "DEBUG", module="LIBRARY")
         else:
-            log("Actualización de biblioteca al inicio desactivada por ajustes")
+            log("Actualización de biblioteca al inicio desactivada por ajustes", module="LIBRARY")
     except Exception:
-        log(f"Fallo en update_library:\n{traceback.format_exc()}", "ERROR")
+        log_utils.exception("Falló la actualización inicial de la biblioteca.", module="LIBRARY")
 
 def _run_pvr_cycle():
 
@@ -680,6 +665,7 @@ def _run_pvr_cycle():
             log(
                 "PVR aplazado: " + str(result.get("deferred")),
                 "INFO",
+                module="PVR",
             )
 
         else:
@@ -724,10 +710,11 @@ def _startup_maintenance_wrapper(monitor):
 
     try:
         if not utils.is_online():
-            log("Mantenimiento de arranque: sin red, se omite.", "WARNING")
+            log("Red no disponible. Mantenimiento inicial aplazado.", "WARNING", module="NETWORK")
             return
+        log("Conectividad comprobada.", module="NETWORK")
         if not _mounts_ready():
-            log("Mantenimiento de arranque: montajes rclone no listos, se omite.", "WARNING")
+            log("Mantenimiento de arranque: montajes rclone no listos, se omite.", "WARNING", module="LIBRARY")
             return
 
         if monitor.abortRequested():
@@ -739,11 +726,11 @@ def _startup_maintenance_wrapper(monitor):
         verify = None
 
         if utils.is_client():
-            log("Cliente: comprobando/sincronizando catálogo remoto…")
+            log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
             try:
                 sync_applied = bool(core_catalog.sync_catalog_https())
             except Exception:
-                log(f"Cliente: fallo sincronizando catálogo:\n{traceback.format_exc()}", "ERROR")
+                log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
                 sync_applied = False
 
             if monitor.abortRequested():
@@ -766,17 +753,17 @@ def _startup_maintenance_wrapper(monitor):
                     do_clean = int(tot.get("extra", 0) or 0) > 0
 
                 if do_clean:
-                    log("Mantenimiento de arranque: CleanLibrary (silencioso) -> inicio")
+                    log("Iniciando limpieza de biblioteca.", module="LIBRARY")
                     clean_library_silent()
-                    log("Mantenimiento de arranque: CleanLibrary (silencioso) -> finalizado")
+                    log("Terminó la fase de limpieza.", module="LIBRARY")
                     _last_clean_ts = time.time()
             else:
-                log("Mantenimiento de arranque: CleanLibrary (silencioso) -> inicio")
+                log("Iniciando limpieza de biblioteca.", module="LIBRARY")
                 clean_library_silent()
-                log("Mantenimiento de arranque: CleanLibrary (silencioso) -> finalizado")
+                log("Terminó la fase de limpieza.", module="LIBRARY")
                 _last_clean_ts = time.time()
         else:
-            log("Mantenimiento de arranque: CleanLibrary desactivado por ajustes")
+            log("Mantenimiento de arranque: CleanLibrary desactivado por ajustes", module="LIBRARY")
 
         if monitor.abortRequested():
             return
@@ -785,34 +772,31 @@ def _startup_maintenance_wrapper(monitor):
         if prefs.get("update_enabled", True) and prefs.get("update_on_start", True):
             if _LIBRARY_LOCK.acquire(blocking=False):
                 try:
-                    log("Mantenimiento de arranque: VideoLibrary.Scan -> inicio")
+                    log("Iniciando escaneo de biblioteca.", module="LIBRARY")
                     if update_library_silent():
                         _last_update_ts = time.time()
-                        log("Mantenimiento de arranque: VideoLibrary.Scan -> finalizado")
+                        log("Escaneo de biblioteca completado.", module="LIBRARY")
                     else:
-                        log("Mantenimiento de arranque: VideoLibrary.Scan no confirmado", "WARNING")
+                        log("Escaneo de biblioteca no confirmado.", "WARNING", module="LIBRARY")
                 finally:
                     _LIBRARY_LOCK.release()
             else:
-                log("Mantenimiento de arranque: biblioteca ocupada", "INFO")
+                log("Mantenimiento de arranque: biblioteca ocupada", "INFO", module="LIBRARY")
         else:
             _last_update_ts = time.time()
-            log("Mantenimiento de arranque: escaneo desactivado por preferencias")
+            log("Mantenimiento de arranque: escaneo desactivado por preferencias", module="LIBRARY")
 
         # MASTER: generar y publicar STRM a partir de la biblioteca ya existente.
         # Así se reflejan películas/episodios eliminados sin forzar un Scan.
         if not monitor.abortRequested() and not utils.is_client():
-            log("Iniciando carga del catalogo")
+            log("Preparando publicación del catálogo.", module="CATALOG")
             core_catalog.generate_catalog()
             if not monitor.abortRequested():
                 utils.load_catalog_github()
 
     except Exception:
-        log(
-            "Fallo en mantenimiento de arranque (Clean + Update):\n"
-            f"{traceback.format_exc()}",
-            "ERROR",
-        )
+        log_utils.exception("Falló el mantenimiento inicial de biblioteca.", module="LIBRARY")
+
 
 # ---------- Workers periódicos ----------
 def _periodic_pvr_worker():
@@ -869,29 +853,30 @@ def _periodic_update_worker():
         return
 
     if not utils.is_online():
-        log("Omitiendo UpdateLibrary: sin red.", "WARNING")
+        log_utils.state("scan", "Escaneo aplazado: sin conexión.", "WARNING", module="LIBRARY")
         return
     if not utils.kodi_is_idle():
-        log("Omitiendo UpdateLibrary: Kodi no está inactivo.", "INFO")
+        log_utils.state("scan", "Escaneo aplazado: Kodi ocupado.", "INFO", module="LIBRARY")
         return
     if not _mounts_ready():
-        log("Omitiendo UpdateLibrary: montajes rclone no listos.", "WARNING")
+        log_utils.state("scan", "Escaneo aplazado: montajes no disponibles.", "WARNING", module="LIBRARY")
         return
 
     if _task_is_in_cooldown("update"):
-        log("Omitiendo UpdateLibrary: en cooldown por fallos recientes.", "WARNING")
+        log_utils.state("scan", "Escaneo aplazado: pausa tras fallos.", "WARNING", module="LIBRARY")
         return
 
     if _LIBRARY_LOCK.acquire(blocking=False):
+        log_utils.clear_state("scan")
         success = True
         try:
             if utils.is_client():
-                log("Cliente: comprobando/sincronizando catálogo remoto…")
+                log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
                 applied = False
                 try:
                     applied = bool(core_catalog.sync_catalog_https())
                 except Exception:
-                    log(f"Cliente: fallo sincronizando catálogo:\n{traceback.format_exc()}", "ERROR")
+                    log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
                     applied = False
 
                 if not applied:
@@ -901,27 +886,27 @@ def _periodic_update_worker():
                     extra   = int(tot.get("extra", 0) or 0)
 
                     if (missing > 0) or (extra > 0):
-                        log_utils.write_log("Cliente: DB↔FS desfasado (sin cambios remotos) → Scan", "INFO")
-                        log("UpdateLibrary periódico (silencioso) -> inicio")
+                        log_utils.write_log("Cliente: DB↔FS desfasado (sin cambios remotos) → Scan", "INFO", module="LIBRARY")
+                        log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
                         update_library_silent()
                         _last_update_ts = time.time()
-                        log("UpdateLibrary periódico (silencioso) -> finalizado")
+                        log("UpdateLibrary periódico (silencioso) -> finalizado", module="LIBRARY")
                     else:
-                        log_utils.write_log("Cliente: catálogo al día y DB↔FS OK → se omite Scan", "INFO")
+                        log_utils.write_log("Cliente: catálogo al día y DB↔FS OK → se omite Scan", "INFO", module="LIBRARY")
                     return
 
-                log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Scan", "INFO")
-                log("UpdateLibrary periódico (silencioso) -> inicio")
+                log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Scan", "INFO", module="LIBRARY")
+                log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
                 update_library_silent()
                 _last_update_ts = time.time()
-                log("UpdateLibrary periódico (silencioso) -> finalizado")
+                log("UpdateLibrary periódico (silencioso) -> finalizado", module="LIBRARY")
 
             else:
-                log("UpdateLibrary periódico (silencioso) -> inicio")
+                log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
                 update_library_silent()
                 _last_update_ts = time.time()
-                log("UpdateLibrary periódico (silencioso) -> finalizado")
-                log("Iniciando carga del catalogo")
+                log("UpdateLibrary periódico (silencioso) -> finalizado", module="LIBRARY")
+                log("Preparando publicación del catálogo.", module="CATALOG")
                 core_catalog.generate_catalog()
                 utils.load_catalog_github()
 
@@ -933,7 +918,7 @@ def _periodic_update_worker():
                 _task_mark_success("update")
             _LIBRARY_LOCK.release()
     else:
-        log("Omitiendo UpdateLibrary: ya hay una operación de biblioteca en curso.", "INFO")
+        log_utils.state("scan", "Escaneo aplazado: otra tarea en curso.", "INFO", module="LIBRARY")
 
 def _periodic_clean_worker():
     global _last_clean_ts, _last_update_ts
@@ -955,29 +940,30 @@ def _periodic_clean_worker():
         return
 
     if not utils.is_online():
-        log("Omitiendo CleanLibrary: sin red.", "WARNING")
+        log_utils.state("clean", "Limpieza aplazado: sin conexión.", "WARNING", module="LIBRARY")
         return
     if not utils.kodi_is_idle():
-        log("Omitiendo CleanLibrary: Kodi no está inactivo.", "INFO")
+        log_utils.state("clean", "Limpieza aplazado: Kodi ocupado.", "INFO", module="LIBRARY")
         return
     if not _mounts_ready():
-        log("Omitiendo CleanLibrary: montajes rclone no listos.", "WARNING")
+        log_utils.state("clean", "Limpieza aplazado: montajes no disponibles.", "WARNING", module="LIBRARY")
         return
 
     if _task_is_in_cooldown("clean"):
-        log("Omitiendo CleanLibrary: en cooldown por fallos recientes.", "WARNING")
+        log_utils.state("clean", "Limpieza aplazado: pausa tras fallos.", "WARNING", module="LIBRARY")
         return
 
     if _LIBRARY_LOCK.acquire(blocking=False):
+        log_utils.clear_state("clean")
         success = True
         try:
             if utils.is_client():
-                log("Cliente: comprobando/sincronizando catálogo remoto…")
+                log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
                 applied = False
                 try:
                     applied = bool(core_catalog.sync_catalog_https())
                 except Exception:
-                    log(f"Cliente: fallo sincronizando catálogo:\n{traceback.format_exc()}", "ERROR")
+                    log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
                     applied = False
 
                 if not applied:
@@ -986,33 +972,33 @@ def _periodic_clean_worker():
                     extra = int(tot.get("extra", 0) or 0)
 
                     if extra > 0:
-                        log_utils.write_log("Cliente: DB tiene extras (sin cambios remotos) → Clean + Scan", "INFO")
+                        log_utils.write_log("Cliente: DB tiene extras (sin cambios remotos) → Clean + Scan", "INFO", module="LIBRARY")
 
-                        log("CleanLibrary periódica (silenciosa) -> inicio")
+                        log("CleanLibrary periódica (silenciosa) -> inicio", module="LIBRARY")
                         clean_library_silent()
-                        log("CleanLibrary periódica (silenciosa) -> finalizado")
+                        log("CleanLibrary periódica (silenciosa) -> finalizado", module="LIBRARY")
 
-                        log("UpdateLibrary post-clean (silencioso) -> inicio")
+                        log("UpdateLibrary post-clean (silencioso) -> inicio", module="LIBRARY")
                         update_library_silent()
-                        log("UpdateLibrary post-clean (silencioso) -> finalizado")
+                        log("UpdateLibrary post-clean (silencioso) -> finalizado", module="LIBRARY")
 
                         _last_clean_ts = time.time()
                         _last_update_ts = time.time()
                     else:
-                        log_utils.write_log("Cliente: catálogo al día y sin extras → se omite Clean", "INFO")
+                        log_utils.state("catalog-clean", "Catálogo sin cambios. Limpieza omitida.", module="CATALOG")
                     return
 
-                log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Clean", "INFO")
-                log("CleanLibrary periódica (silenciosa) -> inicio")
+                log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Clean", "INFO", module="LIBRARY")
+                log("CleanLibrary periódica (silenciosa) -> inicio", module="LIBRARY")
                 clean_library_silent()
                 _last_clean_ts = time.time()
-                log("CleanLibrary periódica (silenciosa) -> finalizado")
+                log("CleanLibrary periódica (silenciosa) -> finalizado", module="LIBRARY")
 
             else:
-                log("CleanLibrary periódica (silenciosa) -> inicio")
+                log("CleanLibrary periódica (silenciosa) -> inicio", module="LIBRARY")
                 clean_library_silent()
                 _last_clean_ts = time.time()
-                log("CleanLibrary periódica (silenciosa) -> finalizado")
+                log("CleanLibrary periódica (silenciosa) -> finalizado", module="LIBRARY")
         except Exception:
             success = False
             _task_mark_failure("clean", "Error en CleanLibrary periódica", traceback.format_exc())
@@ -1021,7 +1007,7 @@ def _periodic_clean_worker():
                 _task_mark_success("clean")
             _LIBRARY_LOCK.release()
     else:
-        log("Omitiendo CleanLibrary: ya hay una operación de biblioteca en curso.", "INFO")
+        log_utils.state("clean", "Limpieza aplazado: otra tarea en curso.", "INFO", module="LIBRARY")
 
 def _nz(x, idx=None, key=None):
     """Devuelve x[key] si dict, x[idx] si secuencia, o None."""
@@ -1040,9 +1026,41 @@ def run_service():
         view_log()
         sys.exit()
 
-    log("Servicio iniciando")
-
     role = utils.get_device_role()
+    role_label = {"MASTER": "MASTER", "CLIENT": "CLIENTE"}.get(role, "rol no disponible")
+    try:
+        platform = tvheadend_platform.detect()
+        system = f"{platform.target} · firmware {platform.coreelec_build}"
+    except (OSError, ValueError):
+        system = "plataforma o firmware no disponible"
+    version = utils.addon.getAddonInfo("version")
+    identity = f"{role_label} · {system} · Cloud {version}"
+    alerts = telegram_utils.ErrorAlerts(identity)
+    try:
+        alerts.start()
+        log_utils.set_alert_sink(alerts)
+    except RuntimeError:
+        log("No se pudo iniciar el trabajador de alertas.", "WARNING", module="TELEGRAM")
+    try:
+        log(f"Cloud {version}. Inicio del servicio.", module="CLOUD")
+        log(f"{role_label} · {system}", module="SYSTEM")
+        try:
+            fs = os.statvfs("/storage")
+            log(f"Espacio disponible: {fs.f_frsize * fs.f_bavail // (1024 * 1024)} MiB.", module="SYSTEM")
+        except OSError:
+            log("Espacio disponible: no comprobado.", "DEBUG", module="SYSTEM")
+        log_utils.import_early_boot()
+        _run_service(monitor, role, alerts)
+    except Exception:
+        log_utils.exception("El servicio terminó antes de completar la operación.", module="CLOUD")
+        raise
+    finally:
+        log_utils.set_alert_sink(None)
+        alerts.close()
+
+
+def _run_service(monitor, role, alerts):
+    started = time.monotonic()
 
     name  = "0"
     major = "0"
@@ -1052,7 +1070,7 @@ def run_service():
         name  = kodi_version.get("name",  name)
         major = kodi_version.get("major", major)
         minor = kodi_version.get("minor", minor)
-        log(f"Versión detectada: {name} {major}.{minor}")
+        log(f"Kodi {name} {major}.{minor}.", module="SYSTEM")
 
     n         = "no_name"
     nwid      = "no_networks"
@@ -1065,7 +1083,10 @@ def run_service():
         n          = zerotier_ids.get("n", n)
         nwid       = zerotier_ids.get("nwid", nwid)
         id_device  = zerotier_ids.get("id", id_device)
-        log(f"Red Zerotier detectada: Name: {n} NetworkID: {nwid} ID: {id_device}")
+        if id_device and id_device != "no_device_id":
+            code = hashlib.sha256(str(id_device).encode()).hexdigest()[:8]
+            alerts.context = f"Equipo {code} · {alerts.context}"
+        log("Identificación de red disponible.", module="NETWORK")
 
     net_info = utils.get_net_info()
     if net_info:
@@ -1075,7 +1096,7 @@ def run_service():
             eth0 = eth0_candidate
         if wlan0_candidate:
             wlan0 = wlan0_candidate
-        log(f"Direcciones MAC: Eth: {eth0}  Wlan: {wlan0}")
+        log("Interfaces de red detectadas.", "DEBUG", module="NETWORK")
 
     pvr_startup = StoppableWorker(
         "pvr_update_once",
@@ -1109,11 +1130,11 @@ def run_service():
         ("startup_maintenance", lambda: _startup_maintenance_wrapper(monitor)),
     ]
 
-    log("Iniciando operaciones de arranque (one-shots secuenciales)")
+    log("Iniciando mantenimiento de arranque.", module="CLOUD")
 
     for name, fn in oneshot_sequence:
         if monitor.abortRequested():
-            log(f"Abort solicitado antes de ejecutar '{name}'")
+            log(f"Abort solicitado antes de ejecutar '{name}'", module="CLOUD")
             break
         try:
             t = StoppableWorker(name, fn, monitor, run_once=True)
@@ -1121,12 +1142,12 @@ def run_service():
             while t.is_alive() and not monitor.abortRequested():
                 monitor.waitForAbort(0.25)
         except Exception:
-            log(f"No se pudo ejecutar one-shot '{name}':\n{traceback.format_exc()}", "ERROR")
+            log_utils.exception(f"No se pudo ejecutar la tarea inicial {name}.", module="CLOUD")
 
     if monitor.abortRequested():
         return
 
-    log("Operaciones de arranque completadas (one-shots secuenciales)")
+    log("Fase de mantenimiento finalizada.", module="CLOUD")
 
     try:
         stats = get_library_stats()
@@ -1136,27 +1157,11 @@ def run_service():
         total_sets     = int(stats.get("total_movie_sets", 0))
         total_episodes = int(stats.get("total_episodes", 0))
 
-        if total_movies == 0 or total_tvshows == 0:
-            log(
-                "Stats biblioteca ANÓMALAS: "
-                f"Películas={total_movies}, "
-                f"Sagas={total_sets}, "
-                f"Series={total_tvshows}, "
-                f"Episodios={total_episodes}",
-                "ERROR"
-            )
-        else:
-            log(
-                "Stats biblioteca: "
-                f"Películas={total_movies}, "
-                f"Sagas={total_sets}, "
-                f"Series={total_tvshows}, "
-                f"Episodios={total_episodes}",
-                "INFO"
-            )
-
-    except Exception as e:
-        log(f"No se pudieron obtener las estadísticas de biblioteca para añadir al log: {e}", "ERROR")
+        log(f"Biblioteca: {total_movies} películas, {total_tvshows} series.", module="LIBRARY")
+        log(f"Sagas: {total_sets}; episodios: {total_episodes}.", "DEBUG", module="LIBRARY")
+    except Exception:
+        log_utils.exception("Estadísticas de biblioteca no disponibles.",
+                            level="WARNING", module="LIBRARY")
 
     try:
         ALLOW = [
@@ -1166,11 +1171,16 @@ def run_service():
         ]
 
         addons = get_installed_addons_filtered(ALLOW, include_missing=True)
+        versions = [f"{item['id']}: {item['version'] or 'no disponible'}" for item in addons]
+        if versions:
+            log("Versiones: " + " · ".join(versions), module="ADDONS")
+        else:
+            log("Versiones de addons no disponibles.", module="ADDONS")
         for line in format_addons_for_log(addons):
-            log(line, "INFO")
+            log(line, "DEBUG", module="ADDONS")
 
     except Exception:
-        log("No se pudo obtener el listado de addons para añadir al log", "ERROR")
+        log("Inventario de addons no disponible.", "WARNING", module="ADDONS")
 
 
     workers_periodic = [
@@ -1187,7 +1197,7 @@ def run_service():
                 monitor=monitor,
                 library_lock=_LIBRARY_LOCK,
                 pvr_lock=_PVR_LOCK,
-                logger=log,
+                logger=log_utils.logger("FIRMWARE"),
                 worker_factory=StoppableWorker,
             )
         )
@@ -1196,21 +1206,18 @@ def run_service():
             workers_periodic.append(firmware_thread)
 
     except Exception:
-        log(
-            "No se pudo preparar el trabajador de firmware:\n"
-            + traceback.format_exc(),
-            "ERROR",
-        )
+        log_utils.exception("No se pudo preparar el trabajador de firmware.", module="FIRMWARE")
+
 
     for w in workers_periodic:
         try:
             w.start()
         except Exception:
-            log(f"No se pudo iniciar el worker '{w.name}':\n{traceback.format_exc()}", "ERROR")
+            log_utils.exception(f"No se pudo iniciar el trabajador {w.name}.", module="CLOUD")
 
 
     if not monitor.abortRequested():
-        log("[Servicio] Trabajadores periódicos iniciados")
+        log(f"Trabajadores periódicos iniciados: {sum(w.is_alive() for w in workers_periodic + [pvr_periodic])}.", module="CLOUD")
 
         # Capturar el primer resultado sin retrasar
         # indefinidamente el informe de arranque.
@@ -1224,15 +1231,19 @@ def run_service():
                 remaining = deadline - time.monotonic()
 
                 if remaining <= 0:
-                    log("[Firmware] Primera comprobación en curso")
+                    log("Primera comprobación en curso.", module="FIRMWARE")
                     break
 
                 if monitor.waitForAbort(min(0.1, remaining)):
                     break
 
         if not monitor.abortRequested():
-            log("[Servicio] Inicialización finalizada")
-            log("[Log] Enviando informe de arranque")
+            counts = log_utils.totals()
+            errors = counts.get("ERROR", 0)
+            log(f"Fases de arranque finalizadas en {time.monotonic() - started:.1f} s.",
+                module="CLOUD")
+            log(f"Arranque: {errors} errores y {counts.get('WARNING', 0)} advertencias.",
+                module="REPORT")
             try:
                 _upload_log(
                     n or         "no_name",
@@ -1242,19 +1253,19 @@ def run_service():
                     wlan0 or     "unknown_mac",
                 )
             except Exception:
-                log("upload_log (post-one-shots) falló:\n" f"{traceback.format_exc()}", "ERROR")
+                log_utils.exception("No se pudo iniciar la transferencia del informe.", module="REPORT")
 
     while not monitor.abortRequested():
         if monitor.waitForAbort(SLEEP_INTERVAL_SECS):
             break
 
-    log("Servicio deteniéndose: abort solicitado")
+    log("Servicio deteniéndose: abort solicitado", module="CLOUD")
     for w in [pvr_startup, pvr_periodic] + workers_periodic:
         try:
             w.join(timeout=10)
         except Exception as e:
-            log_utils.write_log(f"Excepción ignorada en service.py: {e}", "DEBUG")
-    log("Servicio detenido correctamente")
+            log_utils.write_log(f"Excepción ignorada en service.py: {e}", "DEBUG", module="CLOUD")
+    log("Secuencia de parada finalizada.", module="CLOUD")
 
 if __name__ == "__main__":
     run_service()

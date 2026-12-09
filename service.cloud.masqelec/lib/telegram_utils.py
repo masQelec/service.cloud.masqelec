@@ -1,28 +1,21 @@
 # -*- coding: utf-8 -*-
-"""
-telegram_utils.py — envío de logs a Telegram (igual que ZIP original)
-
-Comportamiento:
-- SOLO envía si el log contiene [WARNING] o [ERROR]
-- Envía:
-  1) Mensaje resumen (red + métricas + cooldown + líneas problema)
-  2) Adjunta el log como documento (multipart/form-data)
-- Token cifrado TG_TOKEN_B64 (MQC2) → clave derivada de authorized_keys
-"""
+"""Telegram transport and bounded delivery of Cloud error records."""
 
 import os
 import time
-import json
 import uuid
 import mimetypes
-import traceback
+import collections
+import threading
+import tempfile
+import queue
 import urllib.request
 import urllib.parse
 
 from lib import log_utils
 from lib import device_utils
 from lib import crypto_utils
-from lib import reliability_utils
+from lib import log_records
 
 
 # ------------------------------
@@ -170,136 +163,129 @@ def telegram_send_document_encrypted(file_path, filename, caption="", timeout=20
         return False
 
 
-# ------------------------------
-# Log parsing (problemas)
-# ------------------------------
-def _extract_warn_error_lines(log_path, max_lines=30):
-    try:
-        if not os.path.exists(log_path):
-            return []
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+# This interval is independent of task cooldown and does not change task retries.
+_REPEAT_SECONDS = 3600
+_GROUP_SECONDS = 2
+_MAX_PENDING = 32
+_MAX_CAUSES = 128
+_MAX_BATCH = 8
 
-        picked = []
-        for line in reversed(lines):
-            if "[ERROR]" in line or "[WARNING]" in line:
-                picked.append(line.strip())
-                if len(picked) >= int(max_lines):
+
+def _send_records(records, snapshot, context, filename="service.log"):
+    lines = ["Cloud masQelec · Error", log_records.sanitize(context, 180)]
+    for event in records:
+        lines.append(f"{event.timestamp} · {event.module} · ERROR: {event.message}")
+    summary = "\n".join(line for line in lines if line)
+    ok_msg = telegram_send_message_encrypted(summary)
+    ok_doc = telegram_send_document_encrypted(snapshot, filename, caption="Registro de Cloud adjunto")
+    return bool(ok_msg and ok_doc)
+
+
+class ErrorAlerts:
+    """One bounded queue and daemon for the current Cloud service session."""
+
+    def __init__(self, context):
+        self.context = context
+        self._queue = queue.Queue(maxsize=_MAX_PENDING)
+        self._causes = collections.OrderedDict()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="cloud-telegram", daemon=True)
+        self.dropped = 0
+
+    def start(self):
+        self._thread.start()
+
+    def close(self):
+        self._stop.set()
+
+    def offer(self, event, incident=None):
+        if event.level != "ERROR" or event.module == "TELEGRAM" or self._stop.is_set():
+            return
+        key = (event.module, incident, event.message)
+        now = time.monotonic()
+        with self._lock:
+            if key in self._causes and now - self._causes[key] < _REPEAT_SECONDS:
+                return
+            try:
+                self._queue.put_nowait(event)
+            except queue.Full:
+                self.dropped += 1
+                return
+            self._causes[key] = now
+            self._causes.move_to_end(key)
+            if len(self._causes) > _MAX_CAUSES:
+                self._causes.popitem(last=False)
+
+    def resolve(self, module, incident):
+        with self._lock:
+            for key in list(self._causes):
+                if key[:2] == (module, incident):
+                    del self._causes[key]
+
+    def _run(self):
+        while not self._stop.is_set() or not self._queue.empty():
+            try:
+                first = self._queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            self._stop.wait(_GROUP_SECONDS)
+            records = [first]
+            while len(records) < _MAX_BATCH:
+                try:
+                    records.append(self._queue.get_nowait())
+                except queue.Empty:
                     break
-        picked.reverse()
-        return picked
-    except Exception:
-        return []
+            self._deliver(records)
 
-
-# ------------------------------
-# Public: igual que ZIP original
-# ------------------------------
-def telegram_send_log_with_summary_if_problem(
-    log_path,
-    filename,
-    network_info_text,
-    max_problem_lines=30,
-):
-    """
-    Si el log contiene WARNING/ERROR, envía:
-      1) Mensaje con resumen (red + métricas + cooldown + líneas problema)
-      2) Log adjunto como documento
-    """
-    try:
-        if not os.path.exists(log_path):
-            return False
-
-        problem_lines = _extract_warn_error_lines(log_path, max_lines=max_problem_lines)
-        if not problem_lines:
-            return False
-
-        # ---- resumen de métricas/cooldown desde reliability state ----
-        summary = ""
+    def _deliver(self, records):
+        snapshot = None
         try:
-            st = reliability_utils.load_state() or {}
-            tasks = st.get("tasks", {}) if isinstance(st.get("tasks"), dict) else {}
-            cb = st.get("cb", {}) if isinstance(st.get("cb"), dict) else {}
-
-            metrics_parts = []
-            cb_parts = []
-
-            # métricas básicas por tarea (si existen en tu state.json)
-            for t, v in sorted(tasks.items()):
-                if not isinstance(v, dict):
-                    continue
-                ok = int(v.get("ok", 0) or 0)
-                fail = int(v.get("fail", 0) or 0)
-                last_ok = int(v.get("last_ok", 0) or 0)
-                if ok or fail or last_ok:
-                    ago = int(time.time() - last_ok) if last_ok else -1
-                    if ago >= 0:
-                        metrics_parts.append("{}: ok={} fail={} last_ok={}s".format(t, ok, fail, ago))
-                    else:
-                        metrics_parts.append("{}: ok={} fail={} last_ok=?".format(t, ok, fail))
-
-            # cooldown (circuit breaker)
-            now = int(time.time())
-            for t, v in sorted(cb.items()):
-                if not isinstance(v, dict):
-                    continue
-                fails = int(v.get("fails", 0) or 0)
-                thr = int(v.get("threshold", 3) or 3)
-                cooldown = int(v.get("cooldown_sec", 3600) or 3600)
-                last_fail = int(v.get("last_fail", 0) or 0)
-                if fails >= thr and last_fail:
-                    next_ts = last_fail + cooldown
-                    if next_ts > now:
-                        mins = int((next_ts - now) / 60)
-                        cb_parts.append("{}:cooldown {}m (fails={})".format(t, mins, fails))
-
-            lines = []
-            if metrics_parts:
-                lines.append("Tareas: " + " | ".join(metrics_parts))
-            if cb_parts:
-                lines.append("Cooldown: " + " | ".join(cb_parts))
-            if lines:
-                summary = "\n".join(lines).strip() + "\n\n"
-        except Exception:
-            summary = ""
-
-        # ---- construir mensaje (ZIP original style) ----
-        header = "KodiELEC: log con WARNING/ERROR\n\n"
-        net = (network_info_text or "").strip()
-        if net:
-            net = net + "\n\n"
-
-        body = summary + "\n".join(problem_lines).strip()
-        if not body:
-            body = "(sin líneas problema)"
-
-        prefix = header + net
-        msg = prefix + body
-
-        # limitar tamaño (Telegram ~4096)
-        max_len = 3800
-        if len(msg) > max_len:
-            allowed = max_len - len(prefix)
-            if allowed < 200:
-                prefix2 = header + net
-                allowed = max_len - len(prefix2)
-                body2 = body[-max(0, allowed):]
-                msg = prefix2 + body2
+            snapshot = log_utils.create_log_snapshot(alert_records=records)
+            sent = snapshot is not None and _send_records(records, snapshot, self.context)
+            if sent:
+                log_utils.write_log("Alerta con registro enviado.", module="TELEGRAM")
             else:
-                body2 = body[-max(0, allowed):]
-                msg = prefix + body2
-
-        ok_msg = telegram_send_message_encrypted(msg)
-        caption = "Log adjunto (WARNING/ERROR)"
-        ok_doc = telegram_send_document_encrypted(log_path, filename, caption=caption)
-
-        return bool(ok_msg and ok_doc)
-
-    except Exception:
-        # IMPORTANTE: esto no debe romper el servicio
-        try:
-            log_utils.write_log("[telegram] upload_log fallido:\n{}".format(traceback.format_exc()), "WARNING")
+                log_utils.write_log("No se pudo completar el envío de la alerta.", "WARNING", module="TELEGRAM")
         except Exception:
-            pass
-        return False
+            log_utils.exception("No se pudo preparar la alerta.", level="WARNING", module="TELEGRAM")
+        finally:
+            if snapshot is not None:
+                try:
+                    os.unlink(snapshot)
+                except OSError:
+                    pass
+            with self._lock:
+                dropped, self.dropped = self.dropped, 0
+            if dropped:
+                log_utils.write_log(f"Cola llena: {dropped} errores conservados solo en el registro.",
+                                    "WARNING", module="TELEGRAM")
 
+
+def telegram_send_log_with_summary_if_problem(
+    log_path, filename, network_info_text, max_problem_lines=30,
+):
+    """Compatibility entry point for callers with pre-2.3.28 logs."""
+    if max_problem_lines < 1:
+        return False
+    snapshot = None
+    try:
+        # Limits and sanitization apply even to input from an older release.
+        lines = log_utils._log_lines(log_path)
+        records = [log_records.parse(line) for line in lines]
+        errors = [event for event in records if event is not None and event.level == "ERROR"]
+        if not errors:
+            return False
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".log", delete=False) as target:
+            snapshot = target.name
+            target.write("\n".join(lines) + "\n")
+        return _send_records(errors[-min(max_problem_lines, _MAX_BATCH):], snapshot,
+                             "", "service.log")
+    except (OSError, ValueError):
+        return False
+    finally:
+        if snapshot is not None:
+            try:
+                os.unlink(snapshot)
+            except OSError:
+                pass

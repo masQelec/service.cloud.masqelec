@@ -144,7 +144,7 @@ def sync_compatible_playlist(branch, base):
         except (OSError, ValueError, RuntimeError) as error:
             reason = error.args[0] if isinstance(error, (version.VersionError,
                          health.HealthError)) and error.args else type(error).__name__
-            log_utils.write_log("[PVR] Versión efectiva de Tvheadend: " + reason, "WARNING")
+            log_utils.write_log("[PVR] Versión efectiva de Tvheadend: " + reason, "WARNING", module="PVR")
             if native_playlist.busy() or os.path.lexists(pvr_playlist.PLAYLIST):
                 return {"status": "DEFERRED_TVH_VERSION_UNVERIFIED"}
             # Both confirmed HLS-capable and older builds accept traditional.
@@ -168,7 +168,7 @@ def sync_compatible_playlist(branch, base):
                 restart=lambda: tvheadend_boot_install.systemctl(
                     "--no-block", "restart", boot.TVH_UNIT
                 ),
-                rpc=jsonrpc_utils.jsonrpc_try, recheck=recheck, log=log_utils.write_log,
+                rpc=jsonrpc_utils.jsonrpc_try, recheck=recheck, log=log_utils.logger("PVR"),
             )
 
         if native_playlist.busy():
@@ -215,7 +215,8 @@ def update_playlist():
             "[pvr][playlist] {} channels={}".format(
                 result["status"],
                 result.get("channels", 0),
-            )
+            ),
+            module="PVR",
         )
 
         return True, result["status"] == "UPDATED"
@@ -225,6 +226,7 @@ def update_playlist():
         log_utils.write_log(
             "[pvr][playlist] FAIL " + type(error).__name__,
             "WARNING",
+            module="PVR",
         )
 
         return False, False
@@ -248,10 +250,9 @@ def update_pvr():
             else "OK"
         )
 
-        log_utils.write_log(
-            "[PVR] Mantenimiento: " + status,
-            "INFO" if status == "OK" else "WARNING",
-        )
+        summary = {"FAILED": "con fallos", "DEFERRED": "aplazado", "OK": "completado"}
+        log_utils.state("pvr-mantenimiento", f"Mantenimiento {summary[status]}.",
+                        "WARNING" if status == "FAILED" else "INFO", module="PVR")
 
         labels = {
             "credentials": "Credenciales",
@@ -276,10 +277,7 @@ def update_pvr():
         )
 
         if grouped:
-            log_utils.write_log(
-                "[PVR] Credenciales, playlist y XMLTV: UNCHANGED",
-                "INFO",
-            )
+            log_utils.state("pvr-sin-cambios", "Credenciales, playlist y XMLTV sin cambios.", module="PVR")
 
         for name, result in steps.items():
             if grouped and name in common:
@@ -287,30 +285,24 @@ def update_pvr():
 
             level = (
                 "ERROR" if name in failures
-                else "WARNING" if name in deferred
                 else "INFO"
             )
 
-            log_utils.write_log(
-                "[PVR] {}: {}".format(
-                    labels.get(name, name), result
-                ),
-                level,
-            )
+            if level == "ERROR":
+                log_utils.write_log(f"{labels.get(name, name)}: {result}", level, module="PVR", incident=name)
+            else:
+                log_utils.state("pvr-" + name, f"{labels.get(name, name)}: {result}", level, module="PVR")
+                if name not in deferred:
+                    log_utils.resolved("PVR", name)
 
         for name in failures:
             if name not in steps:
-                log_utils.write_log(
-                    "[PVR] Fallo: " + labels.get(name, name),
-                    "ERROR",
-                )
+                log_utils.write_log("Falló " + labels.get(name, name) + ".", "ERROR",
+                                    module="PVR", incident=name)
 
         for name in deferred:
             if name not in steps:
-                log_utils.write_log(
-                    "[PVR] Aplazado: " + labels.get(name, name),
-                    "WARNING",
-                )
+                log_utils.state("pvr-" + name, labels.get(name, name) + ": aplazado.", module="PVR")
 
         return {
             "status": status,
@@ -439,7 +431,7 @@ def update_pvr():
         if playlist_ok:
             status = steps["playlist"]
             if result.get("fallback"):
-                log_utils.write_log("[PVR] HLS no disponible; instalada playlist tradicional", "WARNING")
+                log_utils.write_log("[PVR] HLS no disponible; instalada playlist tradicional", "WARNING", module="PVR")
             if str(status).startswith("DEFERRED_"):
                 deferred.append("playlist")
             elif status not in ("UPDATED", "UNCHANGED"):

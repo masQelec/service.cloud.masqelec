@@ -179,7 +179,7 @@ def _clone_mtime_from_video(video_path: str, strm_path: str):
         st = os.stat(vp)
         os.utime(strm_path, (st.st_mtime, st.st_mtime))
     except Exception as e:
-        log_utils.write_log(f"No se pudo clonar fecha: video={video_path} -> strm={strm_path} ({e})")
+        log_utils.write_log(f"No se pudo clonar fecha: video={video_path} -> strm={strm_path} ({e})", module="CATALOG")
 
 def _extract_show_folder_from_db_path(fpath: str):
     """
@@ -252,9 +252,9 @@ def build_movies_strm(output_dir=None):
 
         n += 1
         if n % PROGRESS_MOVIES_EVERY == 0:
-            log_utils.write_log(f"Películas .strm generadas: {n}")
+            log_utils.write_log(f"Películas .strm generadas: {n}", "DEBUG", module="CATALOG")
 
-    log_utils.write_log(f"Películas total .strm: {n}")
+    log_utils.write_log(f"Películas total .strm: {n}", module="CATALOG")
 
 def build_tv_strm(output_dir=None):
     res = rpc("VideoLibrary.GetEpisodes", {
@@ -302,9 +302,9 @@ def build_tv_strm(output_dir=None):
 
         total += 1
         if total % PROGRESS_EPISODES_EVERY == 0:
-            log_utils.write_log(f"Episodios .strm generados: {total} (fallback={fallback})")
+            log_utils.write_log(f"Episodios .strm generados: {total} (fallback={fallback})", "DEBUG", module="CATALOG")
 
-    log_utils.write_log(f"Episodios total .strm: {total} (fallback={fallback})")
+    log_utils.write_log(f"Episodios total .strm: {total} (fallback={fallback})", module="CATALOG")
 
 # ==========================
 # VERSION / ZIP
@@ -357,7 +357,8 @@ def generate_catalog():
                 os.makedirs(staged_movies, exist_ok=True)
                 os.makedirs(staged_tv, exist_ok=True)
                 log_utils.write_log(
-                    f"MASTER: staging catálogo en {base}; STRM activos intactos"
+                    f"MASTER: staging catálogo en {base}; STRM activos intactos",
+                    module="CATALOG",
                 )
                 build_movies_strm(output_dir=staged_movies)
                 build_tv_strm(output_dir=staged_tv)
@@ -387,6 +388,7 @@ def generate_catalog():
                 log_utils.write_log(
                     "MASTER: /tmp agotado durante generación; reintentando en /storage",
                     "WARNING",
+                    module="CATALOG",
                 )
                 if workdir:
                     shutil.rmtree(workdir, ignore_errors=True)
@@ -403,7 +405,8 @@ def generate_catalog():
             stage_root, CATALOG_ROOT, backup_root
         )
         log_utils.write_log(
-            f"MASTER: catálogo local aplicado: copiados={copied} eliminados={deleted}"
+            f"MASTER: catálogo local aplicado: copiados={copied} eliminados={deleted}",
+            module="CATALOG",
         )
 
         if changed:
@@ -416,11 +419,13 @@ def generate_catalog():
             write_text(version_temp, new_version)
             catalog_workspace.publish_file_atomic(version_temp, ver_path)
             log_utils.write_log(
-                f"MASTER: catálogo preparado: hash={new_hash} STRM={count}"
+                f"MASTER: catálogo preparado: hash={new_hash} STRM={count}",
+                module="CATALOG",
             )
         else:
             log_utils.write_log(
-                f"MASTER: sin cambios ({new_hash}); se conserva cualquier ZIP pendiente"
+                f"MASTER: sin cambios ({new_hash}); se conserva cualquier ZIP pendiente",
+                module="CATALOG",
             )
         return bool(changed)
     except Exception as exc:
@@ -429,6 +434,7 @@ def generate_catalog():
             log_utils.write_log(
                 f"MASTER: recuperación pendiente; respaldos conservados en {backup_root}",
                 "ERROR",
+                module="CATALOG",
             )
         raise
     finally:
@@ -467,10 +473,10 @@ def acquire_lock() -> bool:
                 old_pid = -1
 
             if old_pid > 0 and _pid_alive(old_pid):
-                log_utils.write_log(f"Lock activo (PID {old_pid}). No ejecuto para evitar paralelos.", "WARNING")
+                log_utils.write_log(f"Lock activo (PID {old_pid}). No ejecuto para evitar paralelos.", "WARNING", module="CATALOG")
                 return False
 
-            log_utils.write_log("Lock antiguo detectado (muerto o corrupto). Reemplazando…", "WARNING")
+            log_utils.write_log("Lock antiguo detectado (muerto o corrupto). Reemplazando…", "WARNING", module="CATALOG")
             try:
                 os.remove(LOCK_PATH)
             except Exception:
@@ -480,7 +486,7 @@ def acquire_lock() -> bool:
             f.write(str(os.getpid()) + "\n")
         return True
     except Exception as e:
-        log_utils.write_log(f"No se pudo crear lock: {e}", "ERROR")
+        log_utils.write_log(f"No se pudo crear lock: {e}", "ERROR", module="CATALOG")
         return False
 
 def release_lock():
@@ -564,7 +570,7 @@ def _atomic_copy(src, dst):
         try:
             os.utime(dst, (src_mtime, src_mtime))
         except Exception as e:
-            log_utils.write_log(f"No se pudo clonar mtime en {dst}: {e}", "DEBUG")
+            log_utils.write_log(f"No se pudo clonar mtime en {dst}: {e}", "DEBUG", module="CATALOG")
 
 def _extract_zip_with_mtime(zip_path: str, dest_dir: str) -> int:
     """
@@ -645,6 +651,7 @@ def _write_local_version(ver_text: str):
             log_utils.write_log(
                 f"WARNING: catalog.version no coincide tras escritura (len={len(ver_text)} vs len={len(chk)})",
                 "WARNING",
+                module="CATALOG",
             )
     except Exception:
         pass
@@ -703,7 +710,7 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50) -> dict:
                 rel = p[len(_normalize_kodi_path(MOVIES_DIR) + "/"):]
                 db_keys.add("videos/" + rel)
     except Exception as e:
-        log_utils.write_log(f"verify_catalog_db_vs_fs: GetMovies falló: {e}", "ERROR")
+        log_utils.write_log(f"verify_catalog_db_vs_fs: GetMovies falló: {e}", "ERROR", module="CATALOG")
 
     try:
         res = rpc("VideoLibrary.GetEpisodes", {
@@ -718,7 +725,7 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50) -> dict:
                 rel = p[len(_normalize_kodi_path(TV_DIR) + "/"):]
                 db_keys.add("tvshows/" + rel)
     except Exception as e:
-        log_utils.write_log(f"verify_catalog_db_vs_fs: GetEpisodes falló: {e}", "ERROR")
+        log_utils.write_log(f"verify_catalog_db_vs_fs: GetEpisodes falló: {e}", "ERROR", module="CATALOG")
 
     missing = sorted(fs_keys - db_keys)
     extra   = sorted(db_keys - fs_keys)
@@ -747,7 +754,7 @@ def sync_catalog_https() -> bool:
     # Circuit breaker (evita bucles cuando el remoto está caído o corrupto)
     if not utils.cb_should_run("catalog"):
         if utils.cb_should_log_cooldown("catalog"):
-            log_utils.write_log("Catalog sync en cooldown: se omite ejecución", "WARNING")
+            log_utils.state("catalog-cooldown", "Sincronización aplazada: pausa tras fallos.", module="CATALOG")
         return False
 
     start_ts = time.time()
@@ -759,17 +766,17 @@ def sync_catalog_https() -> bool:
         ver_url = _url(RAW_BASE, VER_NAME)
         zip_url = _url(RAW_BASE, ZIP_NAME)
 
-        log_utils.write_log("Comprobando versión remota…")
+        log_utils.write_log("Comprobando versión remota…", "DEBUG", module="CATALOG")
 
         try:
             remote_ver = _http_get_text(ver_url)
         except urllib.error.HTTPError as e:
-            log_utils.write_log(f"HTTP error leyendo version: {e}", "ERROR")
+            log_utils.write_log(f"HTTP error leyendo version: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "http_version"})
             return False
         except Exception as e:
-            log_utils.write_log(f"Error leyendo version remota: {e}", "ERROR")
+            log_utils.write_log(f"Error leyendo version remota: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "read_version"})
             return False
@@ -778,7 +785,8 @@ def sync_catalog_https() -> bool:
 
         if not _is_remote_newer(remote_ver, local_ver):
             log_utils.write_log(
-                f"Catálogo al día. local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}"
+                f"Catálogo al día. local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}",
+                module="CATALOG",
             )
             utils.cb_note_success("catalog")
             utils.metrics_note("catalog", True, time.time() - start_ts, {"applied": 0, "reason": "up_to_date"})
@@ -786,12 +794,13 @@ def sync_catalog_https() -> bool:
 
         remote_hash = _version_hash(remote_ver)
         if not remote_hash:
-            log_utils.write_log("catalog.version remoto inválido (sin hash64). No aplico nada.", "ERROR")
+            log_utils.write_log("catalog.version remoto inválido (sin hash64). No aplico nada.", "ERROR", module="CATALOG")
             return False
 
         log_utils.write_log(
             f"Versión remota MÁS NUEVA detectada -> sincronizando. "
-            f"local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}"
+            f"local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}",
+            module="CATALOG",
         )
 
         # Preparar TMP/staging
@@ -800,17 +809,17 @@ def sync_catalog_https() -> bool:
             shutil.rmtree(STAGING_DIR, ignore_errors=True)
             os.makedirs(STAGING_DIR, exist_ok=True)
         except Exception as e:
-            log_utils.write_log(f"No se pudo preparar staging: {e}", "ERROR")
+            log_utils.write_log(f"No se pudo preparar staging: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "prepare_staging"})
             return False
 
         # Descargar ZIP
         try:
-            log_utils.write_log("Descargando catalog.zip…")
+            log_utils.write_log("Descargando catalog.zip…", "DEBUG", module="CATALOG")
             _http_download(zip_url, TMP_ZIP)
         except Exception as e:
-            log_utils.write_log(f"Error descargando ZIP: {e}", "ERROR")
+            log_utils.write_log(f"Error descargando ZIP: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "download_zip"})
             return False
@@ -819,26 +828,26 @@ def sync_catalog_https() -> bool:
         # antes de escribir ningún archivo en el área de staging.
         try:
             archive_count = catalog_safety.validate_catalog_zip(TMP_ZIP)
-            log_utils.write_log(f"ZIP validado: {archive_count} archivos STRM")
+            log_utils.write_log(f"ZIP validado: {archive_count} archivos STRM", module="CATALOG")
         except Exception as e:
-            log_utils.write_log(f"ZIP rechazado por validación: {e}", "ERROR")
+            log_utils.write_log(f"ZIP rechazado por validación: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "zip_safety"})
             return False
 
         # Extraer ZIP en staging + fijar mtime desde ZipInfo
         try:
-            log_utils.write_log("Extrayendo ZIP en staging (preservando fechas)…")
+            log_utils.write_log("Extrayendo ZIP en staging (preservando fechas)…", "DEBUG", module="CATALOG")
             n = _extract_zip_with_mtime(TMP_ZIP, STAGING_DIR)
             if not n:
-                log_utils.write_log("ZIP no contiene .strm válidos (videos/ o tvshows/).", "ERROR")
+                log_utils.write_log("ZIP no contiene .strm válidos (videos/ o tvshows/).", "ERROR", module="CATALOG")
                 utils.cb_note_failure("catalog", threshold=3, cooldown_sec=3600)
                 utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "zip_no_strm"})
                 return False
 
-            log_utils.write_log(f"ZIP extraído: {n} archivos .strm")
+            log_utils.write_log(f"ZIP extraído: {n} archivos .strm", module="CATALOG")
         except Exception as e:
-            log_utils.write_log(f"Error extrayendo ZIP: {e}", "ERROR")
+            log_utils.write_log(f"Error extrayendo ZIP: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "extract_zip"})
             return False
@@ -846,7 +855,7 @@ def sync_catalog_https() -> bool:
         # Calcular estado staging
         staged = _collect_strm(STAGING_DIR)
         if not staged:
-            log_utils.write_log("Staging vacío tras extraer. No aplico.", "ERROR")
+            log_utils.write_log("Staging vacío tras extraer. No aplico.", "ERROR", module="CATALOG")
             return False
 
         # El hash del manifest corresponde a la concatenación de los STRM,
@@ -856,7 +865,7 @@ def sync_catalog_https() -> bool:
             if verified_count != archive_count or len(staged) != verified_count:
                 raise ValueError("Número de STRM distinto entre ZIP, staging y manifest")
         except Exception as e:
-            log_utils.write_log(f"Catálogo rechazado por integridad: {e}", "ERROR")
+            log_utils.write_log(f"Catálogo rechazado por integridad: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "manifest_mismatch"})
             return False
@@ -882,7 +891,7 @@ def sync_catalog_https() -> bool:
         try:
             catalog_safety.validate_deletions(len(local_keys), len(to_delete))
         except ValueError as e:
-            log_utils.write_log(f"Sincronización detenida: {e}", "ERROR")
+            log_utils.write_log(f"Sincronización detenida: {e}", "ERROR", module="CATALOG")
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "delete_fence"})
             return False
@@ -892,7 +901,7 @@ def sync_catalog_https() -> bool:
             os.makedirs(MOVIES_DIR, exist_ok=True)
             os.makedirs(TV_DIR, exist_ok=True)
         except Exception as e:
-            log_utils.write_log(f"No se pudieron crear carpetas base del catálogo: {e}", "ERROR")
+            log_utils.write_log(f"No se pudieron crear carpetas base del catálogo: {e}", "ERROR", module="CATALOG")
             return False
 
         # Añadir / actualizar ANTES de borrar. Si falla una sola copia,
@@ -917,12 +926,14 @@ def sync_catalog_https() -> bool:
                 changed += 1
             except Exception as exc:
                 copy_errors += 1
-                log_utils.write_log(f"Error copiando {rel} -> {dst}: {exc}", "ERROR")
+                log_utils.exception(f"No se pudo copiar un archivo STRM ({type(exc).__name__}).",
+                                    level="DEBUG", module="CATALOG")
 
         if copy_errors:
             log_utils.write_log(
                 f"Sincronización incompleta: {copy_errors} fallos de copia; se conservan los STRM existentes.",
                 "ERROR",
+                module="CATALOG",
             )
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "copy_error"})
@@ -932,7 +943,7 @@ def sync_catalog_https() -> bool:
         deleted = 0
         delete_errors = 0
         if to_delete:
-            log_utils.write_log(f"Eliminando {len(to_delete)} .strm obsoletos…")
+            log_utils.write_log(f"Eliminando {len(to_delete)} .strm obsoletos…", module="CATALOG")
         for rel in to_delete:
             if rel.startswith("videos/"):
                 dst = os.path.join(MOVIES_DIR, rel[len("videos/"):])
@@ -946,12 +957,14 @@ def sync_catalog_https() -> bool:
                     deleted += 1
                 except Exception as exc:
                     delete_errors += 1
-                    log_utils.write_log(f"No se pudo borrar {dst}: {exc}", "ERROR")
+                    log_utils.exception(f"No se pudo borrar un archivo STRM ({type(exc).__name__}).",
+                                        level="DEBUG", module="CATALOG")
 
         if delete_errors:
             log_utils.write_log(
                 f"Sincronización incompleta: {delete_errors} fallos de borrado; no se guarda catalog.version.",
                 "ERROR",
+                module="CATALOG",
             )
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "delete_error"})
@@ -966,7 +979,8 @@ def sync_catalog_https() -> bool:
         applied_any = (changed > 0) or (deleted > 0)
 
         log_utils.write_log(
-            f"Sincronización completada: aplicados={changed}, eliminados={deleted}, total_remoto={len(staged)}"
+            f"Sincronización completada: aplicados={changed}, eliminados={deleted}, total_remoto={len(staged)}",
+            module="CATALOG",
         )
 
         utils.cb_note_success("catalog")

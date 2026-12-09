@@ -417,6 +417,7 @@ def _master_recover(mode, original=None, broken_names=()):
                 "[rclone_sync] MASTER: bibliotecas verificadas; "
                 "Google Drive limitado por cuota, comprobar más tarde",
                 "WARNING",
+                module="RCLONE",
             )
         return "master_recovered_restart_pending"
     finally:
@@ -634,13 +635,13 @@ def _v2_master_tick():
         except Exception as exc:
             log_utils.write_log(
                 "[rclone_sync_v2] Excepción (" + type(exc).__name__ + ")",
-                "WARNING")
+                "WARNING", module="RCLONE")
             return
         safe = status if status in _SAFE_V2_MASTER_RESULTS else "blocked_unknown_status"
         if safe in ("created_verified", "updated_verified"):
-            log_utils.write_log("[rclone_sync_v2] " + safe, "INFO")
+            log_utils.write_log("[rclone_sync_v2] " + safe, "INFO", module="RCLONE")
         elif safe != "unchanged":
-            log_utils.write_log("[rclone_sync_v2] " + safe, "WARNING")
+            log_utils.write_log("[rclone_sync_v2] " + safe, "WARNING", module="RCLONE")
     finally:
         _lock.release()
 
@@ -686,11 +687,11 @@ def tick():
                 if status not in ("HEALTHY_OR_UNAVAILABLE",
                                   "DEFERRED_INTERVAL"):
                     log_utils.write_log("[rclone_sync_v2_client] " + status,
-                                        "WARNING")
+                                        "WARNING", module="RCLONE")
             except Exception:
                 log_utils.write_log(
                     "[rclone_sync_v2_client] BLOCKED_WORKER_ERROR",
-                    "WARNING")
+                    "WARNING", module="RCLONE")
         return
     if not _legacy_sync_permitted():
         return
@@ -711,6 +712,7 @@ def tick():
             log_utils.write_log(
                 "[rclone_sync] Falló la comprobación ({})".format(type(exc).__name__),
                 "WARNING",
+                module="RCLONE",
             )
             return
         if status == "master_recovered_restart_pending":
@@ -723,16 +725,18 @@ def tick():
                 "[rclone_sync] MASTER: config recuperada desde reserva MQC2; "
                 "montajes activos pueden requerir reinicio controlado",
                 "WARNING",
+                module="RCLONE",
             )
         elif status == "recovered_restart_pending":
             log_utils.write_log(
                 "[rclone_sync] CLIENTE: token recuperado en disco; montajes "
                 "activos pueden requerir reinicio controlado", "WARNING",
+                                                               module="RCLONE",
             )
         elif status == "published":
-            log_utils.write_log("[rclone_sync] published", "INFO")
+            log_utils.write_log("[rclone_sync] published", "INFO", module="RCLONE")
         elif status not in ("healthy", "unchanged", "local_settling",
                             "master_corrupt_pending", "master_recovery_cooldown"):
-            log_utils.write_log("[rclone_sync] {}".format(status), "WARNING")
+            log_utils.write_log("[rclone_sync] {}".format(status), "WARNING", module="RCLONE")
     finally:
         _lock.release()

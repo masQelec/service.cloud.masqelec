@@ -188,10 +188,8 @@ def make_notifier(xbmc, xbmcgui):
 
         except Exception:
 
-            xbmc.log(
-                "[masQelec] TVH notification failed",
-                xbmc.LOGWARNING,
-            )
+            from lib import log_utils
+            log_utils.write_log("Notificación de Tvheadend no disponible.", "WARNING", module="PVR")
 
     return notify
 

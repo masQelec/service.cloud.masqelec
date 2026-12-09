@@ -90,9 +90,15 @@ class FirmwareService:
                 else "INFO"
             )
 
-            message = (
-                "Firmware: " + result.status
-            )
+            if result.status in ("FAILED", "ROLLBACK_FAILED", "RECOVERY_FAILED", "MANUAL_RECOVERY_REQUIRED"):
+                level = "ERROR"
+            label = {
+                "FAILED": "Operación fallida", "COMPLETED": "Operación completada",
+                "STAGED": "Actualización preparada", "REBOOT_PENDING": "Reinicio pendiente",
+                "POST_BOOT_VERIFY": "Verificación posterior", "UP_TO_DATE": "Sin cambios",
+                "MANUAL_RECOVERY_REQUIRED": "Necesita recuperación manual",
+            }.get(result.status, result.status)
+            message = f"Firmware: {label}"
 
             if result.reason:
 

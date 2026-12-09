@@ -192,5 +192,119 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.xbmc.log.assert_called_once()
 
 
+    def test_format_does_not_promote_quoted_error_or_duplicate_module(self):
+
+        from lib import log_records
+
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.write_log("[PVR] [PVR] Cita [ERROR] de otro servicio.", module="PVR")
+        self.logs.write_log("Aviso recuperable.", "WARNING", module="REPORT")
+        sink.offer.assert_not_called()
+
+        entries = self.active.read_text().splitlines()
+        event = log_records.parse(entries[0])
+        self.assertEqual(event.level, "INFO")
+        self.assertEqual(event.module, "PVR")
+        self.assertEqual(event.message, "Cita [ERROR] de otro servicio.")
+        self.assertIn("[Cloud masQelec] [PVR]", self.xbmc.log.call_args_list[0].args[0])
+
+    def test_multiline_secrets_redacted_before_each_destination(self):
+
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.write_log(
+            "URL https://usuario:clave-secreta@servidor.invalid/?token=m3u-secreta\n"
+            'Access_token="oauth-secreto"\nCookie: a=sesión-secreta; b=otra-sesión\n'
+            "Authorization: Bearer cabecera-secreta\nTelegram 987654321:este-token-es-secreto-123",
+            "ERROR", module="NETWORK",
+        )
+        file_text = self.active.read_text()
+        self.assertEqual(len(file_text.splitlines()), 1)
+        for text in (file_text, self.xbmc.log.call_args.args[0], sink.offer.call_args.args[0].message):
+            for value in ("clave-secreta", "m3u-secreta", "oauth-secreto", "sesión-secreta",
+                          "otra-sesión", "cabecera-secreta", "este-token-es-secreto"):
+                self.assertNotIn(value, text)
+        self.assertEqual(sink.offer.call_count, 1)
+
+    def test_previous_session_retained_and_not_replayed(self):
+
+        self.active.write_text("[2026-01-03 14:32:10] [ERROR] histórico\n")
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.write_log("Inicio")
+        self.assertIn("histórico", self.active.with_suffix(".log.1").read_text())
+        self.assertNotIn("histórico", self.active.read_text())
+        sink.offer.assert_not_called()
+
+    def test_disabled_logging_can_attach_the_current_error_from_memory(self):
+
+        self.utils.addon.getSettingBool.return_value = False
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.write_log("Transacción fallida", "ERROR", module="RECOVERY")
+        snapshot = Path(self.logs.create_log_snapshot(alert_records=(sink.offer.call_args.args[0],)))
+        self.addCleanup(snapshot.unlink)
+        self.assertIn("[ERROR] [RECOVERY] Transacción fallida", snapshot.read_text())
+        self.assertFalse(self.active.exists())
+        self.assertIsNone(self.logs.create_log_snapshot())
+
+    def test_error_can_attach_after_rotation(self):
+
+        self.logs.MAX_LOG_BYTES = 192
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.write_log("Fallo anterior al cambio de archivo.", "ERROR", module="REPORT")
+        event = sink.offer.call_args.args[0]
+        for _ in range(10):
+            self.logs.write_log("Registro de la siguiente fase de mantenimiento.", module="LIBRARY")
+        self.assertLessEqual(self.active.stat().st_size, self.logs.MAX_LOG_BYTES)
+        snapshot = Path(self.logs.create_log_snapshot(alert_records=(event,)))
+        self.addCleanup(snapshot.unlink)
+        self.assertIn(event.line(), snapshot.read_text())
+
+    def test_unchanged_polls_are_debug_until_next_transition(self):
+
+        for _ in range(60):
+            self.logs.state("scan", "Escaneo aplazado: Kodi ocupado.", module="LIBRARY")
+        self.logs.clear_state("scan")
+        self.logs.state("scan", "Escaneo aplazado: Kodi ocupado.", module="LIBRARY")
+        self.assertEqual(len(self.active.read_text().splitlines()), 2)
+        self.assertEqual(self.xbmc.log.call_count, 61)
+
+
+    def test_report_retries_only_alert_after_exhaustion(self):
+
+        import subprocess
+
+        spec = importlib.util.spec_from_file_location("rclone_log_tests", ROOT / "lib/rclone_utils.py")
+        rclone = importlib.util.module_from_spec(spec)
+        with patch.object(lib, "log_utils", self.logs, create=True):
+            spec.loader.exec_module(rclone)
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        source = self.root / "source.log"
+        source.write_text("test")
+        rclone.RCLONE_BACKOFF_BASE = 0
+        rclone.RCLONE_RETRIES = 3
+        failed = subprocess.CompletedProcess([], 1, b"", b"https://example.invalid/?access_token=secret")
+        passed = subprocess.CompletedProcess([], 0, b"", b"")
+
+        with patch.object(rclone, "_select_tmp_dir", return_value=str(self.root / "temp")), \
+             patch.object(rclone, "which_rclone", return_value="rclone"), \
+             patch.object(rclone, "_copy_atomic", return_value=True), \
+             patch.object(rclone, "stat_remote", return_value={"exists":True,"size":4}):
+            with patch.object(rclone.subprocess, "run", side_effect=[failed, passed]):
+                self.assertTrue(rclone.copy_to_tmp_then_move_remote(str(source), "log", "test/output.log"))
+            sink.offer.assert_not_called()
+            with patch.object(rclone.subprocess, "run", side_effect=[failed, failed, failed]):
+                self.assertFalse(rclone.copy_to_tmp_then_move_remote(str(source), "log", "test/output.log"))
+            sink.offer.assert_called_once()
+            event, incident = sink.offer.call_args.args
+            self.assertEqual((event.module, incident), ("REPORT", "subida"))
+            self.assertIn("fallida tras 3 intentos", event.message)
+        self.assertNotIn("access_token", self.active.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
