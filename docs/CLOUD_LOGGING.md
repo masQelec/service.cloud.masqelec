@@ -45,17 +45,33 @@ sanitizados de la memoria, incluido el ERROR. Los snapshots se crean
 en un fichero temporal privado y se eliminan al terminar.
 
 Telegram agrupa hasta ocho errores recogidos en una ventana de dos
-segundos. La cola admite 32 eventos pendientes y la deduplicación
-mantiene hasta 128 causas por sesión. La misma causa, módulo y mensaje
-sanitizado se omiten durante 60 minutos. Un resultado de recuperación
-que llama a `log_utils.resolved(módulo, incidencia)` rearma las causas
-de esa incidencia. Los módulos y mensajes distintos conservan sus
-propias alertas. El envío ocurre en un hilo independiente con el
-transporte y destino preexistentes. Si falla, solo se registra un
-WARNING de TELEGRAM. Si se llena la cola, los errores siguen escritos
-según `activar_log`; Telegram contabiliza los que no pudo encolar.
-Al detenerse Kodi, una entrega en curso puede quedar interrumpida.
-Un nuevo proceso no vuelve a alertar por los errores históricos.
+segundos. La cola admite 32 eventos pendientes, incluido el lote que
+se está enviando. Los duplicados se agrupan mientras la causa está
+pendiente. Solo una entrega confirmada del resumen y del documento
+activa la deduplicación de 60 minutos, con un máximo de 128 causas.
+Un resultado de recuperación que llama a
+`log_utils.resolved(módulo, incidencia)` rearma las causas de esa
+incidencia. Los módulos y mensajes distintos conservan sus alertas.
+
+Un hilo independiente realiza hasta tres intentos por lote, con
+esperas de 5 y 20 segundos tras los fallos. La respuesta debe incluir
+una confirmación válida de la API. Tras aceptar el resumen, los
+reintentos envían solo el documento. Si se agotan los intentos, se
+registra un WARNING de TELEGRAM y se libera la causa. Si la cola se
+llena, los errores siguen escritos según `activar_log` y Telegram
+contabiliza los que no pudo encolar.
+
+El perfil conserva un estado privado de hasta 96 KiB con errores
+sanitizados pendientes durante un máximo de 15 minutos, la etapa del
+envío y las causas confirmadas. Cloud lo actualiza fuera de los hilos
+de trabajo. También se usa con `activar_log` deshabilitado. Guarda
+solo los registros necesarios para preparar el adjunto, junto con
+las huellas de las causas. Cloud restaura este estado sin leer errores
+históricos de `service.log` para reenviarlos. Si no puede guardar el
+estado, la entrega sigue en memoria. Una pérdida abrupta antes de
+persistir el estado puede perder una alerta recién encolada. Si
+Telegram acepta un envío y la conexión se pierde antes de que Cloud
+reciba su respuesta, su API no permite saber si ese envío llegó.
 
 El arranque temprano conserva los marcadores de máquina que leen
 systemd y los diagnósticos existentes. Emite además el formato Cloud
