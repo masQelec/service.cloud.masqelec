@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -209,6 +210,62 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertEqual(event.message, "Cita [ERROR] de otro servicio.")
         self.assertIn("[Cloud masQelec] [PVR]", self.xbmc.log.call_args_list[0].args[0])
 
+    def test_fixed_columns_and_legacy_parser(self):
+        from lib import log_records
+
+        for level, module in (("INFO", "SYSTEM"), ("WARNING", "PVR"), ("ERROR", "TELEGRAM")):
+            event = log_records.record("Mensaje", level, module)
+            self.assertEqual(event.line()[43:], "Mensaje")
+            self.assertEqual(log_records.parse(event.line()), event)
+            self.assertEqual(log_records.parse(
+                f"[{event.timestamp}] [{level}] [{module}] Mensaje"
+            ), event)
+
+    def test_network_identity_stays_local_for_reports_and_alerts(self):
+        identity = "nodo 012345abcd · IP 192.0.2.1 · MAC 02:de:ad:be:ef:01"
+        self.logs.write_local_network(identity)
+        self.assertIn(identity, self.active.read_text())
+        self.xbmc.log.assert_not_called()
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.write_log("Fallo de prueba", "ERROR", module="PVR")
+        event = sink.offer.call_args.args[0]
+        for enabled, records in ((True, ()), (True, (event,)), (False, (event,))):
+            self.utils.addon.getSettingBool.return_value = enabled
+            snapshot = Path(self.logs.create_log_snapshot(alert_records=records))
+            self.addCleanup(snapshot.unlink)
+            self.assertIn("Fallo de prueba", snapshot.read_text())
+            for value in ("012345abcd", "192.0.2.1", "02:de:ad:be:ef:01"):
+                self.assertNotIn(value, snapshot.read_text())
+
+    def test_startup_network_inventory_uses_only_public_local_fields(self):
+        spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
+        device = importlib.util.module_from_spec(spec)
+        with patch.object(lib, "system_utils", Mock(), create=True), patch.object(lib, "log_utils", self.logs, create=True):
+            spec.loader.exec_module(device)
+        commands = {
+            ("ip", "route", "show", "default"): "default via 192.0.2.254 dev eth0",
+            ("ip", "addr", "show"): "2: eth0: <UP>\n    inet 192.0.2.1/24\n"
+                                    "3: wlan0: <UP>\n    inet6 2001:db8::1/64",
+            ("zerotier-cli", "-j", "info"): json.dumps({
+                "address": "012345abcd", "online": True, "identitySecret": "private-key-material",
+            }),
+            ("zerotier-cli", "-j", "listnetworks"): json.dumps([{
+                "nwid": "abcdef0123456789", "name": "Laboratorio", "status": "OK",
+                "portDeviceName": "zt7", "assignedAddresses": ["198.51.100.2/24"], "mac": "02:de:ad:be:ef:01",
+                "secret": "private-key-material",
+            }]),
+        }
+        with patch.object(device, "_local_command", side_effect=lambda *cmd: commands.get(cmd, "")), \
+                patch.object(device.socket, "gethostname", return_value="laboratorio"), \
+                patch.object(device.shutil, "which", return_value="zerotier-cli"):
+            device.log_network_inventory({"eth0": "02deadbeef02"}, {})
+        content = self.active.read_text()
+        for value in ("laboratorio", "salida eth0", "Ethernet eth0", "WiFi wlan0", "192.0.2.1",
+                      "2001:db8::1", "012345abcd", "abcdef0123456789", "198.51.100.2", "02:de:ad:be:ef:01"):
+            self.assertIn(value, content)
+        self.assertNotIn("private-key-material", content)
+
     def test_multiline_secrets_redacted_before_each_destination(self):
 
         sink = Mock()
@@ -245,7 +302,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.logs.write_log("Transacción fallida", "ERROR", module="RECOVERY")
         snapshot = Path(self.logs.create_log_snapshot(alert_records=(sink.offer.call_args.args[0],)))
         self.addCleanup(snapshot.unlink)
-        self.assertIn("[ERROR] [RECOVERY] Transacción fallida", snapshot.read_text())
+        self.assertIn("[ERROR  ] [RECOVERY] Transacción fallida", snapshot.read_text())
         self.assertFalse(self.active.exists())
         self.assertIsNone(self.logs.create_log_snapshot())
 

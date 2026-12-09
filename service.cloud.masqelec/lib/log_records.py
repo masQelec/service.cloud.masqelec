@@ -7,10 +7,20 @@ MODULES = frozenset((
     "CLOUD", "SYSTEM", "NETWORK", "FIRMWARE", "ADDONS", "PVR", "RCLONE",
     "CATALOG", "LIBRARY", "BACKUP", "RECOVERY", "REPORT", "TELEGRAM",
 ))
+MODULE_WIDTH = max(8, max(map(len, MODULES)))
+LOCAL_NETWORK_PREFIX = "Identidad de red local · "
+NETWORK_SUMMARY = "Identidad de red disponible en el registro local."
+STATUS_TEXT = {
+    "LOCAL_NEWER": "versión local superior",
+    "UP_TO_DATE": "actualizado",
+    "CONVERGED": "convergencia correcta",
+    "ACTIVE_NO_RECOVERY": "sin recuperación necesaria",
+    "DEFERRED_XMLTV_DISCOVERY": "pendiente de descubrimiento XMLTV",
+}
 LEVELS = frozenset(("DEBUG", "INFO", "WARNING", "ERROR"))
 _RECORD = re.compile(
     r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] "
-    r"\[(DEBUG|INFO|WARNING|ERROR)\] (?:\[([A-Z]+)\] )?(.*)$"
+    r"\[(DEBUG|INFO|WARNING|ERROR) *\] (?:\[([A-Z]+) *\] )?(.*)$"
 )
 _URL = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s<>'\"]+")
 _SECRET = re.compile(
@@ -48,7 +58,7 @@ _PATH = re.compile(r"(?i)(?:/storage/|/tmp/|/var/run/|/run/user/)[^\s<>'\",;]+")
 _REMOTE = re.compile(r"(?i)\b[a-z][\w.-]*:[\w.-]+/[^\s<>'\",;]+")
 _LEGACY_TAG = re.compile(
     r"^\[(CLOUD|SYSTEM|NETWORK|FIRMWARE|ADDONS|PVR|RCLONE|CATALOG|LIBRARY|"
-    r"BACKUP|RECOVERY|REPORT|TELEGRAM|Log|Servicio|Firmware|"
+    r"BACKUP|RECOVERY|REPORT|TELEGRAM|Log|Servicio|Firmware|fix_settings|guisettings|"
     r"rclone(?: [\w ]+|_utils)?|rmtree|terminate|net|role|zerotier|JSON-RPC|catalog_uploader|catalog|videos-db|textures-db|thumbs|sync-url|sync|copy)\]\s*", re.I
 )
 
@@ -60,7 +70,7 @@ class Record(NamedTuple):
     message: str
 
     def line(self):
-        return f"[{self.timestamp}] [{self.level}] [{self.module}] {self.message}"
+        return f"[{self.timestamp}] [{self.level:7}] [{self.module:{MODULE_WIDTH}}] {self.message}"
 
 
 def sanitize(value, limit=280):
@@ -101,5 +111,7 @@ def parse(line):
     if not match:
         return None
     timestamp, level, module, text = match.groups()
+    if module == "NETWORK" and text.startswith(LOCAL_NETWORK_PREFIX):
+        text = NETWORK_SUMMARY
     parsed = record(text, level, module or "CLOUD")
     return parsed._replace(timestamp=timestamp)

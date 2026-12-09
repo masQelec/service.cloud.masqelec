@@ -114,7 +114,8 @@ def _task_mark_failure(name: str, where: str, exc_text: str, *, log_error=True):
     reason = exc_text.rstrip().splitlines()[-1] if exc_text.strip() else "sin detalle"
     if log_error:
         log_utils.write_log(f"{where}: {reason}", "ERROR", module=_TASK_MODULE[name], incident=name)
-    log_utils.write_log(exc_text, "DEBUG", module=_TASK_MODULE[name])
+    if exc_text:
+        log_utils.write_log(exc_text, "DEBUG", module=_TASK_MODULE[name])
 
     if fails >= _TASK_FAIL_THRESHOLD:
         _TASK_COOLDOWN_UNTIL[name] = time.time() + _TASK_COOLDOWN_SECS
@@ -408,8 +409,10 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 0.25
 
     if not xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        log(f"Kodi aceptó la limpieza. No se observó una tarea activa en {timeout_start} s.",
-            "INFO", module="LIBRARY")
+        accepted = isinstance(resp, dict) and resp.get("result") == "OK"
+        message = ("Kodi aceptó la solicitud de limpieza. Sin actividad de limpieza observada."
+                   if accepted else "Sin confirmación de actividad de limpieza.")
+        log(message, module="LIBRARY")
         return False
 
     waited = 0
@@ -418,11 +421,11 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 1
 
     if mon.abortRequested():
-        log("AbortRequested mientras limpiaba.",  "INFO", module="LIBRARY")
+        log("Limpieza interrumpida por el cierre de Kodi.",  "INFO", module="LIBRARY")
         return False
 
     if xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        log(f"Timeout total esperando fin del clean ({timeout_total}s).",  "INFO", module="LIBRARY")
+        log(f"Limpieza todavía activa tras {timeout_total} s.",  "INFO", module="LIBRARY")
         return False
 
     return True
@@ -619,7 +622,7 @@ def _update_library_wrapper():
     try:
         prefs = _load_library_prefs()
         if prefs["update_enabled"] and prefs["update_on_start"]:
-            log("Actualizando biblioteca al inicio mediante update_library()", module="LIBRARY")
+            log("Iniciando la actualización de la biblioteca.", module="LIBRARY")
             if _LIBRARY_LOCK.acquire(blocking=False):
                 try:
                     update_library()
@@ -662,20 +665,12 @@ def _run_pvr_cycle():
 
             _task_mark_success("pvr")
 
-        elif status == "DEFERRED":
-
-            log(
-                "PVR aplazado: " + str(result.get("deferred")),
-                "INFO",
-                module="PVR",
-            )
-
-        else:
+        elif status != "DEFERRED":
 
             _task_mark_failure(
                 "pvr",
                 "Mantenimiento PVR",
-                str(result.get("failures")),
+                "" if result.get("failures") else "sin detalle",
                 log_error=not result.get("failures"),
             )
 
@@ -757,16 +752,16 @@ def _startup_maintenance_wrapper(monitor):
 
                 if do_clean:
                     log("Iniciando limpieza de biblioteca.", module="LIBRARY")
-                    clean_library_silent()
-                    log("Terminó la fase de limpieza.", module="LIBRARY")
+                    if clean_library_silent():
+                        log("Limpieza de biblioteca finalizada.", module="LIBRARY")
                     _last_clean_ts = time.time()
             else:
                 log("Iniciando limpieza de biblioteca.", module="LIBRARY")
-                clean_library_silent()
-                log("Terminó la fase de limpieza.", module="LIBRARY")
+                if clean_library_silent():
+                    log("Limpieza de biblioteca finalizada.", module="LIBRARY")
                 _last_clean_ts = time.time()
         else:
-            log("Mantenimiento de arranque: CleanLibrary desactivado por ajustes", module="LIBRARY")
+            log("Limpieza de arranque desactivada en los ajustes.", module="LIBRARY")
 
         if monitor.abortRequested():
             return
@@ -975,15 +970,15 @@ def _periodic_clean_worker():
                     extra = int(tot.get("extra", 0) or 0)
 
                     if extra > 0:
-                        log_utils.write_log("Cliente: DB tiene extras (sin cambios remotos) → Clean + Scan", "INFO", module="LIBRARY")
+                        log_utils.write_log("La biblioteca contiene entradas sobrantes. Se solicitarán limpieza y escaneo.", "INFO", module="LIBRARY")
 
-                        log("CleanLibrary periódica (silenciosa) -> inicio", module="LIBRARY")
-                        clean_library_silent()
-                        log("CleanLibrary periódica (silenciosa) -> finalizado", module="LIBRARY")
+                        log("Iniciando limpieza periódica de biblioteca.", module="LIBRARY")
+                        if clean_library_silent():
+                            log("Limpieza de biblioteca finalizada.", module="LIBRARY")
 
-                        log("UpdateLibrary post-clean (silencioso) -> inicio", module="LIBRARY")
-                        update_library_silent()
-                        log("UpdateLibrary post-clean (silencioso) -> finalizado", module="LIBRARY")
+                        log("Iniciando escaneo de biblioteca tras la limpieza.", module="LIBRARY")
+                        if update_library_silent():
+                            log("Escaneo de biblioteca finalizado.", module="LIBRARY")
 
                         _last_clean_ts = time.time()
                         _last_update_ts = time.time()
@@ -991,20 +986,20 @@ def _periodic_clean_worker():
                         log_utils.state("catalog-clean", "Catálogo sin cambios. Limpieza omitida.", module="CATALOG")
                     return
 
-                log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Clean", "INFO", module="LIBRARY")
-                log("CleanLibrary periódica (silenciosa) -> inicio", module="LIBRARY")
-                clean_library_silent()
+                log_utils.write_log("Catálogo actualizado. Se solicitará una limpieza de biblioteca.", "INFO", module="LIBRARY")
+                log("Iniciando limpieza periódica de biblioteca.", module="LIBRARY")
+                if clean_library_silent():
+                    log("Limpieza de biblioteca finalizada.", module="LIBRARY")
                 _last_clean_ts = time.time()
-                log("CleanLibrary periódica (silenciosa) -> finalizado", module="LIBRARY")
 
             else:
-                log("CleanLibrary periódica (silenciosa) -> inicio", module="LIBRARY")
-                clean_library_silent()
+                log("Iniciando limpieza periódica de biblioteca.", module="LIBRARY")
+                if clean_library_silent():
+                    log("Limpieza de biblioteca finalizada.", module="LIBRARY")
                 _last_clean_ts = time.time()
-                log("CleanLibrary periódica (silenciosa) -> finalizado", module="LIBRARY")
         except Exception:
             success = False
-            _task_mark_failure("clean", "Error en CleanLibrary periódica", traceback.format_exc())
+            _task_mark_failure("clean", "Falló la limpieza periódica de biblioteca", traceback.format_exc())
         finally:
             if success:
                 _task_mark_success("clean")
@@ -1091,7 +1086,6 @@ def _run_service(monitor, role, alerts):
         if id_device and id_device != "no_device_id":
             code = hashlib.sha256(str(id_device).encode()).hexdigest()[:8]
             alerts.context = f"Equipo {code} · {alerts.context}"
-        log("Identificación de red disponible.", module="NETWORK")
 
     net_info = utils.get_net_info()
     if net_info:
@@ -1101,7 +1095,7 @@ def _run_service(monitor, role, alerts):
             eth0 = eth0_candidate
         if wlan0_candidate:
             wlan0 = wlan0_candidate
-        log("Interfaces de red detectadas.", "DEBUG", module="NETWORK")
+    device_utils.log_network_inventory(net_info, zerotier_ids)
 
     pvr_startup = StoppableWorker(
         "pvr_update_once",

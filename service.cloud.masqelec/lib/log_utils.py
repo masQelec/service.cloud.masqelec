@@ -70,17 +70,29 @@ def _persist(line):
 
 def write_log(message, level="INFO", *, module="CLOUD", incident=None):
     """Record a sanitized event. The optional sink accepts in-memory events only."""
-    event = log_records.record(message, level, module)
-    _write_kodi(event)
+    _write_event(log_records.record(message, level, module), incident)
+
+
+def write_local_network(message):
+    """Write validated network inventory to the private service.log only."""
+    event = log_records.record(log_records.NETWORK_SUMMARY, "INFO", "NETWORK")
+    local = event._replace(message=log_records.LOCAL_NETWORK_PREFIX + message)
+    _write_event(event, None, local)
+
+
+def _write_event(event, incident, local=None):
+    if local is None:
+        _write_kodi(event)
     if event.level == "DEBUG":
         return
     line = event.line()
     with _LOG_LOCK:
-        _recent.append(line)
+        if local is None:
+            _recent.append(line)
         _totals[event.level] += 1
         if is_enabled():
             try:
-                _persist(line)
+                _persist(local.line() if local else line)
             except Exception:
                 _write_kodi(log_records.record("No se pudo guardar el registro local.", "WARNING"))
         sink = _alert_sink
@@ -170,7 +182,8 @@ def _read_log_tail(path):
 def _safe_lines(data):
     # Old logs can contain credentials. Ship recognized, sanitized records only.
     return [event.line() for line in data.decode("utf-8", "replace").splitlines()
-            if (event := log_records.parse(line)) is not None]
+            if (event := log_records.parse(line)) is not None
+            and not (event.module == "NETWORK" and event.message == log_records.NETWORK_SUMMARY)]
 
 
 def _log_lines(path):
@@ -209,5 +222,8 @@ def import_early_boot():
     from lib import early_log
 
     for event in early_log.consume():
-        write_log(f"Arranque temprano ({event.timestamp}): {event.message}",
+        message = event.message
+        if message == "Recuperación de montajes rclone: ACTIVE_NO_RECOVERY.":
+            message = "Recuperación de montajes rclone: sin recuperación necesaria."
+        write_log(f"Arranque temprano ({event.timestamp}): {message}",
                   event.level, module=event.module)

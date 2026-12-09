@@ -2,6 +2,10 @@
 """device_utils.py — rol MASTER/CLIENT + info de red/ZeroTier"""
 
 import os
+import ipaddress
+import json
+import shutil
+from pathlib import Path
 import re
 import socket
 import subprocess
@@ -10,7 +14,7 @@ import traceback
 
 import xbmcvfs
 
-from lib import log_utils
+from lib import log_records, log_utils
 from lib import system_utils
 
 #cache de rol (None = no calculado aún)
@@ -142,7 +146,6 @@ def get_net_info():
     def _read_mac(interface):
         mac_path = "/sys/class/net/{}/address".format(interface)
         if not os.path.exists(mac_path):
-            log_utils.write_log("[net] La interfaz '{}' no existe.".format(interface), level="WARNING", module="SYSTEM")
             return "unknown_mac"
         try:
             with open(mac_path, "r") as f:
@@ -181,14 +184,14 @@ def get_zerotier_ids(ZT_DIRS=None):
                 break
 
         if not base:
-            log_utils.write_log("[zerotier] networks.d no existe en: {}".format(", ".join(ZT_DIRS)), "WARNING", module="SYSTEM")
+            log_utils.write_log("Configuración local de ZeroTier no disponible.", "DEBUG", module="NETWORK")
             return {}
 
         confs = sorted(glob.glob(os.path.join(base, "*.conf")))
         confs = [p for p in confs if not p.endswith(".local.conf")]
 
         if not confs:
-            log_utils.write_log("[zerotier] no hay .conf en {}".format(base), "WARNING", module="SYSTEM")
+            log_utils.write_log("No hay redes ZeroTier en la configuración local.", "DEBUG", module="NETWORK")
             return {}
 
         best = max(confs, key=lambda p: os.path.getmtime(p))
@@ -223,7 +226,7 @@ def get_zerotier_ids(ZT_DIRS=None):
 
         # LOG útil si algo falta (para que no vuelvas a “no_name” a ciegas)
         if not out.get("nwid"):
-            log_utils.write_log("[zerotier] no se pudo extraer nwid desde {}".format(best), "WARNING", module="SYSTEM")
+            log_utils.write_log("Falta el identificador de red en la configuración de ZeroTier.", "DEBUG", module="NETWORK")
 
         return out
 
@@ -231,3 +234,115 @@ def get_zerotier_ids(ZT_DIRS=None):
         log_utils.exception("No se pudo leer la identidad de ZeroTier.", level="WARNING", module="NETWORK")
         return {}
 
+
+
+def _local_command(*command):
+    try:
+        return subprocess.check_output(command, stderr=subprocess.DEVNULL, timeout=1.5,
+                                       text=True, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _network_fields(value, pattern):
+    text = str(value or "")
+    return text if re.fullmatch(pattern, text) else ""
+
+
+def _addresses(values):
+    result = []
+    for value in values[:8]:
+        if not isinstance(value, str):
+            continue
+        try:
+            result.append(str(ipaddress.ip_interface(value).ip))
+        except (ValueError, TypeError):
+            continue
+    return ", ".join(result)
+
+
+def _mac_label(value):
+    mac = _normalize_mac12(value) if isinstance(value, str) else ""
+    return " · MAC " + ":".join(mac[i:i + 2] for i in range(0, 12, 2)) if mac else ""
+
+
+def log_network_inventory(net_info, zerotier_ids):
+    try:
+        hostname = log_records.sanitize(socket.gethostname(), 64)
+    except OSError:
+        hostname = ""
+    if hostname:
+        log_utils.write_local_network(f"Equipo {hostname}.")
+
+    interface_pattern = r"[A-Za-z0-9_.-]{1,15}"
+    route = _local_command("ip", "route", "show", "default")
+    if not route:
+        route = _local_command("ip", "-6", "route", "show", "default")
+    active = re.search(r"^default .*?\bdev (" + interface_pattern + r")(?:\s|$)", route, re.M)
+    ip_rows = {}
+    interface = None
+    for line in _local_command("ip", "addr", "show").splitlines():
+        header = re.match(r"^\d+: (" + interface_pattern + r")(?:@[^:]+)?:", line)
+        if header:
+            interface = header[1]
+            ip_rows[interface] = []
+        address = re.match(r"^\s+inet6? (\S+)", line)
+        if address and interface is not None:
+            ip_rows[interface].append(address[1])
+
+    if active:
+        log_utils.write_local_network(f"Interfaz de salida {active[1]}.")
+    for interface in sorted(set(ip_rows) | {"eth0", "wlan0"}):
+        sysnet = Path("/sys/class/net") / interface
+        if interface.startswith(("eth", "en")):
+            kind = "Ethernet"
+        elif interface.startswith(("wlan", "wl")) or (sysnet / "wireless").is_dir():
+            kind = "WiFi"
+        else:
+            continue
+        if interface not in ip_rows and not sysnet.is_dir():
+            continue
+        mac = net_info.get(interface) if isinstance(net_info, dict) else None
+        if not mac or mac == "unknown_mac":
+            try:
+                mac = (sysnet / "address").read_text().strip()
+            except OSError:
+                mac = None
+        ips = _addresses(ip_rows.get(interface, []))
+        log_utils.write_local_network(
+            f"{kind} {interface}" + (f" · IP {ips}" if ips else "") + _mac_label(mac) + "."
+        )
+
+    cli = shutil.which("zerotier-cli") or next(
+        (path for path in ("/opt/bin/zerotier-cli", "/opt/sbin/zerotier-cli")
+         if os.access(path, os.X_OK)), None
+    )
+
+    def query(command, default):
+        try:
+            data = json.loads(_local_command(cli, "-j", command)) if cli else default
+        except ValueError:
+            return default
+        return data if type(data) is type(default) else default
+
+    info = query("info", {})
+    fallback_id = zerotier_ids.get("id") if isinstance(zerotier_ids, dict) else None
+    node = _network_fields(info.get("address"), r"[0-9a-fA-F]{10}") or _network_fields(fallback_id, r"[0-9a-fA-F]{10}")
+    online = info.get("online")
+    status = "conectado" if online is True else "desconectado" if online is False else "estado no disponible"
+    log_utils.write_log(f"ZeroTier {status}.", module="NETWORK")
+    if node:
+        log_utils.write_local_network(f"Nodo ZeroTier {node}.")
+    for row in query("listnetworks", [])[:32]:
+        if not isinstance(row, dict):
+            continue
+        network = _network_fields(row.get("nwid") or row.get("id"), r"[0-9a-fA-F]{16}")
+        if not network:
+            continue
+        name = log_records.sanitize(row.get("name") or "", 64)
+        state = _network_fields(row.get("status"), r"[A-Z_]{1,36}")
+        interface = _network_fields(row.get("portDeviceName"), interface_pattern)
+        addresses = row.get("assignedAddresses")
+        ips = _addresses(addresses) if isinstance(addresses, list) else ""
+        details = [value for value in (name, network, state, interface, f"IP {ips}" if ips else "") if value]
+        log_utils.write_local_network("Red ZeroTier " + " · ".join(details) + _mac_label(row.get("mac")) + ".")

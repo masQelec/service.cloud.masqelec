@@ -214,7 +214,7 @@ class ErrorAlertTests(unittest.TestCase):
 
         def api(request, **kwargs):
             if request.full_url.endswith("/sendDocument"):
-                self.assertIn(b"[ERROR] [PVR]", request.data)
+                self.assertIn(b"[ERROR  ] [PVR     ]", request.data)
                 entered.set()
                 if not release.wait(2):
                     raise TimeoutError
