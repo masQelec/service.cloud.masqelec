@@ -1,3 +1,6 @@
+2.3.27.1
+- Utiliza la instalación efectiva de Tvheadend que selecciona el firmware y conserva la actualización protegida desde fábrica.
+
 2.3.26
 - Restablece los nombres de la playlist en el bouquet IPTV gestionado al completar la migración HLS.
 - Espera el guardado de Tvheadend y la convergencia Kodi antes de cerrar el recibo de migración.

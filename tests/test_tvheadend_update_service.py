@@ -10,6 +10,7 @@ from unittest import mock
 
 from lib import tvheadend_boot as boot
 from lib import tvheadend_lifecycle as lifecycle
+from lib import tvheadend_selection as selection
 from lib import tvheadend_transaction as tx
 from lib import tvheadend_updater as updater
 from lib import tvheadend_update_service as service
@@ -167,6 +168,54 @@ class TvheadendUpdateServiceTests(
             self.worker,
             **options,
         )
+
+    def test_update_from_factory_preserves_an_older_user_installation(self):
+        factory = self.parent / "factory"
+        fixtures.make_addon(factory, "21.2.7")
+        (self.active / "addon.xml").write_text(f'<addon id="{tx.ADDON_ID}" version="21.2.6"/>')
+        superseded = tx.identity(self.active)
+        verify = mock.Mock()
+        result = self.run_cycle(select_installation=lambda: factory,
+                                seed_factory=selection.seed_factory, verify_installed=verify)
+        self.assertEqual(result, "UPDATED")
+        verify.assert_called_once_with(self.old["binary_sha256"])
+        self.assertEqual(tx.identity(self.active)["version"], "21.2.8")
+        archived, = self.manager.history.glob("*/factory-seed")
+        self.assertEqual(tx.identity(archived), superseded)
+        self.assertEqual(tx.identity(factory), self.old)
+        self.assertEqual((self.config / "config").read_text(), "original")
+
+    def test_update_from_factory_without_user_copy(self):
+        factory = self.parent / "factory"
+        self.active.rename(factory)
+        self.assertEqual(self.run_cycle(select_installation=lambda: factory,
+                                        seed_factory=selection.seed_factory), "UPDATED")
+        self.assertEqual(tx.identity(factory), self.old)
+        self.assertEqual(self.kodi.version, "21.2.8")
+
+    def test_rollback_restores_factory_identity_and_configuration(self):
+        factory = self.parent / "factory"
+        self.active.rename(factory)
+
+        def write_config(version):
+            if version == "21.2.8":
+                (self.config / "config").write_text("changed by unsuccessful release")
+
+        self.kodi.on_enable = write_config
+        self.health.side_effect = lambda digest: {"health": "PASS" if digest == self.old["binary_sha256"] else "FAIL"}
+        self.assertEqual(self.run_cycle(select_installation=lambda: factory,
+                                        seed_factory=selection.seed_factory), "ROLLED_BACK")
+        self.assertEqual(tx.identity(self.active), tx.identity(factory))
+        self.assertEqual((self.config / "config").read_text(), "original")
+
+    def test_factory_baseline_is_not_copied_when_busy(self):
+        factory = self.parent / "factory"
+        self.active.rename(factory)
+        self.activity.return_value = False
+        self.assertEqual(self.run_cycle(select_installation=lambda: factory,
+                                        seed_factory=selection.seed_factory), "DEFERRED_ACTIVITY")
+        self.assertFalse(self.active.exists())
+        self.assertFalse(self.root.exists())
 
     def test_recovery_only_no_network(self):
 
