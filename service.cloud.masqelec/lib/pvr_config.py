@@ -91,6 +91,9 @@ def properties(node):
 
 def property_value(props, key, expected_type):
 
+    if key == "args" and key in props and "value" not in props[key] and expected_type is str:
+        # Tvheadend omits the value for an unset optional string.
+        return ""
     require(
         key in props
         and "value" in props[key],
@@ -235,7 +238,7 @@ def checked_node(api_get, uuid, node_class, path):
     return node
 
 
-def xmltv_links(api_get, target, others):
+def xmltv_links(api_get, target, others, saved):
     rows = entries(api_get, "epggrab/channel/list")
     require(len(rows) <= 12000, "XMLTV_SOURCE_LIMIT")
     sources = {}
@@ -255,12 +258,13 @@ def xmltv_links(api_get, target, others):
         require(key not in sources, "XMLTV_SOURCE_NOT_UNIQUE")
         sources[key] = (uuid, links, property_value(props, "enabled", bool))
 
-    required = {}
+    required = {identity: set(links) for identity, links in saved.items()}
     for (path, identity), (_, links, _) in sources.items():
         if path != target and links:
             required.setdefault(identity, set()).update(links)
     missing = False
     plan = []
+    expected = {}
     for identity, links in required.items():
         effective = sources.get((target, identity))
         if effective is None:
@@ -269,6 +273,7 @@ def xmltv_links(api_get, target, others):
         uuid, observed, enabled = effective
         require(enabled, "XMLTV_EFFECTIVE_SOURCE_DISABLED")
         desired = observed + sorted(links.difference(observed))
+        expected[uuid] = (identity, set(desired))
         if desired != observed:
             def load(uuid=uuid, identity=identity):
                 node = checked_node(api_get, uuid, "epggrab_channel", target)
@@ -276,7 +281,7 @@ def xmltv_links(api_get, target, others):
                         "XMLTV_SOURCE_IDENTITY_CHANGED")
                 return node
             plan.append(("idnode/save", uuid, load, {"channels": desired}))
-    return missing, plan
+    return missing, plan, expected
 
 
 def apply_verified(api_post, plan, writable, verify):
@@ -308,12 +313,13 @@ def apply_verified(api_post, plan, writable, verify):
     return bool(changed)
 
 
-def unexposed_links(config, registered, allowed_roots):
+def saved_donor_links(config, registered, allowed_roots):
     """Tvheadend skips stored source rows when their module path is undiscovered."""
     folder = config / "epggrab/xmltv/channels"
-    expected = {str(root / "bin/tv_grab_file") for root in allowed_roots}
-    if not expected.difference(registered) or not folder.exists():
-        return False
+    missing = {str(root / "bin/tv_grab_file") for root in allowed_roots}.difference(registered)
+    if not missing or not folder.exists():
+        return {}
+    donors = {}
     if folder.resolve() != folder:
         raise ConfigError("XMLTV_SOURCE_STORE_UNVERIFIED")
     for path in folder.iterdir():
@@ -328,9 +334,52 @@ def unexposed_links(config, registered, allowed_roots):
         except (ValueError, UnicodeError) as error:
             raise ConfigError("XMLTV_SOURCE_STORE_UNVERIFIED") from error
         require(isinstance(row, dict), "XMLTV_SOURCE_STORE_UNVERIFIED")
-        if row.get("modid") in expected.difference(registered) and row.get("channels"):
-            return True
-    return False
+        links = row.get("channels")
+        if row.get("modid") in missing and links:
+            identity = row.get("id")
+            require(isinstance(identity, str) and identity and isinstance(links, list)
+                    and all(isinstance(link, str) and UUID_PATTERN.fullmatch(link) for link in links),
+                    "INVALID_XMLTV_SOURCE")
+            donors.setdefault(identity, set()).update(links)
+    return donors
+
+
+def read_saved_settings(path):
+    if path.is_symlink() or not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        return {}
+    try:
+        row = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return {}
+    return row if isinstance(row, dict) else {}
+
+
+def saved_links(root, target, expected):
+    for uuid, (identity, links) in expected.items():
+        row = read_saved_settings(root / "epggrab/xmltv/channels" / uuid)
+        channels = row.get("channels")
+        if (row.get("modid") != target or row.get("id") != identity
+                or not isinstance(channels, list) or set(channels) != links):
+            return False
+    return True
+
+
+def saved_modules(root, target, duplicate_paths, target_settings):
+    epg = read_saved_settings(root / "epggrab/config")
+    modules = epg.get("modules")
+    if epg.get("channel_rename") is not False or not isinstance(modules, dict):
+        return False
+    active = modules.get(target, {})
+    if not isinstance(active, dict):
+        return False
+    return (all(active.get(key, "" if key == "args" else None) == value
+                for key, value in target_settings.items())
+            and all(isinstance(modules.get(path), dict) and modules[path].get("enabled") is False
+                    for path in duplicate_paths))
 
 
 def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
@@ -350,8 +399,7 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
         allowed_roots = (selection.FACTORY, boot.ACTIVE_ADDON)
     active_root = Path(active_root)
     active, modules = native_modules(api_get, active_root, allowed_roots)
-    if config_root is not None and unexposed_links(config_root, set(modules.values()), allowed_roots):
-        return {"status": "DEFERRED_XMLTV_SOURCE_NOT_VISIBLE"}
+    saved = saved_donor_links(config_root, set(modules.values()), allowed_roots) if config_root is not None else {}
     grabber = active_root / "bin/tv_grab_file"
     # The validated R29/R31 NG and NE packages ship the same native script.
     require(grabber.is_file() and grabber.stat().st_size <= 128 * 1024
@@ -370,12 +418,16 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
     general_plan = ("config/save", None, general, {"http_user_agent": USER_AGENT})
     epg_plan = ("epggrab/config/save", None, epg, {"channel_rename": False})
     target_settings = {"enabled": True, "scrape_extra": True}
-    if "args" in properties(module(active)()):
+    if properties(module(active)()).get("args", {}).get("value"):
         # The native script fetches the guide only when invoked without args.
         target_settings["args"] = ""
     target_plan = ("idnode/save", active, module(active), target_settings)
     duplicates = {uuid: path for uuid, path in modules.items() if uuid != active}
-    missing, links = xmltv_links(api_get, modules[active], set(duplicates.values())) if duplicates else (False, [])
+    active_path = modules[active]
+    has_donors = bool(duplicates or saved)
+    duplicate_paths = set(duplicates.values())
+    missing, links, expected = (xmltv_links(api_get, active_path, duplicate_paths, saved)
+                                if has_donors else (False, [], {}))
     disable = [("idnode/save", uuid, module(uuid), {"enabled": False}) for uuid in duplicates]
 
     if missing or links:
@@ -383,18 +435,31 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
         if any(property_value(props, key, bool) for key in ("channel_renumber", "channel_reicon")):
             return {"status": "DEFERRED_XMLTV_CHANNEL_UPDATE_POLICY"}
 
+    # Native idnodes are saved asynchronously. Keep the donor enabled until
+    # the receiver's links can actually be read back from disk.
+    links_pending = config_root is not None and not saved_links(config_root, active_path, expected)
     plan = [general_plan, epg_plan, target_plan]
     if not missing:
-        plan = [general_plan, epg_plan, *links, target_plan, *disable]
+        plan = [general_plan, epg_plan, *links, target_plan]
+        if not links_pending:
+            plan += disable
+
+    def pending_status():
+        if missing:
+            return "DEFERRED_XMLTV_DISCOVERY"
+        if links_pending or (config_root is not None and not
+                             saved_modules(config_root, active_path, duplicates.values(), target_settings)):
+            return "DEFERRED_XMLTV_PERSISTENCE"
+        return None
     # Validate all properties, including read-only fields, before writing.
     changes = [changes_for(load(), desired) for _, _, load, desired in plan]
     if not any(changes):
-        return {"status": "DEFERRED_XMLTV_DISCOVERY" if missing else "UNCHANGED"}
+        return {"status": pending_status() or "UNCHANGED"}
     if activity_allowed() is not True:
         return {"status": "DEFERRED_ACTIVITY"}
     def verify():
-        if duplicates and not missing:
-            pending, remaining = xmltv_links(api_get, modules[active], set(duplicates.values()))
+        if has_donors and not missing:
+            pending, remaining, _ = xmltv_links(api_get, active_path, duplicate_paths, saved)
             require(not pending and not remaining, "XMLTV_LINKS_NOT_CONFIRMED")
 
     try:
@@ -405,6 +470,4 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
         raise
     # While the effective source IDs are still being discovered, keep the old
     # grabbers enabled. The native schedule can retry after outages or restarts.
-    if missing:
-        return {"status": "DEFERRED_XMLTV_DISCOVERY"}
-    return {"status": "UPDATED"}
+    return {"status": pending_status() or "UPDATED"}

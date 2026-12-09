@@ -326,6 +326,53 @@ class NativeConfigTests(unittest.TestCase):
         self.assertEqual(status["status"], "DEFERRED_ACTIVITY")
         self.api_post.assert_not_called()
 
+    def test_donor_remains_enabled_until_receiver_links_are_on_disk(self):
+        self.with_legacy()
+        persisted = self.factory / "configuration"
+        epg = persisted / "epggrab"
+        channels = epg / "xmltv/channels"
+        channels.mkdir(parents=True)
+        args = dict(authorized=True, active_root=self.factory, allowed_roots=(self.factory, self.user),
+                    activity_allowed=lambda: True, config_root=persisted)
+        self.assertEqual(config.ensure_config(self.api_get, self.api_post, **args)["status"],
+                         "DEFERRED_XMLTV_PERSISTENCE")
+        self.assertTrue(self.user_module["enabled"])
+        (channels / TARGET_SOURCE).write_text(json.dumps({
+            "modid": self.internal["path"], "id": "test.id", "channels": [LINEAR],
+        }))
+        self.assertEqual(config.ensure_config(self.api_get, self.api_post, **args)["status"],
+                         "DEFERRED_XMLTV_PERSISTENCE")
+        self.assertFalse(self.user_module["enabled"])
+        (epg / "config").write_text(json.dumps({
+            "channel_rename": False, "modules": {self.internal["path"]: self.internal,
+                                                  self.user_module["path"]: self.user_module},
+        }))
+        self.assertEqual(config.ensure_config(self.api_get, self.api_post, **args)["status"], "UNCHANGED")
+
+    def test_saved_donor_links_migrate_even_when_old_module_is_not_registered(self):
+        self.with_legacy()
+        self.modules.remove(USER)
+        old = self.sources.pop(LEGACY_SOURCE)
+        persisted = self.factory / "configuration"
+        channel_dir = persisted / "epggrab/xmltv/channels"
+        channel_dir.mkdir(parents=True)
+        old["modid"] = old.pop("path")
+        origin = channel_dir / LEGACY_SOURCE
+        origin.write_text(json.dumps(old))
+        result = config.ensure_config(self.api_get, self.api_post, authorized=True,
+                                      active_root=self.factory, allowed_roots=(self.factory, self.user),
+                                      activity_allowed=lambda: True, config_root=persisted)
+        self.assertEqual(result["status"], "DEFERRED_XMLTV_PERSISTENCE")
+        self.assertEqual(self.sources[TARGET_SOURCE]["channels"], [LINEAR])
+        self.assertEqual(json.loads(origin.read_text()), old)
+
+    def test_native_arguments_are_cleared_when_configured(self):
+        self.internal["args"] = "--description"
+        self.assertEqual(self.ensure()["status"], "UPDATED")
+        self.assertEqual(self.internal["args"], "")
+        self.assertEqual(config.property_value({"args": {"id": "args"}}, "args", str), "")
+        self.assertEqual(self.ensure()["status"], "UNCHANGED")
+
     def test_only_owned_settings_written(self):
 
         self.ensure()
