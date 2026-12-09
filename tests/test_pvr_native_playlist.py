@@ -205,7 +205,9 @@ class NativePlaylistTests(unittest.TestCase):
             TEMPLATE if variant == "traditional" else TARGET
         )
         self.approval.unlink()
-        with patch.object(Path, "read_text", return_value=json.dumps(policy)), patch.object(
+        policy_path = self.playlist.parent / "transition-policy.json"
+        policy_path.write_text(json.dumps(policy))
+        with patch.object(native, "TRANSITION_POLICY", policy_path), patch.object(
             native.pvr_playlist_convergence, "check", return_value="CONVERGED"
         ):
             self.idle.return_value = False
