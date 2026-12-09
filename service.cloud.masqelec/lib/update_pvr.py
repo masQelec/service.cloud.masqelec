@@ -15,6 +15,7 @@ from lib import pvr_epg_settings
 from lib import pvr_playlist
 from lib import pvr_native_playlist as native_playlist
 from lib import pvr_playlist_convergence as convergence
+from lib import tvheadend_selection as tvh_selection
 from lib import tvheadend_lifecycle as lifecycle
 from lib import tvheadend_version as version
 
@@ -56,16 +57,19 @@ def pending_transaction():
     )
 
 
+def running_tvheadend():
+    active = tvh_selection.selected(boot.ACTIVE_ADDON)
+    installed = transaction.identity(active)
+    if active == boot.ACTIVE_ADDON:
+        observed = health.verify_running(installed["binary_sha256"], _tvh_api_get_json)
+    else:
+        observed = health.verify_running(installed["binary_sha256"], _tvh_api_get_json,
+                                         binary=active / "bin/tvheadend")
+    return installed, observed
+
+
 def check_stack():
-
-    identity = transaction.identity(
-        boot.ACTIVE_ADDON
-    )
-
-    observed = health.verify_running(
-        identity["binary_sha256"],
-        _tvh_api_get_json,
-    )
+    _, observed = running_tvheadend()
 
     if observed.get("health") != "PASS":
         raise RuntimeError(
@@ -120,8 +124,7 @@ def check_stack():
 
 
 def verify_playlist_identity(branch):
-    installed = transaction.identity(boot.ACTIVE_ADDON)
-    observed = health.verify_running(installed["binary_sha256"], _tvh_api_get_json)
+    installed, observed = running_tvheadend()
     if observed.get("health") != "PASS":
         raise version.VersionError("TVH_SERVICE_UNVERIFIED")
     variant = version.playlist_variant(
@@ -194,8 +197,8 @@ def update_installed_tvheadend(branch, base):
     if branch != "21":
         return "DEFERRED_UNSUPPORTED_TVH_UPDATE_BRANCH"
     try:
-        version.read_installed_version(boot.ACTIVE_ADDON / "addon.xml")
-    except (OSError, ValueError):
+        version.read_installed_version(tvh_selection.selected(boot.ACTIVE_ADDON) / "addon.xml")
+    except (OSError, ValueError, RuntimeError):
         return "DEFERRED_TVH_VERSION_UNVERIFIED"
     return runtime.run(
         branch=branch, base=base, authorized=True, install_protection=True

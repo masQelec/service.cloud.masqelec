@@ -1,3 +1,7 @@
+2.3.28
+- Normaliza los registros y confirma ambos envíos de Telegram antes de deduplicar una alerta.
+- Usa la instalación efectiva de Tvheadend y conserva la actualización protegida desde fábrica.
+
 2.3.26
 - Restablece los nombres de la playlist en el bouquet IPTV gestionado al completar la migración HLS.
 - Espera el guardado de Tvheadend y la convergencia Kodi antes de cerrar el recibo de migración.
