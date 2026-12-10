@@ -1,3 +1,7 @@
+2.3.30
+- Presenta en castellano los resultados del mantenimiento y de la sincronización de credenciales.
+- Acota el informe de arranque a su captura y mantiene la identidad de red en el equipo.
+
 v2.3.29
 - Coordina la limpieza de biblioteca y verifica su resultado.
 

@@ -6,12 +6,14 @@ import tempfile
 import sys
 import threading
 import traceback
+import uuid
 
 import xbmc
 import xbmcgui
 import xbmcvfs
 
-from lib import log_records, utils
+from lib import log_records
+from lib import status_messages, utils
 
 ADDON_ID = utils.ADDON_ID
 ADDON_NAME = utils.ADDON_NAME
@@ -116,7 +118,7 @@ def exception(message, *, module="CLOUD", level="ERROR", incident=None):
         write_log(details, "DEBUG", module=module)
 
 
-def state(key, message, level="INFO", *, module="CLOUD"):
+def state(key, message, level="INFO", *, module="CLOUD", incident=None):
     """Record transitions at their normal severity and unchanged polls in DEBUG."""
     event = log_records.record(message, level, module)
     with _LOG_LOCK:
@@ -126,7 +128,25 @@ def state(key, message, level="INFO", *, module="CLOUD"):
         if len(_states) > 128:
             _states.popitem(last=False)
     write_log(event.message, "DEBUG" if previous == (event.level, event.message) else event.level,
-              module=event.module)
+              module=event.module, incident=incident)
+
+
+def mqc2_status(status, detail=None):
+    if status == "blocked_local_health" and detail in (
+        "refresh_rotated", "probe_auth_failed", "probe_unavailable",
+    ):
+        status = detail
+    level, message = status_messages.MASTER.get(
+        status if isinstance(status, str) else "", ("WARNING", "Resultado de sincronización no reconocido.")
+    )
+    state("mqc2-master", message, level, module="RCLONE", incident="mqc2-master")
+    if status in ("unchanged", "created_verified", "updated_verified"):
+        resolved("RCLONE", "mqc2-master")
+
+
+def mount_status(key, topic, status):
+    level, message = status_messages.mount_status(status)
+    state(key, f"{topic}. {message}", level, module="RCLONE", incident=key)
 
 
 def clear_state(key):
@@ -190,9 +210,36 @@ def _log_lines(path):
     return _safe_lines(_read_log_tail(path))
 
 
-def create_log_snapshot(*, alert_records=()):
+def report_filename():
+    """Use a stable random alias, independent of the device's network identity."""
+    path = os.path.join(PROFILE_PATH, "report-id")
+    candidate = uuid.uuid4().hex
+    with _LOG_LOCK:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as source:
+                value = source.read(33).decode("ascii")
+            if len(value) == 32 and all(char in "0123456789abcdef" for char in value):
+                candidate = value
+        except FileNotFoundError:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as target:
+                    target.write(candidate.encode("ascii"))
+            except OSError:
+                pass
+        except (OSError, UnicodeError):
+            pass
+    return f"{candidate}_service.log"
+
+
+def create_log_snapshot(*, alert_records=(), startup_summary=False):
     """Copy bounded, complete records before network I/O."""
     with _LOG_LOCK:
+        if startup_summary:
+            errors, warnings = _totals.get("ERROR", 0), _totals.get("WARNING", 0)
+            write_log(f"Registro hasta esta captura: {errors} errores y {warnings} advertencias. "
+                      "Las tareas periódicas pueden seguir ejecutándose.", module="REPORT")
         enabled = is_enabled()
         if not alert_records and (not enabled or not os.path.isfile(LOG_FILE)):
             return None
@@ -223,7 +270,11 @@ def import_early_boot():
 
     for event in early_log.consume():
         message = event.message
-        if message == "Recuperación de montajes rclone: ACTIVE_NO_RECOVERY.":
-            message = "Recuperación de montajes rclone: sin recuperación necesaria."
-        write_log(f"Arranque temprano ({event.timestamp}): {message}",
+        for label in ("Recuperación de montajes rclone", "Recuperación Tvheadend",
+                      "Protección de Tvheadend", "Actualización protegida de pvr.hts"):
+            prefix = label + ": "
+            if message.startswith(prefix) and message[len(prefix):].rstrip(".").isupper():
+                message = f"{label}. {status_messages.describe(message[len(prefix):].rstrip('.'))}"
+                break
+        write_log(f"Arranque temprano (hora registrada: {event.timestamp}): {message}",
                   event.level, module=event.module)

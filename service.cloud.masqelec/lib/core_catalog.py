@@ -473,10 +473,10 @@ def acquire_lock() -> bool:
                 old_pid = -1
 
             if old_pid > 0 and _pid_alive(old_pid):
-                log_utils.write_log(f"Lock activo (PID {old_pid}). No ejecuto para evitar paralelos.", "WARNING", module="CATALOG")
+                log_utils.write_log("Actualización aplazada porque ya hay otra operación de catálogo.", "INFO", module="CATALOG")
                 return False
 
-            log_utils.write_log("Lock antiguo detectado (muerto o corrupto). Reemplazando…", "WARNING", module="CATALOG")
+            log_utils.write_log("Se ha reemplazado una reserva de catálogo que ya no era válida.", "WARNING", module="CATALOG")
             try:
                 os.remove(LOCK_PATH)
             except Exception:
@@ -722,7 +722,7 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50, *, strict=False) -> dict:
     except Exception as e:
         if strict:
             raise
-        log_utils.write_log(f"verify_catalog_db_vs_fs: GetMovies falló: {e}", "ERROR", module="CATALOG")
+        log_utils.write_log("No se pudo consultar la lista de películas.", "ERROR", module="CATALOG")
 
     try:
         res = rpc("VideoLibrary.GetEpisodes", {
@@ -739,7 +739,7 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50, *, strict=False) -> dict:
     except Exception as e:
         if strict:
             raise
-        log_utils.write_log(f"verify_catalog_db_vs_fs: GetEpisodes falló: {e}", "ERROR", module="CATALOG")
+        log_utils.write_log("No se pudo consultar la lista de episodios.", "ERROR", module="CATALOG")
 
     missing = sorted(fs_keys - db_keys)
     extra   = sorted(db_keys - fs_keys)

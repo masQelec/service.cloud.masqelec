@@ -16,7 +16,6 @@ import sys
 import threading
 import traceback
 import json
-import hashlib
 import time
 
 import xbmc
@@ -344,7 +343,7 @@ def _mounts_ready() -> bool:
             with open("/proc/mounts", "r") as f:
                 lines = f.readlines()
         except Exception as e:
-            log(f"_mounts_ready: no se pudo leer /proc/mounts: {e}", "ERROR", module="RCLONE")
+            log_utils.exception("No se pudo leer el estado de los montajes.", module="RCLONE")
             return False
 
         rclone_mounts = []
@@ -380,7 +379,7 @@ def _mounts_ready() -> bool:
         return True
 
     except Exception as e:
-        log(f"_mounts_ready: excepción inesperada: {e}", "ERROR", module="RCLONE")
+        log_utils.exception("Falló la comprobación de los montajes.", module="RCLONE")
         return False
 
 # ------------- Tareas silenciosas JSON-RPC -------------
@@ -568,11 +567,11 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         raw = xbmc.executeJSONRPC(json.dumps(payload))
         resp = json.loads(raw) if raw else {}
     except Exception as e:
-        log(f"JSON-RPC inválido/exception: {e}", "ERROR", module="LIBRARY")
+        log_utils.exception("No se pudo solicitar el escaneo de biblioteca.", module="LIBRARY")
         return False
 
     if isinstance(resp, dict) and resp.get("error"):
-        log(f"JSON-RPC error: {resp['error']}", "ERROR", module="LIBRARY")
+        log("Kodi rechazó la solicitud de escaneo.", "ERROR", module="LIBRARY")
         return False
 
     mon = xbmc.Monitor()
@@ -585,7 +584,7 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         waited += 0.25
 
     if not xbmc.getCondVisibility("Library.IsScanningVideo"):
-        log(f"Scan NO arrancó en {timeout_start}s (posible: ya estaba escaneando, colgado, o no hay fuentes).",  "INFO", module="LIBRARY")
+        log(f"No se observó el inicio del escaneo en {timeout_start} s.", module="LIBRARY")
         return False
 
     waited = 0
@@ -598,7 +597,7 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         return False
 
     if xbmc.getCondVisibility("Library.IsScanningVideo"):
-        log(f"Timeout total esperando fin del scan ({timeout_total}s).",  "INFO", module="LIBRARY")
+        log(f"No se confirmó el final del escaneo en {timeout_total} s.", module="LIBRARY")
         return False
 
     return True
@@ -617,16 +616,16 @@ def _client_verify_db_vs_fs() -> dict:
         return {"total": {"missing": 0, "extra": 0}}
 
 # ---------- Subida de log post-workers ----------
-def _upload_log(n: str, nwid: str, id_device: str, eth0: str, wlan0: str):
+def _upload_log():
     snapshot = None
     try:
         log("Subiendo informe de arranque.", module="REPORT")
-        snapshot = log_utils.create_log_snapshot()
+        snapshot = log_utils.create_log_snapshot(startup_summary=True)
         if snapshot is None:
             log("Informe no disponible.", module="REPORT")
             return
 
-        destination_filename = f"{n}_{nwid}_{id_device}_{eth0}_{wlan0}_service.log"
+        destination_filename = log_utils.report_filename()
         ok = rclone_utils.copy_to_tmp_then_move_remote(
             snapshot,
             "log",
@@ -663,22 +662,20 @@ def _rclone_v2_autostart_worker():
             compact = split.retire_once(
                 authorized=True, health_verified=True)
             if compact not in ("CLEANED", "ALREADY_CLEAN"):
-                log("rclone v2 general config: " + compact, "WARNING", module="RCLONE")
+                log_utils.mount_status("rclone-config", "Configuración de montajes", compact)
             elif compact == "CLEANED":
-                log("rclone v2 general config: ONEDRIVE_ISOLATED", "INFO", module="RCLONE")
+                log_utils.mount_status("rclone-config", "Configuración de montajes", "ONEDRIVE_ISOLATED")
         # Lista cerrada para no volcar tokens/errores de procesos externos.
         if status not in rclone_two_mount_autostart._STATUSES:
             status = "BLOCKED_LOCAL_ERROR"
         if status != _rclone_v2_autostart_last:
             _rclone_v2_autostart_last = status
             if status not in ("DISABLED", "ACTIVE_CLEAN_ALREADY"):
-                log("rclone v2 autostart: " + status,
-                    "INFO" if status == "ACTIVE_VERIFIED_LEGACY_RETIRED"
-                    else "WARNING", module="RCLONE")
+                log_utils.mount_status("rclone-arranque", "Montajes", status)
     except Exception:
         if _rclone_v2_autostart_last != "BLOCKED_LOCAL_ERROR":
             _rclone_v2_autostart_last = "BLOCKED_LOCAL_ERROR"
-            log("rclone v2 autostart: BLOCKED_LOCAL_ERROR", "WARNING", module="RCLONE")
+            log_utils.mount_status("rclone-arranque", "Montajes", "BLOCKED_LOCAL_ERROR")
 
 
 def _rclone_v2_oauth_worker():
@@ -694,22 +691,19 @@ def _rclone_v2_oauth_worker():
                 and getattr(constants,
                             "RCLONE_TWO_MOUNT_MASTER_SYNC_ENABLED",
                             False) is True):
+            details = []
             result = rclone_two_mount_master_runtime.run_once(
-                release_authorized=True)
-            if result not in ("unchanged", "created_verified",
-                              "updated_verified"):
-                log("rclone v2 MASTER MQC2: BLOCKED_OR_DEFERRED", "WARNING", module="RCLONE")
+                release_authorized=True, report=details.append)
+            log_utils.mqc2_status(result, details[0] if details else None)
         elif (role == "CLIENT"
                 and getattr(constants,
                             "RCLONE_TWO_MOUNT_CLIENT_RECOVERY_ENABLED",
                             False) is True):
             result = rclone_two_mount_client_worker.tick(
                 xbmc.executeJSONRPC, authorized=True, role=role)
-            if result not in ("HEALTHY_OR_UNAVAILABLE",
-                              "DEFERRED_INTERVAL", "DEFERRED_PLAYBACK"):
-                log("rclone v2 CLIENT OAuth: CHECK_REQUIRED", "WARNING", module="RCLONE")
+            log_utils.mount_status("rclone-oauth-cliente", "Credenciales del cliente", result)
     except Exception:
-        log("rclone v2 OAuth: BLOCKED_UNEXPECTED_ERROR", "WARNING", module="RCLONE")
+        log_utils.mount_status("rclone-oauth", "Credenciales de almacenamiento", "BLOCKED_WORKER_ERROR")
 
 
 # ------------- FASES -------------
@@ -727,10 +721,10 @@ def _phase1_cloud_storage_blocking(monitor: xbmc.Monitor):
                 staging_enabled=True)
             # Sólo marcadores cerrados, nunca rutas, excepciones o credenciales.
             if stage_result not in ("disabled",):
-                log("rclone v2 local staging: " + stage_result, "INFO", module="RCLONE")
+                log_utils.mount_status("rclone-preparación", "Preparación de montajes", stage_result)
         except Exception:
             # La fase de staging NO debe interrumpir el servicio legado.
-            log("rclone v2 local staging: blocked_unexpected_error", "WARNING", module="RCLONE")
+            log_utils.mount_status("rclone-preparación", "Preparación de montajes", "BLOCKED_LOCAL_ERROR")
     log("Fase de almacenamiento finalizada.", module="RCLONE")
     if monitor.abortRequested():
         raise SystemExit
@@ -958,7 +952,7 @@ def _periodic_update_worker():
 
                     if (missing > 0) or (extra > 0):
                         log_utils.write_log("Cliente: DB↔FS desfasado (sin cambios remotos) → Scan", "INFO", module="LIBRARY")
-                        log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
+                        log("Solicitando el escaneo periódico de biblioteca.", module="LIBRARY")
                         if update_library_silent():
                             _last_update_ts = time.time()
                             log("Escaneo de biblioteca finalizado.", module="LIBRARY")
@@ -967,13 +961,13 @@ def _periodic_update_worker():
                     return
 
                 log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Scan", "INFO", module="LIBRARY")
-                log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
+                log("Solicitando el escaneo periódico de biblioteca.", module="LIBRARY")
                 if update_library_silent():
                     _last_update_ts = time.time()
                     log("Escaneo de biblioteca finalizado.", module="LIBRARY")
 
             else:
-                log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
+                log("Solicitando el escaneo periódico de biblioteca.", module="LIBRARY")
                 if update_library_silent():
                     _last_update_ts = time.time()
                     log("Escaneo de biblioteca finalizado.", module="LIBRARY")
@@ -1012,15 +1006,6 @@ def _periodic_clean_worker():
     finally:
         _LIBRARY_LOCK.release()
 
-
-def _nz(x, idx=None, key=None):
-    """Devuelve x[key] si dict, x[idx] si secuencia, o None."""
-    if isinstance(x, dict):
-        return x.get(key) if key else None
-    if isinstance(x, (list, tuple)):
-        if idx is not None and len(x) > idx:
-            return x[idx]
-    return None
 
 # ------------- MAIN SERVICE -------------
 def run_service():
@@ -1078,29 +1063,8 @@ def _run_service(monitor, role, alerts):
         label = "Kodi" if name.casefold() in ("", "0", "kodi") else f"Kodi ({name})"
         log(f"{label} {major}.{minor}.", module="SYSTEM")
 
-    n         = "no_name"
-    nwid      = "no_networks"
-    id_device = "no_device_id"
-    eth0      = "unknown_mac"
-    wlan0     = "unknown_mac"
-
     zerotier_ids = utils.get_zerotier_ids()
-    if isinstance(zerotier_ids, dict):
-        n          = zerotier_ids.get("n", n)
-        nwid       = zerotier_ids.get("nwid", nwid)
-        id_device  = zerotier_ids.get("id", id_device)
-        if id_device and id_device != "no_device_id":
-            code = hashlib.sha256(str(id_device).encode()).hexdigest()[:8]
-            alerts.context = f"Equipo {code} · {alerts.context}"
-
     net_info = utils.get_net_info()
-    if net_info:
-        eth0_candidate  = _nz(net_info, idx=0, key="eth0")
-        wlan0_candidate = _nz(net_info, idx=1, key="wlan0")
-        if eth0_candidate:
-            eth0 = eth0_candidate
-        if wlan0_candidate:
-            wlan0 = wlan0_candidate
     device_utils.log_network_inventory(net_info, zerotier_ids)
 
     pvr_startup = StoppableWorker(
@@ -1139,7 +1103,7 @@ def _run_service(monitor, role, alerts):
 
     for name, fn in oneshot_sequence:
         if monitor.abortRequested():
-            log(f"Abort solicitado antes de ejecutar '{name}'", module="CLOUD")
+            log("Arranque interrumpido por el cierre de Kodi.", module="CLOUD")
             break
         try:
             t = StoppableWorker(name, fn, monitor, run_once=True)
@@ -1147,7 +1111,7 @@ def _run_service(monitor, role, alerts):
             while t.is_alive() and not monitor.abortRequested():
                 monitor.waitForAbort(0.25)
         except Exception:
-            log_utils.exception(f"No se pudo ejecutar la tarea inicial {name}.", module="CLOUD")
+            log_utils.exception("No se pudo ejecutar una tarea de arranque.", module="CLOUD")
 
     if monitor.abortRequested():
         return
@@ -1218,7 +1182,7 @@ def _run_service(monitor, role, alerts):
         try:
             w.start()
         except Exception:
-            log_utils.exception(f"No se pudo iniciar el trabajador {w.name}.", module="CLOUD")
+            log_utils.exception("No se pudo iniciar una tarea periódica.", module="CLOUD")
 
 
     if not monitor.abortRequested():
@@ -1243,20 +1207,10 @@ def _run_service(monitor, role, alerts):
                     break
 
         if not monitor.abortRequested():
-            counts = log_utils.totals()
-            errors = counts.get("ERROR", 0)
             log(f"Fases de arranque finalizadas en {time.monotonic() - started:.1f} s.",
                 module="CLOUD")
-            log(f"Arranque: {errors} errores y {counts.get('WARNING', 0)} advertencias.",
-                module="REPORT")
             try:
-                _upload_log(
-                    n or         "no_name",
-                    nwid or      "no_networks",
-                    id_device or "no_device_id",
-                    eth0 or      "unknown_mac",
-                    wlan0 or     "unknown_mac",
-                )
+                _upload_log()
             except Exception:
                 log_utils.exception("No se pudo iniciar la transferencia del informe.", module="REPORT")
 
@@ -1264,7 +1218,7 @@ def _run_service(monitor, role, alerts):
         if monitor.waitForAbort(SLEEP_INTERVAL_SECS):
             break
 
-    log("Servicio deteniéndose: abort solicitado", module="CLOUD")
+    log("Cerrando el servicio Cloud.", module="CLOUD")
     for w in [pvr_startup, pvr_periodic] + workers_periodic:
         try:
             w.join(timeout=10)

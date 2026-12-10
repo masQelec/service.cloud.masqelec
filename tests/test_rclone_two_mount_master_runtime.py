@@ -213,7 +213,9 @@ class MasterV2RuntimeTests(unittest.TestCase):
             return "ok"
         with mock.patch.dict(sys.modules, {
                 "lib.rclone_token_sync": types.SimpleNamespace(_probe=rotate_first)}):
-            result = runtime._probe_candidate(candidate, names)
+            reports = []
+            result = runtime._probe_candidate(candidate, names, report=reports.append)
+        self.assertEqual(reports, ["refresh_rotated"])
         self.assertEqual(result[names[0]], "unavailable")
         self.assertEqual(result[names[1]], "ok")
         self.assertEqual(set(result), set(names))

@@ -21,6 +21,8 @@ def _open(flags):
 
 
 def emit(message, level="INFO", *, module="RECOVERY", journal=True):
+    if not Path("/run/systemd/timesync/synchronized").exists():
+        message = f"{message} Hora del sistema sin sincronización confirmada."
     event = log_records.record(message, level, module)
     if journal:
         try:

@@ -238,6 +238,42 @@ class CloudLogRuntimeTests(unittest.TestCase):
             for value in ("012345abcd", "192.0.2.1", "02:de:ad:be:ef:01"):
                 self.assertNotIn(value, snapshot.read_text())
 
+    def test_report_uses_stable_random_alias(self):
+        name = self.logs.report_filename()
+        self.assertRegex(name, r"^[0-9a-f]{32}_service\.log$")
+        self.assertEqual(self.logs.report_filename(), name)
+        self.assertEqual((self.root / "report-id").stat().st_mode & 0o777, 0o600)
+
+    def test_report_counts_are_frozen_and_network_identity_is_local(self):
+        self.logs.write_local_network("Laboratorio · nodo 012345abcd")
+        self.logs.write_log("Aviso anterior", "WARNING")
+        snapshot = Path(self.logs.create_log_snapshot(startup_summary=True))
+        self.addCleanup(snapshot.unlink)
+        self.logs.write_log("Aviso posterior", "WARNING")
+        contents = snapshot.read_text()
+        self.assertIn("0 errores y 1 advertencias", contents)
+        self.assertNotIn("Aviso posterior", contents)
+        self.assertNotIn("012345abcd", contents)
+
+    def test_mqc2_uses_closed_human_messages_and_alerts_only_real_errors(self):
+        sink = Mock()
+        self.logs.set_alert_sink(sink)
+        self.logs.mqc2_status("blocked_local_health", "refresh_rotated")
+        self.logs.mqc2_status("blocked_local_health", "refresh_rotated")
+        self.logs.mqc2_status("blocked_repository_changed")
+        self.logs.mqc2_status("unexpected-private-token")
+        sink.offer.assert_not_called()
+        self.logs.mqc2_status("blocked_readback_mismatch")
+        self.logs.mqc2_status("blocked_readback_mismatch")
+        self.logs.mqc2_status("unchanged")
+        sink.offer.assert_called_once()
+        sink.resolve.assert_called_once_with("RCLONE", "mqc2-master")
+        local = self.active.read_text()
+        self.assertEqual(local.count("renovaron las credenciales"), 1)
+        self.assertNotIn("unexpected-private-token", local)
+        self.assertIn("cambió la revisión del repositorio", local)
+        self.assertIn("copia publicada difiere", local)
+
     def test_startup_network_inventory_uses_only_public_local_fields(self):
         spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
         device = importlib.util.module_from_spec(spec)

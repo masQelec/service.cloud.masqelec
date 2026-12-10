@@ -214,9 +214,7 @@ class FirmwareServiceTests(unittest.TestCase):
             instance.tick()
 
         self.logger.assert_called_once_with(
-            "Firmware: "
-            + worker.INITIALIZATION_FAILED
-            + " (RuntimeError)",
+            "Firmware. Falló la preparación del actualizador.",
             "WARNING",
         )
 

@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from lib import constants, early_log, log_records
+from lib import constants, early_log, status_messages
 from lib import rclone_two_mount_client_role as client_role
 from lib import rclone_two_mount_early_boot_recovery as early
 
@@ -67,8 +67,8 @@ def main(argv=None):
         level = "ERROR"
     else:
         level = "WARNING" if result.startswith("BLOCKED") else "INFO"
-    display = log_records.STATUS_TEXT.get(result, result)
-    early_log.emit(f"Recuperación de montajes rclone: {display}.", level)
+    _, display = status_messages.mount_status(result)
+    early_log.emit(f"Recuperación de montajes. {display}", level)
     return 0  # Media failure must not prevent independent Kodi services.
 
 

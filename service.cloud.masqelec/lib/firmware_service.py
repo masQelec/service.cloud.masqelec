@@ -5,6 +5,7 @@ Un unico trabajador por instancia del servicio.
 Sin dependencia del ajuste historico auto_update.
 """
 
+from lib import status_messages
 from lib import firmware_coordinator as coordinator
 from lib import firmware_policy as policy
 from lib import firmware_worker as worker
@@ -92,17 +93,9 @@ class FirmwareService:
 
             if result.status in ("FAILED", "ROLLBACK_FAILED", "RECOVERY_FAILED", "MANUAL_RECOVERY_REQUIRED"):
                 level = "ERROR"
-            label = {
-                "FAILED": "Operación fallida", "COMPLETED": "Operación completada",
-                "STAGED": "Actualización preparada", "REBOOT_PENDING": "Reinicio pendiente",
-                "POST_BOOT_VERIFY": "Verificación posterior", "UP_TO_DATE": "Actualizado", "LOCAL_NEWER": "Versión local superior",
-                "MANUAL_RECOVERY_REQUIRED": "Necesita recuperación manual",
-            }.get(result.status, result.status)
-            message = f"Firmware: {label}"
-
-            if result.reason:
-
-                message += " (" + result.reason + ")"
+            message = "Firmware. " + status_messages.describe(result.status)
+            if result.reason in status_messages.GENERAL and result.reason != result.status:
+                message += " " + status_messages.describe(result.reason)
 
             self.logger(message, level)
 

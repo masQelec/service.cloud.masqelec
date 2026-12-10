@@ -9,7 +9,7 @@ import os
 import re
 
 from lib import constants
-from lib import log_records, log_utils
+from lib import status_messages, log_utils
 from lib import pvr_config
 from lib import pvr_credentials
 from lib import pvr_epg_settings
@@ -278,7 +278,8 @@ def update_pvr():
             "xmltv_settings": "XMLTV",
             "tvheadend_update": "Tvheadend",
             "tvheadend_config": "Configuración XMLTV",
-            "health": "Salud",
+            "health": "Comprobación de PVR",
+            "pvr_hts_update": "Actualización protegida del cliente PVR",
             "convergence": "Convergencia IPTV",
             "recovery": "Recuperación",
             "pending_transaction": "Transacción pendiente",
@@ -307,10 +308,18 @@ def update_pvr():
             )
 
             if level == "ERROR":
-                log_utils.write_log(f"{labels.get(name, name)}: {result}.", level, module="PVR", incident=name)
+                description = status_messages.describe(result)
+                if isinstance(result, str) and result.startswith(("XMLTV_", "PVR_")) and re.fullmatch(r"[A-Z_0-9]{1,81}", result):
+                    description = f"Comprobación fallida ({result})."
+                log_utils.write_log(f"{labels.get(name, 'Operación PVR')}. {description}",
+                                    level, module="PVR", incident=name)
             else:
-                display = log_records.STATUS_TEXT.get(result, result) if isinstance(result, str) else result
-                log_utils.state("pvr-" + name, f"{labels.get(name, name)}: {display}", level, module="PVR")
+                display = status_messages.describe(result)
+                if name == "tvheadend_config" and result == "UPDATED":
+                    display = "Configuración XMLTV actualizada."
+                elif name == "pvr_hts_update" and result == "UP_TO_DATE":
+                    display = "No hay actualizaciones pendientes del cliente PVR."
+                log_utils.state("pvr-" + name, f"{labels.get(name, 'Operación PVR')}. {display}", level, module="PVR")
                 if name not in deferred:
                     log_utils.resolved("PVR", name)
 

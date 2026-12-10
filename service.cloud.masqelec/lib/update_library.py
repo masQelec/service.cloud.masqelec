@@ -194,7 +194,7 @@ def _remove_thumbnails_dir():
     try:
         if os.path.exists(thumbs_dir):
             shutil.rmtree(thumbs_dir, ignore_errors=True)
-            log_utils.write_log(f"[thumbs] Eliminada carpeta de thumbnails: {thumbs_dir}", module="LIBRARY")
+            log_utils.write_log("Se eliminaron las miniaturas almacenadas.", module="LIBRARY")
     except Exception as e:
         log_utils.write_log(f"[thumbs] No se pudo eliminar {thumbs_dir}: {e}", "WARNING", module="LIBRARY")
 
@@ -652,7 +652,7 @@ def update_library():
     try:
         fix_guisettings.fix_cache()
     except Exception:
-        log_utils.write_log("fix_guisettings.fix_cache() falló (se continúa).", level="WARNING", module="LIBRARY")
+        log_utils.write_log("No se pudo ajustar la caché; continúa la actualización.", level="WARNING", module="LIBRARY")
 
     local_db_dir = _database_dir_os()
     latest_name, latest_path = _pick_latest_myvideos(local_db_dir)
