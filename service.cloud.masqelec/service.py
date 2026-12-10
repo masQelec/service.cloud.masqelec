@@ -83,6 +83,10 @@ LOG_FILE = log_utils.LOG_FILE
 # ---- Estado global de planificación ----
 _last_update_ts   = 0.0
 _last_clean_ts    = 0.0
+_next_clean_check = 0.0
+_clean_pending    = False
+_clean_probe      = None
+_clean_sample_start = {"movies": 0, "episodes": 0}
 _last_pvrcheck_ts = None
 _last_pvr_attempt_ts = None
 _PVR_RETRY_SECS = 300
@@ -380,57 +384,169 @@ def _mounts_ready() -> bool:
         return False
 
 # ------------- Tareas silenciosas JSON-RPC -------------
-def clean_library_silent(timeout_start=5, timeout_total=30*30):
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "VideoLibrary.Clean",
-        "params": {"showdialogs": False}
-    }
+class _LibraryCleanMonitor(xbmc.Monitor):
+    def __init__(self):
+        super().__init__()
+        self.started = False
+        self.result = None
 
+    def onNotification(self, sender, method, data):
+        if sender != "xbmc":
+            return
+        if method == "VideoLibrary.OnCleanStarted":
+            self.started = True
+        elif self.started and method == "VideoLibrary.OnCleanResult":
+            try:
+                self.result = json.loads(data).get("status")
+            except (TypeError, ValueError, AttributeError):
+                self.result = "unknown"
+        elif self.started and method == "VideoLibrary.OnCleanFinished" and self.result is None:
+            self.result = "unknown"
+
+
+def _library_available():
     try:
-        raw = xbmc.executeJSONRPC(json.dumps(payload))
-        resp = json.loads(raw) if raw else {}
-    except Exception as e:
-        log(f"JSON-RPC inválido/exception: {e}",  "ERROR", module="LIBRARY")
+        return not any(xbmc.getCondVisibility(condition) for condition in (
+            "Player.Playing", "Player.Paused", "Library.IsCleaningVideo", "Library.IsScanningVideo",
+        )) and not xbmc.Player().isPlaying()
+    except Exception:
         return False
 
-    if isinstance(resp, dict) and resp.get("error"):
-        log(f"JSON-RPC error: {resp['error']}",  "ERROR", module="LIBRARY")
+
+def clean_library_silent(timeout_start=5, timeout_total=30*30):
+    mon = _LibraryCleanMonitor()
+    if mon.abortRequested() or not _library_available():
+        log_utils.state("clean", "Limpieza aplazada por reproducción u otra operación de biblioteca.",
+                        module="LIBRARY")
+        return "deferred"
+
+    started = time.monotonic()
+    try:
+        if jsonrpc_utils.jsonrpc_call("VideoLibrary.Clean", {"showdialogs": False}) != "OK":
+            return "failed"
+    except Exception:
+        log_utils.exception("Falló la solicitud de limpieza.", level="DEBUG", module="LIBRARY")
+        return "failed"
+
+    log("Solicitud de limpieza aceptada.", module="LIBRARY")
+    deadline = started + timeout_start
+    while not mon.started and time.monotonic() < deadline:
+        if mon.waitForAbort(.25):
+            return "deferred"
+    if not mon.started:
+        return "unknown"
+
+    log("Limpieza iniciada.", module="LIBRARY")
+    while mon.result is None and time.monotonic() - started < timeout_total:
+        if mon.waitForAbort(.25):
+            return "deferred"
+    if mon.result == "completed":
+        log(f"Limpieza finalizada en {time.monotonic() - started:.1f} s.", module="LIBRARY")
+    return mon.result or "unknown"
+
+
+def _sample_master_library():
+    paths = []
+    for key, method in (("movies", "GetMovies"), ("episodes", "GetEpisodes")):
+        start = _clean_sample_start[key]
+        reply = jsonrpc_utils.jsonrpc_call(
+            "VideoLibrary." + method, {"properties": ["file"], "limits": {"start": start, "end": start + 8}}
+        )
+        limits = reply["limits"]
+        _clean_sample_start[key] = limits["end"] if limits["end"] < limits["total"] else 0
+        paths.extend(row["file"] for row in reply.get(key, []) if row.get("file"))
+    return paths
+
+
+def _check_clean_storage(sample, monitor):
+    # A stalled FUSE request can outlive the wait. Keep at most one probe alive.
+    global _clean_probe
+    if _clean_probe is not None and _clean_probe.is_alive():
+        return None
+    roots = tuple(target for _, target in REQUIRED_RCLONE_MOUNTS)
+    result = []
+
+    def probe():
+        try:
+            for root in roots:
+                with os.scandir(root) as items:
+                    next(items, None)
+            missing = False
+            for path in sample:
+                path = os.path.normpath(path)
+                if not any(path.startswith(root + "/") for root in roots):
+                    continue
+                try:
+                    os.stat(path)
+                except FileNotFoundError:
+                    # An accessible parent distinguishes absence from a failed mount.
+                    with os.scandir(os.path.dirname(path)) as items:
+                        missing |= not any(item.name == os.path.basename(path) for item in items)
+            result.append(missing)
+        except OSError:
+            pass
+
+    _clean_probe = threading.Thread(target=probe, daemon=True)
+    _clean_probe.start()
+    deadline = time.monotonic() + LIST_TIMEOUT
+    while _clean_probe.is_alive() and time.monotonic() < deadline:
+        if monitor.waitForAbort(.1):
+            return None
+    return result[0] if result and not _clean_probe.is_alive() else None
+
+
+def _run_library_clean(monitor, client, prefs):
+    global _last_clean_ts, _next_clean_check, _clean_pending
+    if monitor.abortRequested() or not _library_available():
+        log_utils.state("clean", "Limpieza aplazada por reproducción u otra operación de biblioteca.",
+                        module="LIBRARY")
+        return False
+    if _task_is_in_cooldown("clean"):
         return False
 
-    mon = xbmc.Monitor()
-
-    waited = 0.0
-    while not mon.abortRequested() and waited < timeout_start:
-        if xbmc.getCondVisibility("Library.IsCleaningVideo"):
-            break
-        mon.waitForAbort(0.25)
-        waited += 0.25
-
-    if not xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        accepted = isinstance(resp, dict) and resp.get("result") == "OK"
-        message = ("Kodi aceptó la solicitud de limpieza. Sin actividad de limpieza observada."
-                   if accepted else "Sin confirmación de actividad de limpieza.")
-        log(message, module="LIBRARY")
+    sample = [] if client or _clean_pending else _sample_master_library()
+    missing = _check_clean_storage(sample, monitor)
+    if missing is None:
+        log_utils.state("clean", "Limpieza aplazada: almacenamiento sin acceso confirmado.",
+                        "WARNING", module="LIBRARY")
+        return False
+    if client and not _clean_pending:
+        try:
+            delta = core_catalog.verify_catalog_db_vs_fs(strict=True)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            log_utils.state("clean", "Limpieza aplazada: catálogo local sin verificar.",
+                            "WARNING", module="LIBRARY")
+            return False
+        missing = int(delta["total"]["extra"]) > 0
+    if monitor.abortRequested():
         return False
 
-    waited = 0
-    while xbmc.getCondVisibility("Library.IsCleaningVideo") and not mon.abortRequested() and waited < timeout_total:
-        mon.waitForAbort(1)
-        waited += 1
+    if not (_clean_pending or missing):
+        log_utils.state("clean", "Limpieza omitida: no se detectaron entradas sobrantes.", module="LIBRARY")
+        _next_clean_check = time.monotonic() + _hours_to_secs(prefs["clean_period_hours"])
+        return True
 
-    if mon.abortRequested():
-        log("Limpieza interrumpida por el cierre de Kodi.",  "INFO", module="LIBRARY")
-        return False
+    _clean_pending = True
+    log_utils.state("clean", "Limpieza pendiente por entradas sobrantes.", module="LIBRARY")
+    result = clean_library_silent()
+    if result == "completed":
+        _last_clean_ts = time.time()
+        _next_clean_check = time.monotonic() + _hours_to_secs(prefs["clean_period_hours"])
+        _clean_pending = False
+        log_utils.clear_state("clean")
+        _task_mark_success("clean")
+        return True
+    if result == "failed":
+        _task_mark_failure("clean", "Limpieza de biblioteca", "Kodi rechazó la solicitud o la limpieza falló.")
+    elif result != "deferred":
+        log_utils.state("clean", "Resultado de limpieza sin confirmar. Se comprobará de nuevo.",
+                        "WARNING", module="LIBRARY")
+    return False
 
-    if xbmc.getCondVisibility("Library.IsCleaningVideo"):
-        log(f"Limpieza todavía activa tras {timeout_total} s.",  "INFO", module="LIBRARY")
-        return False
-
-    return True
 
 def update_library_silent(timeout_start=5, timeout_total=30*30):
+    if not _library_available():
+        return False
     payload = {
         "jsonrpc": "2.0",
         "id": 2,
@@ -704,94 +820,41 @@ def _update_pvr_wrapper():
         _pvr_startup_finished_ts = time.monotonic()
 
 def _startup_maintenance_wrapper(monitor):
-    global _last_clean_ts, _last_update_ts
+    global _last_update_ts
 
     try:
-        if not utils.is_online():
-            log("Red no disponible. Mantenimiento inicial aplazado.", "WARNING", module="NETWORK")
-            return
-        log("Conectividad comprobada.", module="NETWORK")
-        if not _mounts_ready():
-            log("Mantenimiento de arranque: montajes rclone no listos, se omite.", "WARNING", module="LIBRARY")
-            return
-
-        if monitor.abortRequested():
+        if monitor.abortRequested() or not utils.is_online() or not _mounts_ready():
+            log_utils.state("library-startup", "Mantenimiento inicial aplazado: red o almacenamiento no disponible.",
+                            "WARNING", module="LIBRARY")
             return
 
         prefs = _load_library_prefs()
-
-        sync_applied = False
-        verify = None
-
-        if utils.is_client():
-            log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
-            try:
-                sync_applied = bool(core_catalog.sync_catalog_https())
-            except Exception:
-                log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
-                sync_applied = False
-
+        client = utils.is_client()
+        if not _LIBRARY_LOCK.acquire(blocking=False):
+            return
+        try:
+            if client:
+                core_catalog.sync_catalog_https()
             if monitor.abortRequested():
                 return
-
-            if not sync_applied:
-                verify = _client_verify_db_vs_fs()
-
-        if monitor.abortRequested():
-            return
-
-        # 2) CleanLibrary
-        if prefs.get("clean_enabled", True):
-            if utils.is_client():
-                do_clean = False
-                if sync_applied:
-                    do_clean = True
+            if prefs["clean_enabled"] and not _run_library_clean(monitor, client, prefs):
+                return
+            if monitor.abortRequested():
+                return
+            if prefs["update_enabled"] and prefs["update_on_start"]:
+                if update_library_silent():
+                    _last_update_ts = time.time()
+                    log("Escaneo de biblioteca completado.", module="LIBRARY")
                 else:
-                    tot = (verify or {}).get("total") or {}
-                    do_clean = int(tot.get("extra", 0) or 0) > 0
-
-                if do_clean:
-                    log("Iniciando limpieza de biblioteca.", module="LIBRARY")
-                    if clean_library_silent():
-                        log("Limpieza de biblioteca finalizada.", module="LIBRARY")
-                    _last_clean_ts = time.time()
+                    log_utils.state("scan", "Escaneo inicial sin finalización confirmada.", module="LIBRARY")
             else:
-                log("Iniciando limpieza de biblioteca.", module="LIBRARY")
-                if clean_library_silent():
-                    log("Limpieza de biblioteca finalizada.", module="LIBRARY")
-                _last_clean_ts = time.time()
-        else:
-            log("Limpieza de arranque desactivada en los ajustes.", module="LIBRARY")
-
-        if monitor.abortRequested():
-            return
-
-        # Restaurado el escaneo de arranque; respetar las preferencias de biblioteca.
-        if prefs.get("update_enabled", True) and prefs.get("update_on_start", True):
-            if _LIBRARY_LOCK.acquire(blocking=False):
-                try:
-                    log("Iniciando escaneo de biblioteca.", module="LIBRARY")
-                    if update_library_silent():
-                        _last_update_ts = time.time()
-                        log("Escaneo de biblioteca completado.", module="LIBRARY")
-                    else:
-                        log("Escaneo de biblioteca no confirmado.", "WARNING", module="LIBRARY")
-                finally:
-                    _LIBRARY_LOCK.release()
-            else:
-                log("Mantenimiento de arranque: biblioteca ocupada", "INFO", module="LIBRARY")
-        else:
-            _last_update_ts = time.time()
-            log("Mantenimiento de arranque: escaneo desactivado por preferencias", module="LIBRARY")
-
-        # MASTER: generar y publicar STRM a partir de la biblioteca ya existente.
-        # Así se reflejan películas/episodios eliminados sin forzar un Scan.
-        if not monitor.abortRequested() and not utils.is_client():
-            log("Preparando publicación del catálogo.", module="CATALOG")
-            core_catalog.generate_catalog()
-            if not monitor.abortRequested():
-                utils.load_catalog_github()
-
+                _last_update_ts = time.time()
+            if not monitor.abortRequested() and not client:
+                core_catalog.generate_catalog()
+                if not monitor.abortRequested():
+                    utils.load_catalog_github()
+        finally:
+            _LIBRARY_LOCK.release()
     except Exception:
         log_utils.exception("Falló el mantenimiento inicial de biblioteca.", module="LIBRARY")
 
@@ -839,7 +902,7 @@ def _periodic_pvr_worker():
 def _periodic_update_worker():
     global _last_update_ts
     prefs = _load_library_prefs()
-    if not prefs["update_enabled"]:
+    if not prefs["update_enabled"] or (prefs["clean_enabled"] and _clean_pending):
         return
 
     period_secs = _hours_to_secs(prefs["update_period_hours"])
@@ -886,24 +949,24 @@ def _periodic_update_worker():
                     if (missing > 0) or (extra > 0):
                         log_utils.write_log("Cliente: DB↔FS desfasado (sin cambios remotos) → Scan", "INFO", module="LIBRARY")
                         log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
-                        update_library_silent()
-                        _last_update_ts = time.time()
-                        log("UpdateLibrary periódico (silencioso) -> finalizado", module="LIBRARY")
+                        if update_library_silent():
+                            _last_update_ts = time.time()
+                            log("Escaneo de biblioteca finalizado.", module="LIBRARY")
                     else:
                         log_utils.write_log("Cliente: catálogo al día y DB↔FS OK → se omite Scan", "INFO", module="LIBRARY")
                     return
 
                 log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Scan", "INFO", module="LIBRARY")
                 log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
-                update_library_silent()
-                _last_update_ts = time.time()
-                log("UpdateLibrary periódico (silencioso) -> finalizado", module="LIBRARY")
+                if update_library_silent():
+                    _last_update_ts = time.time()
+                    log("Escaneo de biblioteca finalizado.", module="LIBRARY")
 
             else:
                 log("UpdateLibrary periódico (silencioso) -> inicio", module="LIBRARY")
-                update_library_silent()
-                _last_update_ts = time.time()
-                log("UpdateLibrary periódico (silencioso) -> finalizado", module="LIBRARY")
+                if update_library_silent():
+                    _last_update_ts = time.time()
+                    log("Escaneo de biblioteca finalizado.", module="LIBRARY")
                 log("Preparando publicación del catálogo.", module="CATALOG")
                 core_catalog.generate_catalog()
                 utils.load_catalog_github()
@@ -919,93 +982,26 @@ def _periodic_update_worker():
         log_utils.state("scan", "Escaneo aplazado: otra tarea en curso.", "INFO", module="LIBRARY")
 
 def _periodic_clean_worker():
-    global _last_clean_ts, _last_update_ts
     prefs = _load_library_prefs()
-    if not prefs["clean_enabled"]:
+    if not prefs["clean_enabled"] or prefs["clean_period_hours"] <= 0:
         return
-
-    period_secs = _hours_to_secs(prefs["clean_period_hours"])
-    if period_secs <= 0:
+    if time.monotonic() < _next_clean_check or not _LIBRARY_LOCK.acquire(blocking=False):
         return
+    try:
+        monitor = xbmc.Monitor()
+        if monitor.abortRequested() or not utils.is_online() or not _mounts_ready():
+            log_utils.state("clean", "Limpieza aplazada: red o montajes no disponibles.",
+                            "WARNING", module="LIBRARY")
+            return
+        client = utils.is_client()
+        if client and not _clean_pending and _library_available():
+            core_catalog.sync_catalog_https()
+        _run_library_clean(monitor, client, prefs)
+    except Exception:
+        _task_mark_failure("clean", "Falló el mantenimiento de biblioteca", traceback.format_exc())
+    finally:
+        _LIBRARY_LOCK.release()
 
-    now = time.time()
-
-    if _last_clean_ts == 0.0:
-        _last_clean_ts = now
-        return
-
-    if (now - _last_clean_ts) < period_secs:
-        return
-
-    if not utils.is_online():
-        log_utils.state("clean", "Limpieza aplazada: sin conexión.", "WARNING", module="LIBRARY")
-        return
-    if not utils.kodi_is_idle():
-        log_utils.state("clean", "Limpieza aplazada: Kodi ocupado.", "INFO", module="LIBRARY")
-        return
-    if not _mounts_ready():
-        log_utils.state("clean", "Limpieza aplazada: montajes no disponibles.", "WARNING", module="LIBRARY")
-        return
-
-    if _task_is_in_cooldown("clean"):
-        log_utils.state("clean", "Limpieza aplazada: pausa tras fallos.", "WARNING", module="LIBRARY")
-        return
-
-    if _LIBRARY_LOCK.acquire(blocking=False):
-        log_utils.clear_state("clean")
-        success = True
-        try:
-            if utils.is_client():
-                log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
-                applied = False
-                try:
-                    applied = bool(core_catalog.sync_catalog_https())
-                except Exception:
-                    log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
-                    applied = False
-
-                if not applied:
-                    verify = _client_verify_db_vs_fs()
-                    tot = (verify or {}).get("total") or {}
-                    extra = int(tot.get("extra", 0) or 0)
-
-                    if extra > 0:
-                        log_utils.write_log("La biblioteca contiene entradas sobrantes. Se solicitarán limpieza y escaneo.", "INFO", module="LIBRARY")
-
-                        log("Iniciando limpieza periódica de biblioteca.", module="LIBRARY")
-                        if clean_library_silent():
-                            log("Limpieza de biblioteca finalizada.", module="LIBRARY")
-
-                        log("Iniciando escaneo de biblioteca tras la limpieza.", module="LIBRARY")
-                        if update_library_silent():
-                            log("Escaneo de biblioteca finalizado.", module="LIBRARY")
-
-                        _last_clean_ts = time.time()
-                        _last_update_ts = time.time()
-                    else:
-                        log_utils.state("catalog-clean", "Catálogo sin cambios. Limpieza omitida.", module="CATALOG")
-                    return
-
-                log_utils.write_log("Catálogo actualizado. Se solicitará una limpieza de biblioteca.", "INFO", module="LIBRARY")
-                log("Iniciando limpieza periódica de biblioteca.", module="LIBRARY")
-                if clean_library_silent():
-                    log("Limpieza de biblioteca finalizada.", module="LIBRARY")
-                _last_clean_ts = time.time()
-
-            else:
-                log("Iniciando limpieza periódica de biblioteca.", module="LIBRARY")
-                if clean_library_silent():
-                    log("Limpieza de biblioteca finalizada.", module="LIBRARY")
-                _last_clean_ts = time.time()
-        except Exception:
-            success = False
-            _task_mark_failure("clean", "Falló la limpieza periódica de biblioteca", traceback.format_exc())
-        finally:
-            if success:
-                _task_mark_success("clean")
-            _LIBRARY_LOCK.release()
-    else:
-        log_utils.state("clean", "Limpieza aplazada: otra tarea en curso.", "INFO", module="LIBRARY")
 
 def _nz(x, idx=None, key=None):
     """Devuelve x[key] si dict, x[idx] si secuencia, o None."""

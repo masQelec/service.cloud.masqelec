@@ -671,7 +671,7 @@ def _cleanup_tmp_best_effort():
 # ==========================
 # VERIFY: DB (Kodi) vs FS (.strm)
 # ==========================
-def verify_catalog_db_vs_fs(sample_limit: int = 50) -> dict:
+def verify_catalog_db_vs_fs(sample_limit: int = 50, *, strict=False) -> dict:
     """
     Compara:
       - FS: .strm en MOVIES_DIR y TV_DIR
@@ -685,13 +685,23 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50) -> dict:
       }
     """
     # FS
-    fs_movies = _collect_strm(MOVIES_DIR)
-    fs_tv     = _collect_strm(TV_DIR)
+    def list_local_paths(root):
+        def failed(error):
+            raise error
+
+        # Deletion decisions only need names. Propagate unreadable directories.
+        return [os.path.relpath(os.path.join(base, name), root)
+                for base, _, names in os.walk(root, onerror=failed)
+                for name in names if name.endswith(".strm")]
+
+    collect = list_local_paths if strict else _collect_strm
+    fs_movies = collect(MOVIES_DIR)
+    fs_tv = collect(TV_DIR)
 
     fs_keys = set()
-    for rel in fs_movies.keys():
+    for rel in fs_movies:
         fs_keys.add("videos/" + rel)
-    for rel in fs_tv.keys():
+    for rel in fs_tv:
         fs_keys.add("tvshows/" + rel)
 
     # DB (solo "file")
@@ -710,6 +720,8 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50) -> dict:
                 rel = p[len(_normalize_kodi_path(MOVIES_DIR) + "/"):]
                 db_keys.add("videos/" + rel)
     except Exception as e:
+        if strict:
+            raise
         log_utils.write_log(f"verify_catalog_db_vs_fs: GetMovies falló: {e}", "ERROR", module="CATALOG")
 
     try:
@@ -725,6 +737,8 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50) -> dict:
                 rel = p[len(_normalize_kodi_path(TV_DIR) + "/"):]
                 db_keys.add("tvshows/" + rel)
     except Exception as e:
+        if strict:
+            raise
         log_utils.write_log(f"verify_catalog_db_vs_fs: GetEpisodes falló: {e}", "ERROR", module="CATALOG")
 
     missing = sorted(fs_keys - db_keys)

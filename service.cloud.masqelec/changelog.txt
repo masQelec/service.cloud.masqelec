@@ -1,3 +1,6 @@
+v2.3.29
+- Coordina la limpieza de biblioteca y verifica su resultado.
+
 2.3.28
 - Selecciona el grabber XMLTV nativo del Tvheadend efectivo y conserva los enlaces de guía durante la transición.
 - Verifica la biblioteca pvr.hts cargada y evita alertas PVR duplicadas.

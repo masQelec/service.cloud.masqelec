@@ -53,7 +53,7 @@ class StartupMaintenanceDevelopTests(unittest.TestCase):
             "El Scan inicial debe respetar ambas preferencias"
         )
 
-        names = _calls(guarded[0])
+        names = _calls(fn)
         self.assertIn("acquire", names)
         self.assertIn("release", names)
 
@@ -77,18 +77,18 @@ class StartupShutdownTests(unittest.TestCase):
         monitor = Mock()
         monitor.abortRequested.return_value = False
 
-        def abort():
+        def abort(*args):
             monitor.abortRequested.return_value = True
             return False
 
         catalog = Mock()
         publish = Mock()
-        clean = Mock()
-        scan = Mock()
+        clean = Mock(return_value=True)
+        scan = Mock(return_value=True)
         verify = Mock()
         lock = Lock()
-        phases = {"sync": catalog.sync_catalog_https, "verify": verify,
-                  "clean": clean, "scan": scan, "generate": catalog.generate_catalog}
+        phases = {"sync": catalog.sync_catalog_https, "clean": clean,
+                  "scan": scan, "generate": catalog.generate_catalog}
         catalog.sync_catalog_https.return_value = False
         verify.return_value = {"total": {"extra": 1}}
         if phase:
@@ -99,12 +99,15 @@ class StartupShutdownTests(unittest.TestCase):
                                      load_catalog_github=publish),
             "core_catalog": catalog,
             "_mounts_ready": lambda: True,
-            "_load_library_prefs": dict,
+            "_load_library_prefs": lambda: {
+                "clean_enabled": True, "update_enabled": True, "update_on_start": True,
+            },
             "_client_verify_db_vs_fs": verify,
             "_LIBRARY_LOCK": lock,
-            "clean_library_silent": clean,
+            "_run_library_clean": clean,
             "update_library_silent": scan,
             "log": Mock(),
+            "log_utils": Mock(),
             "time": Mock(),
         }
         code = compile(ast.Module(body=[_function("_startup_maintenance_wrapper")],
@@ -139,12 +142,6 @@ class StartupShutdownTests(unittest.TestCase):
         clean.assert_not_called()
         scan.assert_not_called()
 
-    def test_abort_during_client_verification_does_not_start_clean(self):
-        _, _, clean, scan, verify = self.run_maintenance("verify", client=True)
-        verify.assert_called_once()
-        clean.assert_not_called()
-        scan.assert_not_called()
-
     def test_normal_master_generates_and_publishes(self):
         catalog, publish, clean, scan, _ = self.run_maintenance()
         clean.assert_called_once()
@@ -155,7 +152,6 @@ class StartupShutdownTests(unittest.TestCase):
     def test_normal_client_syncs_and_scans(self):
         catalog, publish, clean, scan, verify = self.run_maintenance(client=True)
         catalog.sync_catalog_https.assert_called_once()
-        verify.assert_called_once()
         clean.assert_called_once()
         scan.assert_called_once()
         catalog.generate_catalog.assert_not_called()

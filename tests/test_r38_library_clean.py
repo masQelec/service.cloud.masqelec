@@ -1,0 +1,103 @@
+import ast
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+SOURCE = Path(__file__).resolve().parents[1] / "service.cloud.masqelec/service.py"
+
+
+def load(*names, **env):
+    tree = ast.parse(SOURCE.read_text())
+    selected = [node for node in tree.body if getattr(node, "name", None) in names]
+    exec(compile(ast.Module(body=selected, type_ignores=[]), str(SOURCE), "exec"), env)
+    return env
+
+
+class Monitor:
+    def abortRequested(self):
+        return False
+
+
+class LibraryCleanTests(unittest.TestCase):
+    def test_result_order_and_legacy_completion(self):
+        env = load("_LibraryCleanMonitor", xbmc=SimpleNamespace(Monitor=Monitor), json=json)
+        mon = env["_LibraryCleanMonitor"]()
+        mon.onNotification("xbmc", "VideoLibrary.OnCleanResult", '{"status":"completed"}')
+        self.assertIsNone(mon.result)
+        mon.onNotification("xbmc", "VideoLibrary.OnCleanStarted", "{}")
+        mon.onNotification("xbmc", "VideoLibrary.OnCleanFinished", "null")
+        self.assertEqual(mon.result, "unknown")
+        mon = env["_LibraryCleanMonitor"]()
+        mon.onNotification("xbmc", "VideoLibrary.OnCleanStarted", "{}")
+        mon.onNotification("xbmc", "VideoLibrary.OnCleanResult", '{"status":"completed"}')
+        mon.onNotification("xbmc", "VideoLibrary.OnCleanFinished", "{}")
+        self.assertEqual(mon.result, "completed")
+
+    def test_rpc_ack_without_result_never_means_complete(self):
+        accepted = Mock(return_value="OK")
+        monitor = Mock(started=False, result=None)
+        monitor.abortRequested.return_value = False
+        env = load("clean_library_silent", _LibraryCleanMonitor=lambda: monitor,
+                   _library_available=lambda: True, log_utils=Mock(), log=Mock(),
+                   jsonrpc_utils=SimpleNamespace(jsonrpc_call=accepted),
+                   time=SimpleNamespace(monotonic=Mock(side_effect=(0, 7))))
+        self.assertEqual(env["clean_library_silent"](), "unknown")
+        accepted.assert_called_once_with("VideoLibrary.Clean", {"showdialogs": False})
+
+    def test_automatic_cleanup_does_not_submit_during_playback(self):
+        rpc = Mock()
+        mon = Monitor()
+        env = load("clean_library_silent", _LibraryCleanMonitor=lambda: mon,
+                   _library_available=lambda: False, log_utils=Mock(),
+                   jsonrpc_utils=SimpleNamespace(jsonrpc_call=rpc))
+        self.assertEqual(env["clean_library_silent"](), "deferred")
+        rpc.assert_not_called()
+
+    def scenario(self, result, probe=False, extra=0, client=True):
+        clean = Mock(return_value=result)
+        mark = Mock()
+        env = load("_run_library_clean", _library_available=lambda: True,
+                   _task_is_in_cooldown=lambda _: False, _sample_master_library=lambda: ["fixture"],
+                   _check_clean_storage=lambda *x: probe, _clean_pending=False, _last_clean_ts=0,
+                   core_catalog=SimpleNamespace(
+                       verify_catalog_db_vs_fs=lambda **options: {"total": {"extra": extra}}),
+                   clean_library_silent=clean, log_utils=Mock(),
+                   time=SimpleNamespace(time=lambda: 100, monotonic=lambda: 20), _hours_to_secs=lambda h: h*3600,
+                   _task_mark_failure=Mock(), _task_mark_success=mark)
+        outcome = env["_run_library_clean"](Monitor(), client, {"clean_period_hours": 12})
+        return outcome, clean, mark, env
+
+    def test_no_changes_does_not_schedule_a_full_cleanup(self):
+        for client in (False, True):
+            outcome, clean, mark, env = self.scenario("completed", client=client)
+            self.assertTrue(outcome)
+            clean.assert_not_called()
+            mark.assert_not_called()
+            self.assertEqual(env["_last_clean_ts"], 0)
+
+    def test_unavailable_mount_preserves_pending_data(self):
+        outcome, clean, mark, env = self.scenario("completed", probe=None, extra=1)
+        self.assertFalse(outcome)
+        clean.assert_not_called()
+        mark.assert_not_called()
+        self.assertEqual(env["_last_clean_ts"], 0)
+
+    def test_unconfirmed_cleanup_blocks_followup_and_preserves_pending(self):
+        for status in ("unknown", "failed", "cancelled", "retry", "unavailable"):
+            outcome, clean, mark, env = self.scenario(status, extra=1)
+            self.assertFalse(outcome)
+            clean.assert_called_once()
+            mark.assert_not_called()
+            self.assertTrue(env["_clean_pending"])
+            self.assertEqual(env["_last_clean_ts"], 0)
+
+    def test_confirmed_cleanup_advances_success_only(self):
+        for client in (False, True):
+            outcome, clean, mark, env = self.scenario("completed", probe=True, extra=1, client=client)
+            self.assertTrue(outcome)
+            clean.assert_called_once()
+            mark.assert_called_once_with("clean")
+            self.assertFalse(env["_clean_pending"])
+            self.assertEqual(env["_last_clean_ts"], 100)
