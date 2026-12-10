@@ -1,4 +1,3 @@
-import hashlib
 import json
 import tempfile
 from pathlib import Path
@@ -28,10 +27,8 @@ class NativeConfigTests(unittest.TestCase):
         for root in (self.factory, self.user):
             grabber = root / "bin/tv_grab_file"
             grabber.parent.mkdir(parents=True)
-            grabber.write_bytes(b"native")
-        patcher = patch.object(config, "NATIVE_GRABBER_SHA256", hashlib.sha256(b"native").hexdigest())
-        patcher.start()
-        self.addCleanup(patcher.stop)
+            grabber.write_bytes(b"#!/bin/sh\nexit 0\n")
+            grabber.chmod(0o755)
         self.general = {
             "http_user_agent": "old",
         }
@@ -166,6 +163,15 @@ class NativeConfigTests(unittest.TestCase):
             authorized=True, active_root=self.factory, allowed_roots=(self.factory, self.user),
             activity_allowed=lambda: True,
         )
+
+    def test_grabber_can_change_with_the_verified_addon(self):
+        grabber = self.factory / "bin/tv_grab_file"
+        for text in ("#!/bin/sh\n# Old firmware\nexit 0\n", "#!/bin/sh\n# New package\nexit 0\n"):
+            grabber.write_text(text)
+            self.assertIn(self.ensure()["status"], ("UPDATED", "UNCHANGED"))
+        grabber.unlink()
+        with self.assertRaisesRegex(config.ConfigError, "XMLTV_NATIVE_GRABBER_MISSING"):
+            self.ensure()
 
     def test_not_authorized(self):
 

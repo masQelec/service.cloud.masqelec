@@ -126,17 +126,23 @@ class FirmwareEnvironmentTests(unittest.TestCase):
 
             env.parse_installed_identity(text)
 
-    def test_missing_identity_field_rejected(self):
+    def test_identity_without_build_id(self):
 
         text = os_release().split(
             "BUILD_ID="
         )[0]
 
-        with self.assertRaises(
-            env.FirmwareEnvironmentError
-        ):
+        installed = env.parse_installed_identity(text)
+        self.assertIsNone(installed.build_id)
+        self.assertEqual(installed.target, "Amlogic-ng.arm")
 
-            env.parse_installed_identity(text)
+    def test_redundant_architecture_and_version_fields_are_optional(self):
+        installed = env.parse_installed_identity(
+            "COREELEC_DEVICE=Amlogic-ng\nVERSION=21.2.1-Omega_devel_20250720225136\n"
+        )
+        self.assertEqual(installed.target, "Amlogic-ng.arm")
+        self.assertIsNone(installed.distribution)
+        self.assertEqual(env.local_firmware_identity(installed).build, "20250720225136")
 
     def test_invalid_build_rejected(self):
 

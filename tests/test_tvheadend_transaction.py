@@ -220,19 +220,16 @@ class TvheadendTransactionTests(
             "ROLLED_BACK",
         )
 
-    def test_no_downgrade(self):
-
+    def test_convergence_allows_lower_candidate_version(self):
         (self.candidate / "addon.xml").write_text(
-            f'<addon id="{tx.ADDON_ID}" '
-            'version="21.2.6"/>'
+            f'<addon id="{tx.ADDON_ID}" version="21.2.6"/>'
         )
-
-        with self.assertRaisesRegex(
-            tx.TransactionError,
-            "^NOT_AN_UPGRADE$",
-        ):
-
-            self.transaction.prepare()
+        self.transaction.prepare()
+        self.assertEqual(self.transaction.journal_state(), "PREPARED")
+        self.transaction.swap(lambda: True)
+        self.assertEqual(tx.identity(self.active)["version"], "21.2.6")
+        self.transaction.rollback(lambda: True)
+        self.assertEqual(self.transaction.inspect()["orientation"], "OLD_ACTIVE")
 
     def test_changed_candidate_detected(self):
 

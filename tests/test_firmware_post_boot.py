@@ -384,7 +384,7 @@ class FirmwarePostBootTests(unittest.TestCase):
             "INSTALLED_BUILD_MISMATCH",
         )
 
-    def test_unknown_build(self):
+    def test_unknown_build_can_be_proven_by_signed_components(self):
 
         self.installed = replace(
             self.installed,
@@ -395,7 +395,7 @@ class FirmwarePostBootTests(unittest.TestCase):
 
         self.assertEqual(
             self.verify().status,
-            post.WAITING_VERIFICATION,
+            post.COMPLETED,
         )
 
     def test_wrong_build_id(self):

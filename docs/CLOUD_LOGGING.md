@@ -78,3 +78,11 @@ systemd y los diagnósticos existentes. Emite además el formato Cloud
 en el journal y usa un fichero privado acotado de /run para que el
 servicio consuma esos resultados y pueda alertar de los errores.
 Esto conserva el flujo de recuperación y sus códigos de retorno.
+
+
+Desde Cloud 2.3.33, el nombre de red ZeroTier observado se conserva en los datos privados
+del addon junto al identificador de nodo, de red y la MAC Ethernet. La misma identidad
+genera el nombre del archivo OneDrive, el adjunto y la cabecera de Telegram. Al desconectar
+o desautorizar la red se conserva el último nombre verificado y se registra el estado real
+de ZeroTier. Un equipo que todavía carece de nombre usa `KodiELEC`. Si cambia la MAC
+Ethernet o se observa otro nodo, el registro anterior deja de identificar ese dispositivo.

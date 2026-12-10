@@ -107,15 +107,24 @@ class DynamicTvheadendTests(unittest.TestCase):
         self.assertEqual(self.saved.read_text(), "before")
         self.assertEqual(self.kodi.calls, [])
 
-    def test_equal_older_missing_target_and_activity_do_not_download(self):
-        self.assertEqual(self.cycle(self.offer("21.2.7")), "UP_TO_DATE")
-        self.assertEqual(self.cycle(self.offer("21.2.6")), "LOCAL_NEWER")
+    def test_target_or_activity_can_prevent_download(self):
         self.assertEqual(self.cycle(self.offer("21.42.17", target="Amlogic-ne.aarch64")), "NO_COMPATIBLE_TARGET")
         self.activity.return_value = False
         for activity in ("playback", "recording"):
             with self.subTest(activity=activity):
                 self.assertEqual(self.cycle(self.offer("21.42.17")), "DEFERRED_ACTIVITY")
         self.assertEqual(self.downloads, [])
+
+    def test_converges_from_higher_local_version(self):
+        self.assertEqual(self.cycle(self.offer("21.2.6")), "STAGED_FOR_BOOT")
+        self.assertEqual(self.boot(), "AWAITING_TVH_HEALTH")
+        self.kodi.version = "21.2.6"
+        self.assertEqual(self.cycle(self.offer("21.2.6")), "COMMITTED")
+        self.assertEqual(self.cycle(self.offer("21.2.6")), "UP_TO_DATE")
+        self.assertFalse(self.root.exists())
+
+    def test_equal_metadata_with_different_binary_stages_replacement(self):
+        self.assertEqual(self.cycle(self.offer("21.2.7")), "STAGED_FOR_BOOT")
 
     def test_corruption_elf_abi_or_untrusted_boot_blocks_staging(self):
         for offer, error in ((self.offer("21.42.17", corrupt=True), "SHA256"),

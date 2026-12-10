@@ -222,11 +222,8 @@ class TvheadendUpdater:
         tx.validate_identity(record["new"])
 
         require(
-            tx.compare_versions(
-                record["new"]["version"],
-                record["old"]["version"],
-            ) > 0,
-            "INVALID_UPDATE_VERSION_ORDER",
+            record["new"] != record["old"],
+            "IDENTICAL_UPDATE_IDENTITIES",
         )
 
         for key in (
@@ -390,7 +387,7 @@ class TvheadendUpdater:
 
         self._verify(identity)
 
-    def _preflight(self):
+    def _preflight(self, *, expected_kodi=None):
 
         self.directory._layout()
 
@@ -432,17 +429,15 @@ class TvheadendUpdater:
         )
 
         require(
-            tx.compare_versions(
-                new["version"], old["version"]
-            ) > 0,
-            "NOT_AN_UPGRADE",
+            new != old,
+            "IDENTICAL_UPDATE_IDENTITIES",
         )
 
         state = self.kodi.state()
 
         require(
             state.enabled
-            and state.version == old["version"],
+            and (state == expected_kodi if expected_kodi is not None else state.version == old["version"]),
             "INITIAL_KODI_STATE_MISMATCH",
         )
 
@@ -534,11 +529,11 @@ class TvheadendUpdater:
 
         return record
 
-    def stage_for_boot(self, build):
+    def stage_for_boot(self, build, *, expected_kodi=None):
         with self._locked():
             if self.activity_allowed() is not True:
                 return "DEFERRED_ACTIVITY"
-            record = self._preflight()
+            record = self._preflight(expected_kodi=expected_kodi)
             atomic.install_exclusive(str(self.boot_build), build.encode(), 0o600)
             self._write(record, destination=self.boot_journal)
         return "STAGED_FOR_BOOT"

@@ -20,6 +20,7 @@ COREELEC_DEVICE="Amlogic-ng"
 
 NE = """
 ID=coreelec
+VERSION=21.2.5-Omega_devel_20250919152246
 VERSION_ID=21.2.5
 COREELEC_ARCH=Amlogic-ne.aarch64
 LIBREELEC_ARCH=Amlogic-ne.aarch64
@@ -138,16 +139,11 @@ class TvheadendPlatformTests(unittest.TestCase):
                 MASTER + "\nCOREELEC_ARCH=Amlogic-ne.aarch64\n"
             )
 
-    def test_missing_primary_architecture_no_fallback(self):
-        with self.assertRaisesRegex(
-            platform.PlatformError,
-            "^UNSUPPORTED_COREELEC_ARCH$"
-        ):
-            platform.detect_from_text(
-                MASTER.replace(
-                    'COREELEC_ARCH="Amlogic-ng.arm"', ""
-                )
-            )
+    def test_secondary_architecture_identifies_the_same_target(self):
+        without_primary = "\n".join(line for line in MASTER.splitlines()
+                                    if not line.startswith("COREELEC_ARCH="))
+        self.assertEqual(platform.detect_from_text(without_primary).target, "Amlogic-ng.arm")
+
 
     def test_shell_syntax_rejected(self):
         with self.assertRaisesRegex(

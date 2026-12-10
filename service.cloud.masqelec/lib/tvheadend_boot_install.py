@@ -41,21 +41,15 @@ def is_coreelec_root():
     if os.geteuid() != 0:
         return False
 
+    from lib import tvheadend_platform
+
     try:
-
-        release = Path(
-            "/etc/os-release"
-        ).read_text()
-
-        return any(
-            line.strip() in (
-                "ID=coreelec",
-                'ID="coreelec"',
-            )
-            for line in release.splitlines()
-        )
-
-    except OSError:
+        text = Path("/etc/os-release").read_text()
+        fields = tvheadend_platform.parse_os_release(text)
+        if "ID" in fields:
+            return fields["ID"] == "coreelec"
+        return bool(tvheadend_platform.detect_from_text(text).target)
+    except (OSError, ValueError):
         return False
 
 

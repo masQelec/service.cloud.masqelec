@@ -545,7 +545,7 @@ class TvheadendPackageTests(unittest.TestCase):
             make_zip()
         )
 
-        for installed in ("21.2.8", "21.2.9"):
+        for installed in ("21.2.8",):
 
             with package.stage_update(
                 distribution, self.ng,

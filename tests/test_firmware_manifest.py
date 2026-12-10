@@ -355,7 +355,7 @@ class FirmwareManifestTests(unittest.TestCase):
             "UPDATE_AVAILABLE",
         )
 
-    def test_downgrade_blocked(self):
+    def test_legacy_manifest_converges_from_authorized_source_build(self):
 
         self.assertEqual(
             manifest.evaluate_release(
@@ -365,7 +365,7 @@ class FirmwareManifestTests(unittest.TestCase):
                 ),
                 "2.3.11",
             ),
-            "LOCAL_NEWER",
+            "UPDATE_AVAILABLE",
         )
 
     def test_unknown_build_blocked(self):
@@ -426,7 +426,7 @@ class FirmwareManifestTests(unittest.TestCase):
         for build, expected in (
             ("20261201120000", version.UPDATE_AVAILABLE),
             (BUILD, version.UP_TO_DATE),
-            ("20261203120000", version.LOCAL_NEWER),
+            ("20261203120000", version.UPDATE_AVAILABLE),
             (None, version.LOCAL_BUILD_UNKNOWN),
         ):
             with self.subTest(build=build):
@@ -454,7 +454,7 @@ class FirmwareManifestTests(unittest.TestCase):
                     version.FirmwareIdentity(source),
                     "2.3.20",
                 ),
-                version.LOCAL_NEWER,
+                version.UPDATE_AVAILABLE,
             )
 
     def test_cross_generation_rejected(self):
@@ -584,7 +584,7 @@ class FirmwareManifestTests(unittest.TestCase):
                 version.FirmwareIdentity("21.4"),
                 "2.3.20",
             ),
-            version.LOCAL_NEWER,
+            "UNSUPPORTED_SOURCE_VERSION",
         )
 
     def test_schema2_numeric_version_order(self):

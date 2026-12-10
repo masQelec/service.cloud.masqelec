@@ -214,7 +214,7 @@ class FirmwareServiceTests(unittest.TestCase):
             instance.tick()
 
         self.logger.assert_called_once_with(
-            "Firmware. Falló la preparación del actualizador.",
+            "Firmware. Falló la preparación del actualizador. Código de diagnóstico: RuntimeError.",
             "WARNING",
         )
 
@@ -288,20 +288,12 @@ class FirmwareServiceTests(unittest.TestCase):
             ).read_text()
         )
 
-        self.assertTrue(any(
-            isinstance(node, ast.For)
-            and isinstance(node.iter, ast.BinOp)
-            and isinstance(node.iter.op, ast.Add)
-            and isinstance(node.iter.right, ast.Name)
-            and node.iter.right.id == "workers_periodic"
-            and any(
-                isinstance(child, ast.Call)
-                and isinstance(child.func, ast.Attribute)
-                and child.func.attr == "join"
-                for child in ast.walk(node)
-            )
-            for node in ast.walk(tree)
-        ))
+        definitions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        cleanup = next(node for node in ast.walk(definitions["run_service"])
+                       if isinstance(node, ast.Try) and node.finalbody)
+        self.assertIn("_stop_workers(workers)", ast.unparse(ast.Module(body=cleanup.finalbody, type_ignores=[])))
+        self.assertIn("workers.extend(workers_periodic)", ast.unparse(definitions["_run_service"]))
+        self.assertIn("worker.join", ast.unparse(definitions["_stop_workers"]))
 
 
 if __name__ == "__main__":

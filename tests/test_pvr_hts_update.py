@@ -105,21 +105,28 @@ class PvrHtsUpdateTests(unittest.TestCase):
                             patch.object(update, "runtime_addon", return_value={"enabled": True, "version": installed}):
                         self.assertEqual(update.effective_installation(None, self.device)[:2], (root, installed))
                         with patch.object(update, "runtime_addon", return_value={"enabled": True, "version": "21.3.9"}):
-                            with self.assertRaisesRegex(ValueError, "VERSION_CONTRADICTORY"):
-                                update.effective_installation(None, self.device)
+                            if root == self.active:
+                                with self.assertRaisesRegex(ValueError, "VERSION_CONTRADICTORY"):
+                                    update.effective_installation(None, self.device)
+                            else:
+                                self.assertEqual(update.effective_installation(None, self.device)[:2],
+                                                 (root, installed))
                 finally:
                     process.stdin.write("\n")
                     process.stdin.flush()
                     process.wait(timeout=3)
 
-    def test_factory_equal_or_newer_never_downloads(self):
-        for remote, answer in ((FUTURE, "UP_TO_DATE"), ("21.3.2", "LOCAL_NEWER")):
-            with patch.object(update, "effective_installation",
-                              return_value=(self.factory, FUTURE, self.factory_sha)), \
-                    patch.object(update.transfer, "fetch_manifest", return_value=self.distribution(remote)), \
-                    patch.object(update.transfer, "_transfer") as transfer:
-                self.assertEqual(update.run("21", BASE, None, None), answer)
-                transfer.assert_not_called()
+    def test_equal_version_requires_authorized_binary(self):
+        with patch.object(update, "effective_installation",
+                          return_value=(self.factory, FUTURE, self.factory_sha)), \
+                patch.object(update.transfer, "fetch_manifest", return_value=self.distribution(FUTURE)), \
+                patch.object(update.boot_install, "dynamic_loader_ready", return_value=True), \
+                patch.object(update.boot_policy, "policy_ready", return_value=True), \
+                patch.object(update.activity, "check_activity", return_value=SimpleNamespace(allowed=True)), \
+                patch.object(update.transfer, "_transfer") as transfer, \
+                patch.object(update, "validate_zip", return_value=self.factory_sha):
+            self.assertEqual(update.run("21", BASE, None, None), "UP_TO_DATE")
+            transfer.assert_called_once()
 
     def test_exact_firmware_build_and_target(self):
         parsed = json.dumps(self.offer()).encode()
@@ -180,7 +187,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
                 sink(json.dumps(entry).encode() if url.endswith("/manifest-v2.json") else artifact)
 
             def effective(*args):
-                return self.active, update.identify(self.active)["version"], "hash"
+                return self.active, update.identify(self.active)["version"], hashlib.sha256((self.active / LIBRARY).read_bytes()).hexdigest()
 
             def run():
                 return update.run("21", BASE, None, None)

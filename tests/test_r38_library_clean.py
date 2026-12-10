@@ -1,5 +1,6 @@
 import ast
 import json
+import errno
 import os
 import tempfile
 import threading
@@ -65,6 +66,8 @@ class LibraryCleanTests(unittest.TestCase):
         env = load("_run_library_clean", _library_available=lambda: True,
                    _task_is_in_cooldown=lambda _: False, _sample_master_library=lambda: ["fixture"],
                    _check_clean_storage=lambda *x: probe, _clean_pending=False, _last_clean_ts=0,
+                   errno=errno, _clean_probe_context=(2, 'lectura del montaje', errno.EIO),
+                   _clean_storage_failures=0,
                    core_catalog=SimpleNamespace(
                        verify_catalog_db_vs_fs=lambda **options: {"total": {"extra": extra}}),
                    clean_library_silent=clean, log_utils=Mock(),

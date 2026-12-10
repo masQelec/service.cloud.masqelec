@@ -77,11 +77,11 @@ class TvheadendVersionTests(unittest.TestCase):
             version.UP_TO_DATE,
         )
 
-    def test_newer_local_no_downgrade(self):
+    def test_newer_local_converges(self):
 
         self.assertEqual(
             self.decide("21.2.9").status,
-            version.LOCAL_NEWER,
+            version.UPDATE_AVAILABLE,
         )
 
     def test_numeric_not_alphabetic(self):
@@ -104,12 +104,12 @@ class TvheadendVersionTests(unittest.TestCase):
 
         self.assertEqual(
             self.decide("21.2.8.1").status,
-            version.LOCAL_NEWER,
+            version.UPDATE_AVAILABLE,
         )
 
         self.assertEqual(
             self.decide("21.2.8.0").status,
-            version.UP_TO_DATE,
+            version.UPDATE_AVAILABLE,
         )
 
         self.assertEqual(
@@ -117,10 +117,14 @@ class TvheadendVersionTests(unittest.TestCase):
             version.UPDATE_AVAILABLE,
         )
 
+    def test_absent_and_inflated_versions_can_use_the_offer(self):
+        for installed in (None, "121.2.3", "21.3.25"):
+            self.assertEqual(self.decide(installed).status, version.UPDATE_AVAILABLE)
+
     def test_invalid_versions_blocked(self):
 
         for value in (
-            None, True, "", "unknown",
+            True, "", "unknown",
             "21", "21.2", "21.2.8-beta",
             "021.2.8", "21.2.-8",
             "21.2.8.1.1", " 21.2.8",

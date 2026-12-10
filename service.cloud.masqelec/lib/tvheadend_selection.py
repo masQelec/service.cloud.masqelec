@@ -16,7 +16,7 @@ SELECTOR = Path("/usr/lib/coreelec/tvheadend-select.py")
 def selected(user, factory=FACTORY, selector=SELECTOR):
     # Keep the pre-R31 behavior on firmware without the selector.
     if not selector.is_file():
-        return user
+        return factory if not os.path.lexists(user) and factory.is_dir() else user
     try:
         result = subprocess.run(
             ["/usr/bin/python3", str(selector), "--path"], stdout=subprocess.PIPE,

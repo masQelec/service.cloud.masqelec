@@ -93,6 +93,14 @@ class EpgSettingsTests(unittest.TestCase):
 
         self.addon.setSetting.assert_not_called()
 
+    def test_preserves_configured_native_sources(self):
+        for kind, location in (("WEB", "https://epg.example.invalid/tv.xml"), ("FILE", "/data/tv.xml")):
+            self.settings["XMLTV_TYPE"] = kind
+            self.settings["XMLTV_LOCATION_" + kind] = location
+            self.assertEqual(epg.ensure_settings(self.factory, authorized=True,
+                                                 activity_allowed=lambda: True), "UNCHANGED")
+        self.addon.setSetting.assert_not_called()
+
     def test_only_changed_setting_written(self):
 
         self.settings["XMLTV_LOCATION_WEB"] = epg.EPG_URL

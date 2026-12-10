@@ -8,7 +8,7 @@ import unittest
 import uuid
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from lib import firmware_activity as activity
 from lib import firmware_coordinator as coordinator
@@ -22,6 +22,7 @@ from lib import firmware_reboot as reboot
 from lib import firmware_resume as resume
 from lib import firmware_storage as storage
 from lib import firmware_transaction as tx
+from lib import firmware_ui as prompt
 from lib import firmware_transport as transport
 from lib import firmware_version as version
 
@@ -645,29 +646,71 @@ class GitHubCycleTests(unittest.TestCase):
 
         self.assertEqual(self.calls, [])
 
-    def test_schema2_downgrade_blocked(self):
-
+    def test_schema2_converges_from_higher_local_version(self):
         self.configure_schema2("21.99")
-
         self.initialize(NE)
-
-        self.assertEqual(
-            self.run_cycle().status,
-            "LOCAL_NEWER",
-        )
-
-        self.assertFalse(
-            self.director.journal.path.exists()
-        )
-
+        self.assertEqual(self.run_cycle().status, "PREPARED_DOWNLOADED")
+        self.assertEqual(self.read_journal()["phase"], tx.VERIFIED)
         self.assert_native_empty()
 
-        self.assertEqual(
-            list(self.manager.workspace.iterdir()),
-            [],
-        )
 
+    def test_replacement_initializes_while_old_dialog_is_open(self):
+        self.configure_schema2("21.2.1")
+        self.initialize(NG)
+        self.prepare()
+        self.advance()
+        original = self.director
+        original_manager = self.manager
+        inspected = []
+
+        def dialog(_):
+            self.assertFalse(self.library.locked())
+            self.assertFalse(self.pvr.locked())
+            replacement_manager = storage.FirmwareWorkspace(
+                original_manager.root, original_manager.update_directory, laboratory=True,
+            )
+            try:
+                self.manager = replacement_manager
+                self.build(initialize=False)
+                inspected.append(self.run_cycle().status)
+            finally:
+                self.director = original
+                self.manager = original_manager
+            self.abort = True
+            return prompt.REBOOT_NOW
+
+        original.installer.ui = Mock()
+        original.installer.ui.offer_reboot.side_effect = dialog
+        self.assertEqual(self.run_cycle().status, cycle.DEFERRED_ABORT)
+        self.assertEqual(inspected, [resume.WAITING_REBOOT])
+        self.assertTrue(self.destination.is_file())
+        self.assertEqual(self.read_journal()["phase"], tx.STAGED)
         self.assertEqual(self.calls, [])
+
+    def test_affirmative_dialog_cannot_reboot_after_publication_is_withdrawn(self):
+        self.configure_schema2()
+        self.initialize(NE)
+        self.prepare()
+        self.advance()
+
+        def dialogue(_):
+            self.revoke()
+            return prompt.REBOOT_NOW
+
+        self.director.installer.ui = Mock()
+        self.director.installer.ui.offer_reboot.side_effect = dialogue
+        self.assertEqual(self.run_cycle().status, "RELEASE_SUPERSEDED")
+        self.assertEqual(self.calls, [])
+        self.assert_native_empty()
+
+    def test_flock_contention_is_recoverable(self):
+        self.initialize()
+        other = storage.FirmwareWorkspace(
+            self.manager.root, self.manager.update_directory, laboratory=True,
+        )
+        with other.locked():
+            self.assertEqual(self.run_cycle().status, "FIRMWARE_LOCK_BUSY")
+        self.assertEqual(self.run_cycle().status, "PREPARED_DOWNLOADED")
 
     def test_schema2_revocation_before_handoff(self):
 

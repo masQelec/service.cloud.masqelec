@@ -236,7 +236,7 @@ class ChannelMetadataTests(unittest.TestCase):
             updater.assert_not_called()
             self.idle = True
             result = maintenance.run_cycle()
-            self.assertEqual(result["status"], "OK")
+            self.assertEqual(result["status"], "DEFERRED")
             self.assertEqual(result["steps"]["playlist"], "UPDATED")
             self.assertEqual(result["steps"]["pvr_hts_update"], "STAGED_FOR_BOOT")
             self.assertFalse(self.receipt.exists())

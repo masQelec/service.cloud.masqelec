@@ -369,17 +369,6 @@ class TvheadendUpdateServiceTests(
         self.assertFalse(self.root.exists())
         self.assertEqual(self.kodi.calls, [])
 
-    def test_local_newer_no_downgrade(self):
-
-        self.status = "LOCAL_NEWER"
-
-        self.assertEqual(
-            self.run_cycle(),
-            "LOCAL_NEWER",
-        )
-
-        self.assertEqual(self.kodi.calls, [])
-
     def test_activity_defers_before_package_download(self):
 
         self.activity.return_value = False
@@ -417,19 +406,18 @@ class TvheadendUpdateServiceTests(
         self.assertEqual(self.kodi.calls, [])
 
 
-    def test_local_newer_while_playing(self):
+    def test_convergence_while_playing(self):
 
-        self.status = "LOCAL_NEWER"
         self.activity.return_value = False
 
         download = mock.Mock()
 
         self.assertEqual(
             self.run_cycle(stage_package=download),
-            "LOCAL_NEWER",
+            "DEFERRED_ACTIVITY",
         )
 
-        self.activity.assert_not_called()
+        self.activity.assert_called_once()
         download.assert_not_called()
 
         self.assertEqual(self.kodi.calls, [])

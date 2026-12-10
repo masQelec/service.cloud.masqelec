@@ -1,9 +1,12 @@
+import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "service.cloud.masqelec"))
+from lib import firmware_ui as prompt
 from lib.firmware_ui import FirmwareUI
 from lib.firmware_transport import report_package_progress
 
@@ -24,10 +27,35 @@ class FirmwareUITest(unittest.TestCase):
         self.gui.Dialog.return_value.yesno.assert_not_called()
         self.gui.DialogProgressBG.return_value.create.assert_called_once()
 
-    def test_reboot_decline(self):
-        self.gui.Dialog.return_value.yesno.return_value = False
-        self.assertFalse(self.ui.offer_reboot(self.release))
-        self.assertEqual(self.gui.Dialog.return_value.yesno.call_args.kwargs['defaultbutton'], self.gui.DLG_YESNO_NO_BTN)
+    def test_dialog_response_codes_remain_distinct(self):
+        for result in (*prompt.PROMPT_RESULTS, "invalid"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                self.ui.monitor = Mock()
+                self.ui.monitor.abortRequested.return_value = False
+                self.ui.prompt_directory = directory
+
+                def respond(command):
+                    request = Path(re.fullmatch(r'RunScript\("[^"]+","([^"]+)"\)', command)[1])
+                    self.assertEqual(request.read_text(), self.release.version)
+                    request.with_name("response").write_text(result)
+
+                self.ui.kodi = Mock()
+                self.ui.kodi.executebuiltin.side_effect = respond
+                expected = result if result in prompt.PROMPT_RESULTS else prompt.REBOOT_CANCELLED
+                self.assertEqual(self.ui.offer_reboot(self.release), expected)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_abort_while_dialog_open_invalidates_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.ui.monitor = Mock()
+            self.ui.monitor.abortRequested.return_value = False
+            self.ui.monitor.abortRequested.side_effect = (False, False, True, True)
+            self.ui.wait = Mock()
+            self.ui.prompt_directory = directory
+            self.ui.kodi = Mock()
+            self.assertEqual(self.ui.offer_reboot(self.release), prompt.CLOUD_STOPPED)
+            self.ui.kodi.executebuiltin.assert_called_once()
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_progress_throttled_and_never_100_before_verification(self):
         self.ui.begin_download(self.release)

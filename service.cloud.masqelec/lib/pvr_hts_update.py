@@ -149,8 +149,13 @@ def validate_zip(path, device, package):
             for name, (maximum, minimum) in needs.items()
         ), "PVR_HTS_KODI_ABI_MISMATCH")
         with archive.open(f"{ADDON_ID}/{library_name(addon)}") as stream:
-            require(library_abi(stream.read(64), device) == abi, "PVR_HTS_ELF_ABI_MISMATCH")
+            header = stream.read(64)
+            require(library_abi(header, device) == abi, "PVR_HTS_ELF_ABI_MISMATCH")
+            digest = hashlib.sha256(header)
+            for block in iter(lambda: stream.read(256 * 1024), b""):
+                digest.update(block)
         require(archive.testzip() is None, "PVR_HTS_ZIP_CRC")
+        return digest.hexdigest()
 
 
 def protected():
@@ -218,7 +223,7 @@ def runtime_addon(rpc):
     )["addon"]
 
 
-def mapped_library(pids, proc=Path("/proc")):
+def mapped_library(pids, proc=Path("/proc"), *, allow_absent=False):
     found = set()
     for pid in pids:
         for line in (proc / str(pid) / "maps").read_text().splitlines():
@@ -231,12 +236,36 @@ def mapped_library(pids, proc=Path("/proc")):
                 continue
             major, minor = (int(value, 16) for value in fields[3].split(":"))
             found.add((pid, path, os.makedev(major, minor), int(fields[4])))
+    if allow_absent and not found:
+        return None
     require(len(found) == 1, "PVR_HTS_MAPPING_UNVERIFIED")
     return found.pop()
 
 
+def missing_effective_installation(rpc):
+    if os.path.lexists(ACTIVE):
+        return False
+    result = kodi.KodiController(rpc, None)._rpc("Addons.GetAddons", {"installed": True})
+    if not isinstance(result, dict):
+        return False
+    addons = result.get("addons")
+    limits = result.get("limits")
+    if (not isinstance(addons, list) or not isinstance(limits, dict) or limits.get("start") != 0
+            or limits.get("end") != len(addons) or limits.get("total") != len(addons)
+            or any(not isinstance(addon, dict) or not isinstance(addon.get("addonid"), str)
+                   or addon["addonid"] == ADDON_ID for addon in addons)):
+        return False
+    pids = boot_policy.kodi_processes()
+    return bool(pids) and mapped_library(pids, allow_absent=True) is None
+
+
 def effective_installation(rpc, device):
-    details = runtime_addon(rpc)
+    try:
+        details = runtime_addon(rpc)
+    except kodi.KodiAddonError:
+        if missing_effective_installation(rpc):
+            return None, None, None
+        raise
     require(details.get("enabled") is True, "PVR_HTS_DISABLED")
     pids = boot_policy.kodi_processes()
     mapping = mapped_library(pids)
@@ -248,7 +277,10 @@ def effective_installation(rpc, device):
     library = library_root / library_name(addon)
     require(path == str(library) and library.resolve() == library, "PVR_HTS_MAPPING_PATH_UNVERIFIED")
     current = addon.get("version")
-    require(version(details.get("version")) == version(current), "PVR_HTS_VERSION_CONTRADICTORY")
+    # For factory code, the loaded inode can differ from Kodi's inventory.
+    # A user-loaded binary must agree with Kodi's registered copy.
+    if root == ACTIVE:
+        require(version(details.get("version")) == version(current), "PVR_HTS_VERSION_CONTRADICTORY")
     with library.open("rb") as stream:
         info = os.fstat(stream.fileno())
         require((info.st_dev, info.st_ino) == (dev, ino), "PVR_HTS_MAPPING_INODE_MISMATCH")
@@ -295,8 +327,6 @@ def confirm(tx, record, rpc, device):
 
 
 def run(branch, base, rpc, api_get):
-    if not (ACTIVE.is_dir() or FACTORY.is_dir()):
-        return "UNSUPPORTED"
     try:
         device = platform.detect()
     except (OSError, platform.PlatformError):
@@ -306,7 +336,7 @@ def run(branch, base, rpc, api_get):
 
     tx = manager()
     with lifecycle.Lifecycle(ROOT).locked() as lock:
-        failed_version = None
+        failed = None
         if tx.journal.exists():
             if (ROOT / "confirmed").is_file():
                 if not protected():
@@ -317,7 +347,7 @@ def run(branch, base, rpc, api_get):
             else:
                 record = tx.inspect(identities=True)
                 if record["state"] == "ROLLED_BACK":
-                    failed_version = record["new"]["version"]
+                    failed = record["new"]
                 elif boot_intent() != platform.boot_identity(device):
                     return "DEFERRED_PREVIOUS_PVR_HTS_TRANSACTION"
                 elif record["state"] == "SWAPPED":
@@ -329,7 +359,7 @@ def run(branch, base, rpc, api_get):
             effective = effective_installation(rpc, device)
         except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
             return "DEFERRED_INSTALLED_STATE_UNVERIFIED"
-        origin, current, _ = effective
+        origin, current, installed_digest = effective
         try:
             offers = transfer.fetch_manifest(branch, base, addon_id=ADDON_ID, protected=True)
         except transfer.ManifestNotPublished:
@@ -337,15 +367,12 @@ def run(branch, base, rpc, api_get):
         item = manifest.select_audited_package(offers, device)
         if item is None:
             return "NO_COMPATIBLE_TARGET"
-        if origin == FACTORY and effective[2] != dict(item.factory_sha256).get(
+        if not FACTORY.is_dir():
+            return "DEFERRED_FACTORY_ABI_UNVERIFIED"
+        if origin == FACTORY and installed_digest != dict(item.factory_sha256).get(
             (device.coreelec_version, device.coreelec_build)
         ):
             return "DEFERRED_INSTALLED_STATE_UNVERIFIED"
-        order = compare(item.version, current)
-        if order <= 0:
-            return "UP_TO_DATE" if order == 0 else "LOCAL_NEWER"
-        if failed_version is not None and compare(item.version, failed_version) <= 0:
-            return "FAILED_PACKAGE_BLOCKED"
         if item.size > LIMIT or not boot_install.dynamic_loader_ready() or not boot_policy.policy_ready():
             return "DEFERRED_BOOT_PROTECTION"
         if not activity.check_activity(rpc, api_get).allowed:
@@ -355,7 +382,9 @@ def run(branch, base, rpc, api_get):
             package = scratch / "package.zip"
             with package.open("xb") as stream:
                 transfer._transfer(f"{base}/{item.path}", stream.write, item.size, expected=item.size)
-            validate_zip(package, device, item)
+            digest = validate_zip(package, device, item)
+            if item.version == current and digest == installed_digest:
+                return "UP_TO_DATE"
             prepared = scratch / "prepared"
             candidate = prepared / "candidate"
             candidate.mkdir(parents=True, mode=0o700)
@@ -364,17 +393,21 @@ def run(branch, base, rpc, api_get):
             require(activity.check_activity(rpc, api_get).allowed
                     and effective_installation(rpc, device) == effective
                     and boot_install.dynamic_loader_ready(), "PVR_HTS_STATE_CHANGED")
-            if origin == FACTORY and not os.path.lexists(ACTIVE):
+            if failed is not None and identify(candidate) == failed:
+                return "FAILED_PACKAGE_BLOCKED"
+            if origin in (None, FACTORY) and not os.path.lexists(ACTIVE):
                 seed = scratch / "factory-seed"
                 expected = identify(FACTORY)
                 shutil.copytree(FACTORY, seed, symlinks=True)
                 require(identify(seed) == expected, "PVR_HTS_FACTORY_SEED_CHANGED")
+                if identify(candidate) == expected:
+                    return "DEFERRED_PVR_FACTORY_DISCOVERY"
                 transaction.sync_tree(seed)
                 seed.rename(ACTIVE)
                 transaction.sync_directory(ACTIVE.parent)
             atomic.install_exclusive(str(prepared / "build"), platform.boot_identity(device).encode(), 0o600)
             manager(ACTIVE, prepared).prepare()
-            if failed_version is not None:
+            if failed is not None:
                 archive_terminal(lock, "ROLLED_BACK")
             prepared.rename(ROOT)
             transaction.sync_directory(ROOT.parent)

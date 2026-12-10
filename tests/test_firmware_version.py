@@ -144,24 +144,24 @@ class FirmwareVersionTests(unittest.TestCase):
             version.UP_TO_DATE,
         )
 
-    def test_downgrade_version(self):
+    def test_converges_to_older_version(self):
 
         self.assertEqual(
             version.decide_update(
                 Identity("21.3", NG_BUILD),
                 Identity("21.2.5", OLDER_BUILD),
             ),
-            version.LOCAL_NEWER,
+            version.UPDATE_AVAILABLE,
         )
 
-    def test_downgrade_build(self):
+    def test_converges_to_older_build(self):
 
         self.assertEqual(
             version.decide_update(
                 Identity("21.3", NG_BUILD),
                 Identity("21.3", "20261201120000"),
             ),
-            version.LOCAL_NEWER,
+            version.UPDATE_AVAILABLE,
         )
 
     def test_unknown_local_build(self):

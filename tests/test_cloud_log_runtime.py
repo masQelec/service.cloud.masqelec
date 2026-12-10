@@ -305,7 +305,50 @@ class CloudLogRuntimeTests(unittest.TestCase):
             self.assertIn(value, content)
         self.assertNotIn("private-key-material", content)
 
-    def test_disconnected_zerotier_uses_hostname_and_physical_fallback(self):
+    def test_identity_survives_authorization_changes_and_rejects_clones(self):
+        spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
+        device = importlib.util.module_from_spec(spec)
+        with patch.object(lib, "system_utils", Mock(), create=True), patch.object(lib, "log_utils", self.logs, create=True):
+            spec.loader.exec_module(device)
+        mac = "0662307190cb"
+        node = "012345abcd"
+        network = "abcdef0123456789"
+        other = "fedcba9876543210"
+        label = "CS905X330800186"
+        directory = self.root
+
+        self.assertEqual(device._report_name(directory, mac, node, "", {network: "ACCESS_DENIED"}, {}),
+                         ("KodiELEC", "provisional"))
+        self.assertEqual(device._report_name(directory, mac, node, "", {network: "OK", other: "OK"},
+                                             {network: label, other: "Otra red"}), ("KodiELEC", "provisional"))
+        self.assertEqual(device._report_name(directory, mac, node, network, {network: "OK"}, {network: label}),
+                         (label, "observado"))
+        for current_node, states in ((node, {network: "ACCESS_DENIED"}), ("", {}), (node, {other: "OK"})):
+            name, source = device._report_name(directory, mac, current_node, other, states, {other: "Otra red"})
+            self.assertEqual((name, source), (label, "recuperado"))
+            self.assertEqual(device.log_records.ReportIdentity(name, mac, "eth0").filename(),
+                             "CS905X330800186_0662307190cb_service.log")
+        self.assertEqual(device._report_name(directory, mac, "012345aaaa", "", {}, {}),
+                         ("KodiELEC", "provisional"))
+        self.assertEqual(device._report_name(directory, "0662307190cc", node, "", {}, {}),
+                         ("KodiELEC", "provisional"))
+
+        renamed = label + "A"
+        with patch.object(device.firmware_state.os, "replace", side_effect=OSError("interrupted")):
+            self.assertEqual(device._report_name(directory, mac, node, network, {network: "OK"}, {network: renamed}),
+                             (renamed, "observado"))
+        self.assertEqual(device._report_name(directory, mac, node, "", {}, {}), (label, "recuperado"))
+        self.assertEqual(device._report_name(directory, mac, node, network, {network: "OK"}, {network: renamed}),
+                         (renamed, "observado"))
+        self.assertEqual(device._report_name(directory, mac, "", "", {}, {}), (renamed, "recuperado"))
+
+    def test_pvr_version_is_preserved_and_real_address_is_redacted(self):
+        from lib import log_records
+        line = log_records.record("Versiones: pvr.hts: 21.2.6.1 · destino 192.0.2.21", module="ADDONS")
+        self.assertIn("pvr.hts: 21.2.6.1", log_records.parse(line.line()).message)
+        self.assertNotIn("192.0.2.21", line.line())
+
+    def test_disconnected_zerotier_without_ethernet_keeps_provisional_identity(self):
         spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
         device = importlib.util.module_from_spec(spec)
         with patch.object(lib, "system_utils", Mock(), create=True), patch.object(lib, "log_utils", self.logs, create=True):
@@ -323,8 +366,8 @@ class CloudLogRuntimeTests(unittest.TestCase):
                 patch.object(device.socket, "gethostname", return_value="Equipo WiFi"), \
                 patch.object(device, "Path", side_effect=lambda _: sysnet):
             identity = device.log_network_inventory({"eth0": "unknown_mac", "wlan0": "02deadbeef01"}, {})
-        self.assertEqual(identity.filename(), "Equipo_WiFi_02deadbeef01_service.log")
-        self.assertEqual(identity.header()[1], "MAC wlan0: 02:de:ad:be:ef:01")
+        self.assertIsNone(identity.filename())
+        self.assertEqual(identity.name, "KodiELEC")
 
     def test_multiline_secrets_redacted_before_each_destination(self):
 

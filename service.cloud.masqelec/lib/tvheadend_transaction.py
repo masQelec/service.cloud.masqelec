@@ -419,11 +419,8 @@ class DirectoryTransaction:
         self.validate(record["new"])
 
         require(
-            self.compare(
-                record["new"]["version"],
-                record["old"]["version"],
-            ) > 0,
-            "INVALID_JOURNAL_VERSION_ORDER",
+            record["new"] != record["old"],
+            "IDENTICAL_TRANSACTION_IDENTITIES",
         )
 
         return record
@@ -462,11 +459,8 @@ class DirectoryTransaction:
             new = self.identify(self.candidate)
 
             require(
-                self.compare(
-                    new["version"],
-                    old["version"],
-                ) > 0,
-                "NOT_AN_UPGRADE",
+                new != old,
+                "IDENTICAL_TRANSACTION_IDENTITIES",
             )
 
             sync_tree(self.active)

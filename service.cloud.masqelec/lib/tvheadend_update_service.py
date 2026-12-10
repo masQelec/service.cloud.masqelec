@@ -160,7 +160,8 @@ def run_cycle(
 
         require(
             state.enabled
-            and state.version == installed["version"],
+            and (state.version == installed["version"]
+                 or (stage_at_boot and active != worker.active and verify_installed is not None)),
             "INITIAL_KODI_STATE_MISMATCH",
         )
 
@@ -191,14 +192,15 @@ def run_cycle(
         if release_control is not None:
             release_control.prune_history()
 
-        if selected.status in (
-            "UP_TO_DATE",
-            "LOCAL_NEWER",
-        ):
+        if selected.status == "UP_TO_DATE" and not stage_at_boot:
             return selected.status
 
+        # On the protected route, prove that the loaded binary matches a
+        # verified package even when the version declared by addon.xml matches.
+        compare_effective = selected.status == "UP_TO_DATE"
+
         require(
-            selected.status == "UPDATE_AVAILABLE",
+            selected.status in ("UPDATE_AVAILABLE", "UP_TO_DATE"),
             "INVALID_UPDATE_DECISION",
         )
 
@@ -228,7 +230,7 @@ def run_cycle(
         with stage_package(
             distribution,
             device,
-            installed["version"],
+            None if compare_effective else installed["version"],
             branch,
             base,
             root.parent,
@@ -252,6 +254,11 @@ def run_cycle(
                 and decision.package is not None,
                 "INVALID_UPDATE_DECISION",
             )
+
+            if (compare_effective and decision.binary_sha256 == installed["binary_sha256"]
+                    and (select_installation is None or select_installation() == active)
+                    and tx.identity(active) == installed and worker.kodi.state() == state):
+                return "UP_TO_DATE"
 
             require(
                 verify_protection() is True,
@@ -316,6 +323,10 @@ def run_cycle(
                 manager.archive_unstarted(worker)
                 return "DEFERRED_UPDATE_POLICY"
 
+            if tx.identity(root / "candidate") == installed:
+                manager.archive_unstarted(worker)
+                return "UP_TO_DATE"
+
             if verify_candidate is not None:
                 verify_candidate(root / "candidate")
 
@@ -332,7 +343,7 @@ def run_cycle(
                 seed_factory(active, worker.active, root, installed)
 
             if stage_at_boot:
-                outcome = worker.stage_for_boot(platform.boot_identity(device))
+                outcome = worker.stage_for_boot(platform.boot_identity(device), expected_kodi=state)
                 if outcome == "STAGED_FOR_BOOT":
                     return outcome
             else:
