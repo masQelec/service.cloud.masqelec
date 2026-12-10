@@ -1,5 +1,9 @@
 import ast
 import json
+import os
+import tempfile
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -68,6 +72,23 @@ class LibraryCleanTests(unittest.TestCase):
                    _task_mark_failure=Mock(), _task_mark_success=mark)
         outcome = env["_run_library_clean"](Monitor(), client, {"clean_period_hours": 12})
         return outcome, clean, mark, env
+
+    def test_storage_probe_distinguishes_removed_folder_from_offline_root(self):
+        class WaitMonitor:
+            def waitForAbort(self, seconds):
+                time.sleep(seconds)
+                return False
+
+        with tempfile.TemporaryDirectory() as directory:
+            mount = Path(directory) / "mount"
+            mount.mkdir()
+            env = load("_check_clean_storage", os=os, threading=threading, time=time,
+                       REQUIRED_RCLONE_MOUNTS=[("fixture", str(mount))],
+                       _clean_probe=None, LIST_TIMEOUT=2)
+            path = str(mount / "removed" / "season" / "episode.strm")
+            self.assertIs(env["_check_clean_storage"]([path], WaitMonitor()), True)
+            mount.rmdir()
+            self.assertIsNone(env["_check_clean_storage"]([path], WaitMonitor()))
 
     def test_no_changes_does_not_schedule_a_full_cleanup(self):
         for client in (False, True):

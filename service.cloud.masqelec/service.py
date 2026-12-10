@@ -474,14 +474,24 @@ def _check_clean_storage(sample, monitor):
             missing = False
             for path in sample:
                 path = os.path.normpath(path)
-                if not any(path.startswith(root + "/") for root in roots):
+                root = next((target for target in roots if path.startswith(target + "/")), None)
+                if root is None:
                     continue
                 try:
                     os.stat(path)
                 except FileNotFoundError:
-                    # An accessible parent distinguishes absence from a failed mount.
-                    with os.scandir(os.path.dirname(path)) as items:
-                        missing |= not any(item.name == os.path.basename(path) for item in items)
+                    # Only a successful listing inside the mount proves absence.
+                    child = path
+                    while child != root:
+                        parent = os.path.dirname(child)
+                        try:
+                            with os.scandir(parent) as items:
+                                missing |= not any(item.name == os.path.basename(child) for item in items)
+                            break
+                        except FileNotFoundError:
+                            if parent == root:
+                                raise
+                            child = parent
             result.append(missing)
         except OSError:
             pass
