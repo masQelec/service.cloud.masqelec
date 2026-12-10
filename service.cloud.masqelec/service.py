@@ -626,6 +626,9 @@ def _upload_log():
             return
 
         destination_filename = log_utils.report_filename()
+        if destination_filename is None:
+            log("No se pudo identificar una interfaz física para enviar el informe.", "WARNING", module="REPORT")
+            return
         ok = rclone_utils.copy_to_tmp_then_move_remote(
             snapshot,
             "log",
@@ -1024,6 +1027,8 @@ def run_service():
         system = "plataforma o firmware no disponible"
     version = utils.addon.getAddonInfo("version")
     identity = f"{role_label} · {system} · Cloud {version}"
+    report_identity = device_utils.log_network_inventory(utils.get_net_info(), utils.get_zerotier_ids())
+    log_utils.set_report_identity(report_identity)
     alerts = telegram_utils.ErrorAlerts(identity)
     try:
         alerts.start()
@@ -1062,10 +1067,6 @@ def _run_service(monitor, role, alerts):
         name = name.strip() if isinstance(name, str) else ""
         label = "Kodi" if name.casefold() in ("", "0", "kodi") else f"Kodi ({name})"
         log(f"{label} {major}.{minor}.", module="SYSTEM")
-
-    zerotier_ids = utils.get_zerotier_ids()
-    net_info = utils.get_net_info()
-    device_utils.log_network_inventory(net_info, zerotier_ids)
 
     pvr_startup = StoppableWorker(
         "pvr_update_once",

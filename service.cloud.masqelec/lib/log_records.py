@@ -1,6 +1,7 @@
 """Cloud record format and privacy rules, also usable before Kodi starts."""
 import datetime
 import re
+import unicodedata
 from typing import NamedTuple
 
 MODULES = frozenset((
@@ -115,3 +116,25 @@ def parse(line):
         text = NETWORK_SUMMARY
     parsed = record(text, level, module or "CLOUD")
     return parsed._replace(timestamp=timestamp)
+
+
+class ReportIdentity(NamedTuple):
+    name: str = "Equipo"
+    mac: str = ""
+    interface: str = ""
+
+    def filename(self):
+        name = unicodedata.normalize("NFKD", sanitize(self.name, 64))
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", name.encode("ascii", "ignore").decode())
+        mac = self.mac.lower().replace(":", "").replace("-", "")
+        if not re.fullmatch(r"[a-f0-9]{12}", mac) or int(mac, 16) == 0:
+            return None
+        return f"{name.strip('._-') or 'Equipo'}_{mac}_service.log"
+
+    def header(self):
+        mac = self.mac.lower().replace(":", "").replace("-", "")
+        mac = ":".join(mac[i:i + 2] for i in range(0, 12, 2)) if self.filename() else "no disponible"
+        label = "MAC Ethernet"
+        if self.interface and not self.interface.startswith(("eth", "en")):
+            label = "MAC " + sanitize(self.interface, 15)
+        return f"Dispositivo: {sanitize(self.name, 64)}", f"{label}: {mac}"

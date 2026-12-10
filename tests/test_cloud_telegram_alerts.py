@@ -42,6 +42,9 @@ class ErrorAlertTests(unittest.TestCase):
         self.telegram.log_utils.PROFILE_PATH = temp.name
         self.telegram.log_utils.write_log = Mock()
         self.telegram.log_utils.exception = Mock()
+        identity = log_records.ReportIdentity("RedLab", "066230512670", "eth0")
+        self.telegram.log_utils.report_identity = lambda: identity
+        self.telegram.log_utils.report_filename = identity.filename
         self.telegram.log_utils.create_log_snapshot = self.snapshot
         self.telegram._tg_get_plain_credentials = lambda: ("fake-token", "lab")
         self.alerts = self.sender()
@@ -91,6 +94,18 @@ class ErrorAlertTests(unittest.TestCase):
 
     def methods(self):
         return [call.args[0].full_url.rsplit("/", 1)[-1] for call in self.urlopen.call_args_list]
+
+    def test_header_and_attachment_use_private_report_identity(self):
+        from urllib.parse import parse_qs
+
+        self.urlopen.side_effect = self.successful_api
+        self.alerts.start()
+        self.alerts.offer(self.error())
+        self.wait(lambda: self.methods() == ["sendMessage", "sendDocument"])
+        message, document = [call.args[0].data for call in self.urlopen.call_args_list]
+        text = parse_qs(message.decode())["text"][0]
+        self.assertIn("Cloud masQelec · ERROR\nDispositivo: RedLab\nMAC Ethernet: 06:62:30:51:26:70", text)
+        self.assertIn(b'filename="RedLab_066230512670_service.log"', document)
 
     def test_info_warning_and_telegram_errors_do_not_alert(self):
         self.alerts.start()

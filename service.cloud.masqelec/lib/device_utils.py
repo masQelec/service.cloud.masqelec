@@ -292,6 +292,7 @@ def log_network_inventory(net_info, zerotier_ids):
 
     if active:
         log_utils.write_local_network(f"Interfaz de salida {active[1]}.")
+    physical_macs = {}
     for interface in sorted(set(ip_rows) | {"eth0", "wlan0"}):
         sysnet = Path("/sys/class/net") / interface
         if interface.startswith(("eth", "en")):
@@ -308,6 +309,11 @@ def log_network_inventory(net_info, zerotier_ids):
                 mac = (sysnet / "address").read_text().strip()
             except OSError:
                 mac = None
+        normalized = _normalize_mac12(mac) if isinstance(mac, str) else ""
+        if normalized and int(normalized, 16) and (
+            interface == "eth0" or (sysnet / "device").exists() or (sysnet / "wireless").is_dir()
+        ):
+            physical_macs[interface] = normalized
         ips = _addresses(ip_rows.get(interface, []))
         log_utils.write_local_network(
             f"{kind} {interface}" + (f" · IP {ips}" if ips else "") + _mac_label(mac) + "."
@@ -333,6 +339,7 @@ def log_network_inventory(net_info, zerotier_ids):
     log_utils.write_log(f"ZeroTier {status}.", module="NETWORK")
     if node:
         log_utils.write_local_network(f"Nodo ZeroTier {node}.")
+    usable_networks = {}
     for row in query("listnetworks", [])[:32]:
         if not isinstance(row, dict):
             continue
@@ -346,3 +353,11 @@ def log_network_inventory(net_info, zerotier_ids):
         ips = _addresses(addresses) if isinstance(addresses, list) else ""
         details = [value for value in (name, network, state, interface, f"IP {ips}" if ips else "") if value]
         log_utils.write_local_network("Red ZeroTier " + " · ".join(details) + _mac_label(row.get("mac")) + ".")
+        if online is True and state == "OK" and name:
+            usable_networks[network] = name
+
+    configured_network = zerotier_ids.get("nwid") if isinstance(zerotier_ids, dict) else None
+    selected_network = configured_network if configured_network in usable_networks else min(usable_networks, default="")
+    interface = min(physical_macs, key=lambda name: (name != "eth0", not name.startswith(("eth", "en")), name), default="")
+    return log_records.ReportIdentity(usable_networks.get(selected_network) or hostname or "Equipo",
+                                      physical_macs.get(interface, ""), interface)

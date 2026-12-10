@@ -1,3 +1,7 @@
+2.3.31
+- Conserva la identidad de red y el contenido del registro en los informes privados.
+- Identifica los informes y adjuntos con el nombre de red ZeroTier y la MAC física.
+
 2.3.30
 - Presenta en castellano los resultados del mantenimiento y de la sincronización de credenciales.
 - Acota el informe de arranque a su captura y mantiene la identidad de red en el equipo.

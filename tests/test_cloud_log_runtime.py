@@ -221,39 +221,41 @@ class CloudLogRuntimeTests(unittest.TestCase):
                 f"[{event.timestamp}] [{level}] [{module}] Mensaje"
             ), event)
 
-    def test_network_identity_stays_local_for_reports_and_alerts(self):
+    def test_private_reports_and_alerts_copy_live_log_bytes(self):
         identity = "nodo 012345abcd · IP 192.0.2.1 · MAC 02:de:ad:be:ef:01"
         self.logs.write_local_network(identity)
-        self.assertIn(identity, self.active.read_text())
         self.xbmc.log.assert_not_called()
         sink = Mock()
         self.logs.set_alert_sink(sink)
-        self.logs.write_log("Fallo de prueba", "ERROR", module="PVR")
+        self.logs.write_log("Fallo de prueba password=ocultar token=secreto", "ERROR", module="PVR")
         event = sink.offer.call_args.args[0]
-        for enabled, records in ((True, ()), (True, (event,)), (False, (event,))):
-            self.utils.addon.getSettingBool.return_value = enabled
+        for records in ((), (event,)):
             snapshot = Path(self.logs.create_log_snapshot(alert_records=records))
             self.addCleanup(snapshot.unlink)
-            self.assertIn("Fallo de prueba", snapshot.read_text())
-            for value in ("012345abcd", "192.0.2.1", "02:de:ad:be:ef:01"):
-                self.assertNotIn(value, snapshot.read_text())
+            self.assertEqual(snapshot.read_bytes(), self.active.read_bytes())
+            text = snapshot.read_text()
+            self.assertIn(identity, text)
+            self.assertNotIn("ocultar", text)
+            self.assertNotIn("secreto", text)
 
-    def test_report_uses_stable_random_alias(self):
-        name = self.logs.report_filename()
-        self.assertRegex(name, r"^[0-9a-f]{32}_service\.log$")
-        self.assertEqual(self.logs.report_filename(), name)
-        self.assertEqual((self.root / "report-id").stat().st_mode & 0o777, 0o600)
+    def test_report_uses_stable_network_name_and_physical_mac(self):
+        from lib import log_records
+        self.logs.set_report_identity(log_records.ReportIdentity("Réd / privada", "06:62:30:51:26:70", "eth0"))
+        self.assertEqual(self.logs.report_filename(), "Red_privada_066230512670_service.log")
+        self.assertEqual(self.logs.report_filename(), "Red_privada_066230512670_service.log")
+        self.assertFalse((self.root / "report-id").exists())
 
-    def test_report_counts_are_frozen_and_network_identity_is_local(self):
+    def test_report_counts_are_frozen(self):
         self.logs.write_local_network("Laboratorio · nodo 012345abcd")
         self.logs.write_log("Aviso anterior", "WARNING")
         snapshot = Path(self.logs.create_log_snapshot(startup_summary=True))
         self.addCleanup(snapshot.unlink)
+        self.assertEqual(snapshot.read_bytes(), self.active.read_bytes())
         self.logs.write_log("Aviso posterior", "WARNING")
         contents = snapshot.read_text()
         self.assertIn("0 errores y 1 advertencias", contents)
         self.assertNotIn("Aviso posterior", contents)
-        self.assertNotIn("012345abcd", contents)
+        self.assertIn("012345abcd", contents)
 
     def test_mqc2_uses_closed_human_messages_and_alerts_only_real_errors(self):
         sink = Mock()
@@ -295,12 +297,34 @@ class CloudLogRuntimeTests(unittest.TestCase):
         with patch.object(device, "_local_command", side_effect=lambda *cmd: commands.get(cmd, "")), \
                 patch.object(device.socket, "gethostname", return_value="laboratorio"), \
                 patch.object(device.shutil, "which", return_value="zerotier-cli"):
-            device.log_network_inventory({"eth0": "02deadbeef02"}, {})
+            identity = device.log_network_inventory({"eth0": "02deadbeef02"}, {})
+            self.assertEqual(identity.filename(), "Laboratorio_02deadbeef02_service.log")
         content = self.active.read_text()
         for value in ("laboratorio", "salida eth0", "Ethernet eth0", "WiFi wlan0", "192.0.2.1",
                       "2001:db8::1", "012345abcd", "abcdef0123456789", "198.51.100.2", "02:de:ad:be:ef:01"):
             self.assertIn(value, content)
         self.assertNotIn("private-key-material", content)
+
+    def test_disconnected_zerotier_uses_hostname_and_physical_fallback(self):
+        spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
+        device = importlib.util.module_from_spec(spec)
+        with patch.object(lib, "system_utils", Mock(), create=True), patch.object(lib, "log_utils", self.logs, create=True):
+            spec.loader.exec_module(device)
+        sysnet = self.root / "net"
+        (sysnet / "wlan0" / "device").mkdir(parents=True)
+        commands = {
+            ("ip", "route", "show", "default"): "default via 192.0.2.254 dev wlan0",
+            ("ip", "addr", "show"): "2: wlan0: <UP>\n    inet 192.0.2.1/24",
+            ("zerotier-cli", "-j", "info"): '{"online":false}',
+            ("zerotier-cli", "-j", "listnetworks"): '[{"nwid":"abcdef0123456789","name":"No usarse","status":"OK","mac":"02:ff:ff:ff:ff:ff"}]',
+        }
+        with patch.object(device, "_local_command", side_effect=lambda *cmd: commands.get(cmd, "")), \
+                patch.object(device.shutil, "which", return_value="zerotier-cli"), \
+                patch.object(device.socket, "gethostname", return_value="Equipo WiFi"), \
+                patch.object(device, "Path", side_effect=lambda _: sysnet):
+            identity = device.log_network_inventory({"eth0": "unknown_mac", "wlan0": "02deadbeef01"}, {})
+        self.assertEqual(identity.filename(), "Equipo_WiFi_02deadbeef01_service.log")
+        self.assertEqual(identity.header()[1], "MAC wlan0: 02:de:ad:be:ef:01")
 
     def test_multiline_secrets_redacted_before_each_destination(self):
 
@@ -342,7 +366,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertFalse(self.active.exists())
         self.assertIsNone(self.logs.create_log_snapshot())
 
-    def test_error_can_attach_after_rotation(self):
+    def test_alert_preserves_exact_current_log_after_rotation(self):
 
         self.logs.MAX_LOG_BYTES = 192
         sink = Mock()
@@ -354,7 +378,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertLessEqual(self.active.stat().st_size, self.logs.MAX_LOG_BYTES)
         snapshot = Path(self.logs.create_log_snapshot(alert_records=(event,)))
         self.addCleanup(snapshot.unlink)
-        self.assertIn(event.line(), snapshot.read_text())
+        self.assertEqual(snapshot.read_bytes(), self.active.read_bytes())
 
     def test_unchanged_polls_are_debug_until_next_transition(self):
 

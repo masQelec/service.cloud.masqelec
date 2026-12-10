@@ -6,7 +6,6 @@ import tempfile
 import sys
 import threading
 import traceback
-import uuid
 
 import xbmc
 import xbmcgui
@@ -27,6 +26,7 @@ _recent = collections.deque(maxlen=120)
 _states = collections.OrderedDict()
 _totals = collections.Counter()
 _alert_sink = None
+_report_identity = log_records.ReportIdentity()
 
 
 def is_enabled():
@@ -210,27 +210,19 @@ def _log_lines(path):
     return _safe_lines(_read_log_tail(path))
 
 
-def report_filename():
-    """Use a stable random alias, independent of the device's network identity."""
-    path = os.path.join(PROFILE_PATH, "report-id")
-    candidate = uuid.uuid4().hex
+def set_report_identity(identity):
+    global _report_identity
     with _LOG_LOCK:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as source:
-                value = source.read(33).decode("ascii")
-            if len(value) == 32 and all(char in "0123456789abcdef" for char in value):
-                candidate = value
-        except FileNotFoundError:
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "wb") as target:
-                    target.write(candidate.encode("ascii"))
-            except OSError:
-                pass
-        except (OSError, UnicodeError):
-            pass
-    return f"{candidate}_service.log"
+        _report_identity = identity
+
+
+def report_identity():
+    with _LOG_LOCK:
+        return _report_identity
+
+
+def report_filename():
+    return report_identity().filename()
 
 
 def create_log_snapshot(*, alert_records=(), startup_summary=False):
@@ -244,14 +236,19 @@ def create_log_snapshot(*, alert_records=(), startup_summary=False):
         if not alert_records and (not enabled or not os.path.isfile(LOG_FILE)):
             return None
         data = _read_log_tail(LOG_FILE) if enabled else b""
-        recent = list(_recent) if alert_records else []
-    lines = _safe_lines(data) or recent
-    present = set(lines)
-    lines.extend(item.line() for item in alert_records if item.line() not in present)
+        if data and _first_write_done:
+            # This session wrote and sanitized the entire current file.
+            # Preserve the validated network fields and the exact record order.
+            payload = data
+        else:
+            lines = _safe_lines(data) or (list(_recent) if alert_records else [])
+            present = set(lines)
+            lines.extend(item.line() for item in alert_records if item.line() not in present)
+            payload = ("\n".join(lines) + "\n").encode("utf-8")
     fd, path = tempfile.mkstemp(prefix="masqelec-startup-", suffix=".log")
     try:
         with os.fdopen(fd, "wb") as target:
-            target.write(("\n".join(lines) + "\n").encode("utf-8"))
+            target.write(payload)
         return path
     except BaseException:
         try:

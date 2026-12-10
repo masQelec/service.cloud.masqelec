@@ -193,15 +193,16 @@ _CAPTION = "Registro de Cloud adjunto"
 
 
 def _summary(records, context):
-    lines = ["Cloud masQelec · Error", log_records.sanitize(context, 180)]
+    lines = ["Cloud masQelec · ERROR", *log_utils.report_identity().header(),
+             log_records.sanitize(context, 180)]
     for event in records:
         lines.append(f"{event.timestamp} · {event.module} · ERROR: {event.message}")
     return "\n".join(line for line in lines if line)
 
 
-def _send_records(records, snapshot, context, filename="service.log"):
+def _send_records(records, snapshot, context):
     return (telegram_send_message_encrypted(_summary(records, context))
-            and telegram_send_document_encrypted(snapshot, filename, caption=_CAPTION))
+            and telegram_send_document_encrypted(snapshot, log_utils.report_filename() or "service.log", caption=_CAPTION))
 
 
 def _digest(*parts):
@@ -489,7 +490,7 @@ class ErrorAlerts:
                         if self._stop:
                             return
                 if delivery.message_sent:
-                    sent = telegram_send_document_encrypted(snapshot, "service.log", caption=_CAPTION)
+                    sent = telegram_send_document_encrypted(snapshot, log_utils.report_filename() or "service.log", caption=_CAPTION)
         except Exception:
             log_utils.exception("No se pudo preparar la alerta.", level="DEBUG", module="TELEGRAM")
         finally:
@@ -542,11 +543,13 @@ def telegram_send_log_with_summary_if_problem(
         errors = [event for event in records if event is not None and event.level == "ERROR"]
         if not errors:
             return False
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".log", delete=False) as target:
-            snapshot = target.name
-            target.write("\n".join(lines) + "\n")
-        return _send_records(errors[-min(max_problem_lines, _MAX_BATCH):], snapshot,
-                             "", "service.log")
+        if os.path.abspath(log_path) == os.path.abspath(log_utils.LOG_FILE):
+            snapshot = log_utils.create_log_snapshot(alert_records=errors[-_MAX_BATCH:])
+        else:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".log", delete=False) as target:
+                snapshot = target.name
+                target.write("\n".join(lines) + "\n")
+        return bool(snapshot) and _send_records(errors[-min(max_problem_lines, _MAX_BATCH):], snapshot, "")
     except (OSError, ValueError):
         return False
     finally:
