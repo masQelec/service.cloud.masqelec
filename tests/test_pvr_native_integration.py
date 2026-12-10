@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from lib import status_messages
 from lib import log_records
 
 
@@ -95,6 +96,7 @@ class CoordinatorTests(unittest.TestCase):
                 ),
                 "log_utils": Mock(),
                 "log_records": log_records,
+                "status_messages": status_messages,
                 "re": re,
                 "xmltv_activity_allowed": lambda: True,
                 "reconcile_xmltv_config": self.config,

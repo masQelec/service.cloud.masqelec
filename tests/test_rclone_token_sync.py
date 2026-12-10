@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Regresión OAuth de 4 remotos sin Kodi, red o tokens reales."""
+import ast
 import contextlib
 import importlib.util
 import io
@@ -16,6 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1] / "service.cloud.masqelec"
 sys.path.insert(0, str(ROOT))
 import lib
+from lib import status_messages
 from lib import rclone_token_policy as policy
 
 
@@ -44,6 +46,13 @@ def _mixed(series_refresh="old-one", movie_refresh="old-two",
 def _module():
     """Carga el worker con dependencias Kodi sustituidas localmente."""
     fake_log = types.SimpleNamespace(write_log=lambda *args, **kw: None)
+    fake_log.state = lambda key, message, level="INFO", **kw: fake_log.write_log(message, level, **kw)
+    tree = ast.parse((ROOT / "lib/log_utils.py").read_text())
+    presenters = [node for node in tree.body if getattr(node, "name", "") in ("mount_status", "mqc2_status")]
+    scope = dict(state=fake_log.state, status_messages=status_messages, resolved=lambda *_: None)
+    exec(compile(ast.Module(body=presenters, type_ignores=[]), "log_utils.py", "exec"), scope)
+    fake_log.mount_status = scope["mount_status"]
+    fake_log.mqc2_status = scope["mqc2_status"]
     fake_catalog = types.SimpleNamespace(
         _gh_get_plain_token=lambda: "unused-fake-gh",
         _upload_file=lambda *args: True,
@@ -268,9 +277,9 @@ class RcloneTokenSyncTests(unittest.TestCase):
             sync.assert_not_called()
             role[0] = "MASTER"
             self.sync.tick()
-            sync.assert_called_once_with(release_authorized=True)
+            sync.assert_called_once_with(release_authorized=True, report=mock.ANY)
             self.sync.tick()
-            sync.assert_called_once_with(release_authorized=True)
+            sync.assert_called_once_with(release_authorized=True, report=mock.ANY)
         self.assertTrue(log.called)
 
     def test_v2_master_unknown_status_cannot_leak_into_log(self):
@@ -293,7 +302,7 @@ class RcloneTokenSyncTests(unittest.TestCase):
              mock.patch.object(self.sync.log_utils, "write_log") as log:
             self.sync.tick()
         args = str(log.call_args_list)
-        self.assertIn("blocked_unknown_status", args)
+        self.assertIn("Resultado de sincronización no reconocido.", args)
         self.assertNotIn("DO_NOT_LOG", args)
 
     def test_master_does_not_publish_during_live_rclone_write(self):
