@@ -18,6 +18,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from lib import rclone_two_mount_atomic_install as atomic
 from lib import tvheadend_backup as backup
 from lib import tvheadend_restore as restore
 from lib import tvheadend_transaction as tx
@@ -97,6 +98,8 @@ class TvheadendUpdater:
         )
 
         self.journal = self.root / "update.json"
+        self.boot_journal = self.root / "boot-pending.json"
+        self.boot_build = self.root / "boot-build"
 
     @contextmanager
     def _locked(self):
@@ -138,7 +141,7 @@ class TvheadendUpdater:
         except Exception:
             pass
 
-    def _write(self, record):
+    def _write(self, record, *, destination=None):
 
         temp = None
 
@@ -164,7 +167,7 @@ class TvheadendUpdater:
                 stream.flush()
                 os.fsync(stream.fileno())
 
-            os.replace(temp, self.journal)
+            os.replace(temp, (destination or self.journal))
             tx.sync_directory(self.root)
 
         finally:
@@ -476,6 +479,84 @@ class TvheadendUpdater:
             "restore_required": False,
         }
 
+    def _swap_files(self, record, quiescent):
+        saved = backup.create_backup(
+            self.config,
+            self.root,
+            quiescent,
+        )
+
+        require(
+            tree_hash(
+                self.directory.candidate
+            ) == record["new_tree"],
+            "STAGED_TREE_CHANGED",
+        )
+
+        require(
+            tx.identity(self.active)
+            == record["old"],
+            "OLD_INSTALLATION_CHANGED",
+        )
+
+        record = self._phase(
+            record,
+            "BACKED_UP",
+            backup_sha=saved["tree_sha256"],
+            old_tree=tree_hash(self.active),
+        )
+
+        self.directory.prepare()
+
+        require(
+            tree_hash(
+                self.directory.candidate
+            ) == record["new_tree"],
+            "STAGED_TREE_CHANGED",
+        )
+
+        self.directory.swap(
+            quiescent
+        )
+
+        require(
+            tree_hash(self.active)
+            == record["new_tree"],
+            "NEW_INSTALLATION_TREE_MISMATCH",
+        )
+
+        require(
+            tree_hash(
+                self.directory.candidate
+            ) == record["old_tree"],
+            "OLD_INSTALLATION_TREE_MISMATCH",
+        )
+
+        return record
+
+    def stage_for_boot(self, build):
+        with self._locked():
+            if self.activity_allowed() is not True:
+                return "DEFERRED_ACTIVITY"
+            record = self._preflight()
+            atomic.install_exclusive(str(self.boot_build), build.encode(), 0o600)
+            self._write(record, destination=self.boot_journal)
+        return "STAGED_FOR_BOOT"
+
+    def confirm_boot_update(self):
+        with self._locked():
+            record = self._read()
+            if record["state"] != "STARTING":
+                return None
+            try:
+                require(tree_hash(self.active) == record["new_tree"], "NEW_INSTALLATION_TREE_MISMATCH")
+                self._verify(record["new"])
+            except (OSError, ValueError, RuntimeError):
+                return "AWAITING_TVH_HEALTH"
+            self._phase(record, "COMMITTED")
+            self._emit("UPDATED")
+            return "COMMITTED"
+
     def run(self):
 
         with self._locked():
@@ -508,57 +589,7 @@ class TvheadendUpdater:
 
                 self._stop(record, for_update=True)
 
-                saved = backup.create_backup(
-                    self.config,
-                    self.root,
-                    self.is_stopped,
-                )
-
-                require(
-                    tree_hash(
-                        self.directory.candidate
-                    ) == record["new_tree"],
-                    "STAGED_TREE_CHANGED",
-                )
-
-                require(
-                    tx.identity(self.active)
-                    == record["old"],
-                    "OLD_INSTALLATION_CHANGED",
-                )
-
-                record = self._phase(
-                    record,
-                    "BACKED_UP",
-                    backup_sha=saved["tree_sha256"],
-                    old_tree=tree_hash(self.active),
-                )
-
-                self.directory.prepare()
-
-                require(
-                    tree_hash(
-                        self.directory.candidate
-                    ) == record["new_tree"],
-                    "STAGED_TREE_CHANGED",
-                )
-
-                self.directory.swap(
-                    self.is_stopped
-                )
-
-                require(
-                    tree_hash(self.active)
-                    == record["new_tree"],
-                    "NEW_INSTALLATION_TREE_MISMATCH",
-                )
-
-                require(
-                    tree_hash(
-                        self.directory.candidate
-                    ) == record["old_tree"],
-                    "OLD_INSTALLATION_TREE_MISMATCH",
-                )
+                record = self._swap_files(record, self.is_stopped)
 
                 record = self._phase(
                     record, "SWAPPED"
@@ -665,7 +696,7 @@ class TvheadendUpdater:
             "RECOVERY_QUIESCENCE_NOT_CONFIRMED",
         )
 
-    def recover_before_kodi(self, assert_quiescent):
+    def recover_before_kodi(self, assert_quiescent, build=None):
         """Recuperacion offline sin API Kodi.
 
         El llamador debe impedir el arranque concurrente
@@ -673,6 +704,13 @@ class TvheadendUpdater:
         """
 
         with self._locked():
+
+            apply_staged = os.path.lexists(self.boot_journal)
+            if apply_staged:
+                require(not os.path.lexists(self.journal), "DUPLICATE_BOOT_UPDATE")
+                require(assert_quiescent() is True, "BOOT_QUIESCENCE_NOT_CONFIRMED")
+                self.boot_journal.rename(self.journal)
+                tx.sync_directory(self.root)
 
             if not os.path.lexists(self.journal):
 
@@ -709,6 +747,19 @@ class TvheadendUpdater:
                     == record["old"],
                     "PREPARED_IDENTITY_MISMATCH",
                 )
+
+                if apply_staged and build and self.boot_build.read_text() == build:
+                    try:
+                        record = self._swap_files(record, assert_quiescent)
+                        self._phase(record, "STARTING", restore_required=True)
+                        return "AWAITING_TVH_HEALTH"
+                    except Exception:
+                        record = self._read()
+                        record = self._phase(record, "ROLLING_BACK")
+                        self._rollback_files(record, assert_quiescent)
+                        self._phase(record, "ROLLBACK_STARTING")
+                        self._emit("ROLLED_BACK")
+                        return "FILES_RECOVERED"
 
                 self._phase(
                     record, "CANCELLED"

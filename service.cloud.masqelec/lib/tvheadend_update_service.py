@@ -13,6 +13,7 @@ from lib import tvheadend_backup as backup
 from lib import tvheadend_boot_install as boot_install
 from lib import tvheadend_boot_policy as boot_policy
 from lib import tvheadend_lifecycle as lifecycle
+from lib import tvheadend_manifest as manifest
 from lib import tvheadend_package as package
 from lib import tvheadend_platform as platform
 from lib import tvheadend_staging as staging
@@ -59,6 +60,8 @@ def run_cycle(
     select_installation=None,
     seed_factory=None,
     verify_installed=None,
+    stage_at_boot=False,
+    verify_candidate=None,
 ):
     """Ejecuta una iteracion completa bajo bloqueo persistente.
 
@@ -95,6 +98,10 @@ def run_cycle(
                 "ORPHAN_DIRECTORY_JOURNAL",
             )
 
+            if stage_at_boot and os.path.lexists(worker.boot_journal):
+                require(not has_update and not has_directory, "DUPLICATE_BOOT_UPDATE")
+                return "STAGED_FOR_BOOT"
+
             if has_update:
 
                 record = worker._read()
@@ -110,7 +117,13 @@ def run_cycle(
                         "RECOVERY_UNIT_NOT_READY",
                     )
 
-                    outcome = worker.recover()
+                    outcome = None
+                    if stage_at_boot and worker.boot_build.is_file():
+                        outcome = worker.confirm_boot_update()
+                        if outcome == "AWAITING_TVH_HEALTH":
+                            return outcome
+                    if outcome is None:
+                        outcome = worker.recover()
 
                 require(
                     outcome in updater.TERMINAL,
@@ -165,6 +178,9 @@ def run_cycle(
         except package.ManifestNotPublished:
 
             return "NO_RELEASE"
+
+        if stage_at_boot and manifest.select_audited_package(distribution, device) is None:
+            return "NO_COMPATIBLE_TARGET"
 
         # Consultar versiones no interrumpe Kodi ni Tvheadend.
         selected = version.decide_update(
@@ -300,6 +316,9 @@ def run_cycle(
                 manager.archive_unstarted(worker)
                 return "DEFERRED_UPDATE_POLICY"
 
+            if verify_candidate is not None:
+                verify_candidate(root / "candidate")
+
             if release_control is not None:
                 release_control.record_candidate(
                     decision.package,
@@ -312,7 +331,12 @@ def run_cycle(
                     return "DEFERRED_ACTIVITY"
                 seed_factory(active, worker.active, root, installed)
 
-            outcome = worker.run()
+            if stage_at_boot:
+                outcome = worker.stage_for_boot(platform.boot_identity(device))
+                if outcome == "STAGED_FOR_BOOT":
+                    return outcome
+            else:
+                outcome = worker.run()
 
         # El contexto de descarga ya ha terminado.
         # Ahora podemos mover la transaccion completa.

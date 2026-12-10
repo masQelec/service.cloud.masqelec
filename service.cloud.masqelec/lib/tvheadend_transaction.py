@@ -491,7 +491,7 @@ class DirectoryTransaction:
         with self._locked():
             return self._read()["state"]
 
-    def inspect(self):
+    def inspect(self, *, identities=False):
 
         with self._locked():
 
@@ -499,9 +499,8 @@ class DirectoryTransaction:
 
             return {
                 "state": record["state"],
-                "orientation": self._orientation(
-                    record
-                ),
+                "orientation": self._orientation(record),
+                **({"old": record["old"], "new": record["new"]} if identities else {}),
             }
 
     def _switch(self, forward, assert_stopped):

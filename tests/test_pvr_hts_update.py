@@ -8,9 +8,15 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from lib import pvr_hts_update as update
 from lib.tvheadend_platform import Platform
+
+
+FUTURE = "21.42.17"
+LIBRARY = "pvr.hts.so.22.0"
+BASE = update.transfer.cloud.raw_base_for_branch("21")
 
 
 class PvrHtsUpdateTests(unittest.TestCase):
@@ -23,8 +29,51 @@ class PvrHtsUpdateTests(unittest.TestCase):
         self.device = Platform("Amlogic-ng.arm", "Amlogic-ng", "arm", "21.3.3",
                                "21.3.3-Omega_lab", 32, 40)
         self.make_addon(self.active, "21.2.6.1")
-        self.make_addon(self.root / "candidate", update.TARGET_VERSION)
+        self.make_addon(self.root / "candidate", FUTURE)
         self.root.chmod(0o700)
+        self.factory = home / "factory/pvr.hts"
+        self.factory.mkdir(parents=True)
+        for folder in (self.active, self.factory):
+            (folder / "addon.xml").write_text(self.metadata("21.2.6.1"))
+            (folder / LIBRARY).write_bytes(self.elf())
+        self.factory_sha = hashlib.sha256(self.elf()).hexdigest()
+        self.base = BASE
+        self.addCleanup(patch.stopall)
+        patch.object(update, "FACTORY", self.factory).start()
+        patch.object(update, "ACTIVE", self.active).start()
+        patch.object(update, "ROOT", self.root).start()
+        patch.object(update, "PREVIOUS_ROOT", self.root).start()
+        patch.object(update.platform, "detect", return_value=self.device).start()
+        patch.object(update.boot_install, "dynamic_loader_ready", return_value=True).start()
+
+    @staticmethod
+    def metadata(version, abi="8.3.0"):
+        return (f'<addon id="pvr.hts" version="{version}"><requires>'
+                f'<import addon="kodi.binary.instance.pvr" minversion="8.2.0" version="{abi}"/>'
+                f'</requires><extension point="kodi.pvrclient" library_linux="{LIBRARY}"/></addon>')
+
+    @staticmethod
+    def elf(machine=40):
+        header = bytearray(64)
+        header[:7] = b"\x7fELF\x01\x01\x01"
+        header[16] = 3
+        header[18] = machine
+        return bytes(header)
+
+    def offer(self, artifact=b"1", version=FUTURE, target=None):
+        target = target or self.device.target
+        return {"schema": 1, "addon_id": "pvr.hts", "kodi_major": 21, "packages": [{
+            "target": target, "version": version,
+            "path": f"pvr/pvr.hts/{target}/pvr.hts-{version}.zip",
+            "size": len(artifact), "sha256": hashlib.sha256(artifact).hexdigest(),
+            "validated_builds": [{"version_id": self.device.coreelec_version,
+                                  "build": self.device.coreelec_build,
+                                  "factory_sha256": self.factory_sha}],
+        }]}
+
+    def distribution(self, version=FUTURE):
+        return update.manifest.parse_manifest(json.dumps(self.offer(version=version)).encode(),
+                                              21, addon_id=update.ADDON_ID)
 
     @staticmethod
     def make_addon(folder, version):
@@ -36,18 +85,18 @@ class PvrHtsUpdateTests(unittest.TestCase):
         for root, installed in ((factory, "21.3.1"), (self.active, "21.3.0")):
             root.mkdir(parents=True, exist_ok=True)
             (root / "addon.xml").write_text(f'<addon id="pvr.hts" version="{installed}">'
-                                           f'<extension point="kodi.pvrclient" library_linux="{update.LIBRARY}"/>'
+                                           f'<extension point="kodi.pvrclient" library_linux="{LIBRARY}"/>'
                                            '</addon>')
             header = bytearray(256)
             header[:7] = b"\x7fELF\x01\x01\x01"
             header[16] = 3
             header[18] = 40
-            (root / update.LIBRARY).write_bytes(header)
+            (root / LIBRARY).write_bytes(header)
         for root, installed in ((factory, "21.3.1"), (self.active, "21.3.0")):
             command = ("import mmap,sys; f=open(sys.argv[1],'rb'); "
                        "m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ); "
                        "print('mapped',flush=True); sys.stdin.readline()")
-            with subprocess.Popen([sys.executable, "-c", command, str(root / update.LIBRARY)],
+            with subprocess.Popen([sys.executable, "-c", command, str(root / LIBRARY)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
                 try:
                     self.assertEqual(process.stdout.readline().strip(), "mapped")
@@ -63,23 +112,22 @@ class PvrHtsUpdateTests(unittest.TestCase):
                     process.stdin.flush()
                     process.wait(timeout=3)
 
-    def test_factory_target_wins_without_user_or_protection(self):
-        factory = self.active.parent / "pvr-factory"
-        factory.mkdir()
-        with patch.object(update, "FACTORY", factory), patch.object(update, "ACTIVE", factory / "absent"), \
-                patch.object(update, "ROOT", self.root), patch.object(update.platform, "detect", return_value=self.device), \
-                patch.object(update, "effective_installation", return_value=(factory, update.TARGET_VERSION, "hash")), \
-                patch.object(update.transfer, "_transfer") as transfer:
-            self.assertEqual(update.run("21", "", None, None), "UP_TO_DATE")
-            transfer.assert_not_called()
+    def test_factory_equal_or_newer_never_downloads(self):
+        for remote, answer in ((FUTURE, "UP_TO_DATE"), ("21.3.2", "LOCAL_NEWER")):
+            with patch.object(update, "effective_installation",
+                              return_value=(self.factory, FUTURE, self.factory_sha)), \
+                    patch.object(update.transfer, "fetch_manifest", return_value=self.distribution(remote)), \
+                    patch.object(update.transfer, "_transfer") as transfer:
+                self.assertEqual(update.run("21", BASE, None, None), answer)
+                transfer.assert_not_called()
 
     def test_exact_firmware_build_and_target(self):
-        entry = dict(build=self.device.coreelec_build, version=update.TARGET_VERSION,
-                     sha256="a" * 64, size=1)
-        raw = json.dumps(dict(schema=1, targets={self.device.target: entry}))
-        self.assertEqual(update.load_release(raw, self.device), entry)
-        self.assertIsNone(update.load_release(raw.replace("Omega_lab", "Omega_other"), self.device))
-        self.assertIsNone(update.load_release(raw.replace(self.device.target, "Amlogic-ne.aarch64"), self.device))
+        parsed = json.dumps(self.offer()).encode()
+        for raw, compatible in ((parsed, True),
+                                (parsed.replace(b"Omega_lab", b"Omega_other"), False),
+                                (json.dumps(self.offer(target="Amlogic-ne.aarch64")).encode(), False)):
+            distribution = update.manifest.parse_manifest(raw, 21, addon_id=update.ADDON_ID)
+            self.assertEqual(update.manifest.select_audited_package(distribution, self.device) is not None, compatible)
 
     def test_numeric_version_order(self):
         self.assertEqual(update.compare("21.2.6.2.1", "21.2.6.1"), 1)
@@ -87,7 +135,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
 
     def test_boot_exchange_and_unconfirmed_rollback(self):
         tx = update.manager(self.active, self.root)
-        (self.root / "build").write_text(self.device.coreelec_build)
+        (self.root / "build").write_text(update.platform.boot_identity(self.device))
         tx.prepare()
         with patch.object(update, "ROOT", self.root), patch.object(update, "manager", return_value=tx), \
                 patch.object(update.platform, "detect", return_value=self.device), \
@@ -95,74 +143,77 @@ class PvrHtsUpdateTests(unittest.TestCase):
                 patch.object(update.boot_policy, "boot_context", return_value=True):
             self.assertEqual(update.boot_recover(), "SWAPPED")
             self.assertEqual(protect.call_args.kwargs["addon_id"], update.ADDON_ID)
-            self.assertEqual(update.identify(self.active)["version"], update.TARGET_VERSION)
+            self.assertEqual(update.identify(self.active)["version"], FUTURE)
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
 
-    def test_missing_boot_protection_prevents_staging(self):
-        with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
-                patch.object(update.platform, "detect", return_value=self.device), \
-                patch.object(update, "effective_installation", return_value=(self.active, "21.2.6.1", "hash")), \
-                patch.object(update, "manager", return_value=update.manager(self.active, self.root)), \
-                patch.object(update.boot_policy, "policy_ready", return_value=False), \
-                patch.object(update.transfer, "_transfer") as transfer:
-            self.assertEqual(update.run("21", "", None, None), "DEFERRED_BOOT_PROTECTION")
-            transfer.assert_not_called()
+    def test_protection_and_activity_prevent_download(self):
+        for ready, idle, expected in ((False, True, "DEFERRED_BOOT_PROTECTION"),
+                                      (True, False, "DEFERRED_ACTIVITY")):
+            with patch.object(update, "effective_installation",
+                              return_value=(self.active, "21.2.6.1", "hash")), \
+                    patch.object(update.boot_policy, "policy_ready", return_value=ready), \
+                    patch.object(update.activity, "check_activity", return_value=SimpleNamespace(allowed=idle)), \
+                    patch.object(update.transfer, "fetch_manifest", return_value=self.distribution()), \
+                    patch.object(update.transfer, "_transfer") as transfer:
+                self.assertEqual(update.run("21", BASE, None, None), expected)
+                transfer.assert_not_called()
 
-    def test_activity_prevents_staging(self):
-        with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
-                patch.object(update.platform, "detect", return_value=self.device), \
-                patch.object(update, "effective_installation", return_value=(self.active, "21.2.6.1", "hash")), \
-                patch.object(update, "manager", return_value=update.manager(self.active, self.root)), \
-                patch.object(update, "protected", return_value=True), \
-                patch.object(update.boot_policy, "policy_ready", return_value=True), \
-                patch.object(update, "runtime_addon", return_value={"enabled": True, "version": "21.2.6.1"}), \
-                patch.object(update.activity, "check_activity", return_value=type("Activity", (), {"allowed": False})()), \
-                patch.object(update.transfer, "_transfer") as transfer:
-            self.assertEqual(update.run("21", "", None, None), "DEFERRED_ACTIVITY")
-            transfer.assert_not_called()
-
-    def test_stage_validated_package_and_reject_wrong_digest(self):
+    def test_future_versions_validate_stage_exchange_confirm_and_rollback(self):
         state = self.root.with_name("pending")
-        data = io.BytesIO()
-        with zipfile.ZipFile(data, "w") as archive:
-            archive.writestr("pvr.hts/addon.xml",
-                             f'<addon id="pvr.hts" version="{update.TARGET_VERSION}">'
-                             '<extension point="kodi.pvrclient" library_linux="pvr.hts.so.21.2.6.2"/>'
-                             '</addon>')
-            header = bytearray(64)
-            header[:7] = b"\x7fELF\x01\x01\x01"
-            header[16] = 3
-            header[18] = 40
-            archive.writestr("pvr.hts/" + update.LIBRARY, header)
-        artifact = data.getvalue()
-        entry = dict(build=self.device.coreelec_build, version=update.TARGET_VERSION,
-                     sha256="0" * 64, size=len(artifact))
+        for remote, error, machine, abi in ((FUTURE, "INTEGRITY", 40, "8.3.0"),
+                                            (FUTURE, "ELF_MACHINE_MISMATCH", 183, "8.3.0"),
+                                            (FUTURE, "KODI_ABI_MISMATCH", 40, "9.0.0"),
+                                            (FUTURE, None, 40, "8.3.0"),
+                                            ("21.42.18", None, 40, "8.3.0")):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                archive.writestr("pvr.hts/addon.xml", self.metadata(remote, abi))
+                archive.writestr("pvr.hts/" + LIBRARY, self.elf(machine))
+            artifact = data.getvalue()
+            entry = self.offer(artifact, version=remote)
+            if error == "INTEGRITY":
+                entry["packages"][0]["sha256"] = "0" * 64
 
-        def transfer(url, sink, *_args, **_kwargs):
-            payload = (json.dumps(dict(schema=1, targets={self.device.target: entry})).encode()
-                       if url.endswith("/manifest.json") else artifact)
-            sink(payload)
+            def transfer(url, sink, *_args, **_kwargs):
+                sink(json.dumps(entry).encode() if url.endswith("/manifest-v2.json") else artifact)
 
-        def run():
-            return update.run("21", update.transfer.cloud.raw_base_for_branch("21"), None, None)
+            def effective(*args):
+                return self.active, update.identify(self.active)["version"], "hash"
 
-        with patch.object(update, "ROOT", state), patch.object(update, "ACTIVE", self.active), \
-                patch.object(update.platform, "detect", return_value=self.device), \
-                patch.object(update, "effective_installation", return_value=(self.active, "21.2.6.1", "hash")), \
-                patch.object(update, "protected", return_value=True), \
-                patch.object(update.boot_policy, "policy_ready", return_value=True), \
-                patch.object(update, "runtime_addon", return_value={"enabled": True, "version": "21.2.6.1"}), \
-                patch.object(update.activity, "check_activity", return_value=type("Activity", (), {"allowed": True})()), \
-                patch.object(update.transfer, "_transfer", side_effect=transfer):
-            with self.assertRaisesRegex(ValueError, "PVR_HTS_SHA256_MISMATCH"):
-                run()
-            self.assertFalse(state.exists())
-            entry["sha256"] = hashlib.sha256(artifact).hexdigest()
-            self.assertEqual(run(), "STAGED_FOR_BOOT")
-            self.assertEqual(update.manager(self.active, state).inspect()["state"], "PREPARED")
-            self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
+            def run():
+                return update.run("21", BASE, None, None)
+
+            with patch.object(update, "ROOT", state), \
+                    patch.object(update, "effective_installation", side_effect=effective), \
+                    patch.object(update, "protected", return_value=True), \
+                    patch.object(update.boot_policy, "policy_ready", return_value=True), \
+                    patch.object(update.boot_policy, "boot_context", return_value=True), \
+                    patch.object(update.policy, "ensure_offline_policy"), \
+                    patch.object(update.kodi.KodiController, "_rpc",
+                                 return_value={"available": True, "channels": [{}]}), \
+                    patch.object(update.activity, "check_activity", return_value=SimpleNamespace(allowed=True)), \
+                    patch.object(update.transfer, "_transfer", side_effect=transfer):
+                old = effective()[1]
+                if error:
+                    with self.assertRaisesRegex((ValueError, RuntimeError), error):
+                        run()
+                    self.assertFalse(state.exists())
+                    continue
+                self.assertEqual(run(), "STAGED_FOR_BOOT")
+                self.assertEqual(run(), "STAGED_FOR_BOOT")
+                self.assertEqual(effective()[1], old)
+                self.assertEqual(update.boot_recover(), "SWAPPED")
+                self.assertEqual(effective()[1], remote)
+                if remote == FUTURE:
+                    self.assertEqual(run(), "UPDATED")
+                    self.assertEqual(update.boot_recover(), "SWAPPED")
+                    self.assertEqual(run(), "UP_TO_DATE")
+                else:
+                    self.assertEqual(update.boot_recover(), "ROLLED_BACK")
+                    self.assertEqual(effective()[1], old)
+                    self.assertEqual(run(), "FAILED_PACKAGE_BLOCKED")
 
     def test_firmware_change_after_staging_blocks_install_and_policy(self):
         tx = update.manager(self.active, self.root)
@@ -178,7 +229,7 @@ class PvrHtsUpdateTests(unittest.TestCase):
 
     def test_interrupted_exchange_recovers_without_overwriting_old_addon(self):
         tx = update.manager(self.active, self.root)
-        (self.root / "build").write_text(self.device.coreelec_build)
+        (self.root / "build").write_text(update.platform.boot_identity(self.device))
         tx.prepare()
         with patch.object(update, "ROOT", self.root), patch.object(update, "manager", return_value=tx), \
                 patch.object(update.platform, "detect", return_value=self.device), \
@@ -191,30 +242,14 @@ class PvrHtsUpdateTests(unittest.TestCase):
             self.assertEqual(update.boot_recover(), "ROLLED_BACK")
             self.assertEqual(update.identify(self.active)["version"], "21.2.6.1")
 
-    def test_supported_upgrade_sources_reach_activity_gate(self):
-        for installed in ("21.2.6.1", "21.2.6.2.1", "21.3.0"):
-            with self.subTest(installed=installed):
-                (self.active / "addon.xml").write_text(
-                    f'<addon id="pvr.hts" version="{installed}"/>'
-                )
-                with patch.object(update, "ROOT", self.root), patch.object(update, "ACTIVE", self.active), \
-                        patch.object(update.platform, "detect", return_value=self.device), \
-                        patch.object(update, "effective_installation", return_value=(self.active, installed, "hash")), \
-                        patch.object(update.boot_policy, "policy_ready", return_value=True), \
-                        patch.object(update, "runtime_addon", return_value={"enabled": True, "version": installed}), \
-                        patch.object(update.activity, "check_activity", return_value=type("Activity", (), {"allowed": False})()), \
-                        patch.object(update.transfer, "_transfer") as transfer:
-                    self.assertEqual(update.run("21", "", None, None), "DEFERRED_ACTIVITY")
-                    transfer.assert_not_called()
-
     def test_interrupted_legacy_transaction_rolls_back_before_new_upgrade(self):
-        old_root = self.root.with_name("previous")
+        old_root = self.root.with_name("state-21.3.1")
         self.make_addon(old_root / "candidate", "21.2.6.2.1")
         old_root.chmod(0o700)
         prior = update.manager(self.active, old_root)
         prior.prepare()
         prior.swap(lambda: True)
-        with patch.object(update, "PREVIOUS_ROOT", old_root), \
+        with patch.object(update, "PREVIOUS_ROOT", self.root), \
                 patch.object(update, "ACTIVE", self.active), \
                 patch.object(update.boot_policy, "boot_context", return_value=True):
             self.assertTrue(update.recover_previous())
@@ -242,4 +277,4 @@ class PvrHtsUpdateTests(unittest.TestCase):
             update.manager().prepare()
             update.manager().swap(lambda: True)
             self.assertFalse(update.pending_previous(old_root))
-            self.assertEqual(update.identify(self.active)["version"], update.TARGET_VERSION)
+            self.assertEqual(update.identify(self.active)["version"], FUTURE)

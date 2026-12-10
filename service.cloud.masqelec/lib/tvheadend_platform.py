@@ -163,3 +163,7 @@ def detect(path="/etc/os-release"):
         ) from None
 
     return detect_from_text(text)
+
+
+def boot_identity(device):
+    return f"{device.target} {device.coreelec_version} {device.coreelec_build}"

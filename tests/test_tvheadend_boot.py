@@ -214,7 +214,7 @@ class TvheadendBootTests(unittest.TestCase):
             )
 
             worker.recover_before_kodi.assert_called_once_with(
-                callback
+                callback, build=None
             )
 
             self.assertEqual(

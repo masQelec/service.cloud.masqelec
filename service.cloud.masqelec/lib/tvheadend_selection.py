@@ -1,5 +1,7 @@
 """Use the firmware selector for the updater and for runtime identity checks."""
 import os
+import hashlib
+import runpy
 import shutil
 import stat
 import subprocess
@@ -78,3 +80,19 @@ def seed_factory(factory, active, transaction_root, expected):
         os.rename(seed, active)
         tx.sync_directory(active.parent)
         tx.sync_directory(transaction_root)
+
+
+SELECTOR_SHA256 = "64f8987b528c2a5b86d2a0214c656774dc63596810dfc3088bc4b179391cec12"
+
+
+def audited_selector():
+    try:
+        return hashlib.sha256(SELECTOR.read_bytes()).hexdigest() == SELECTOR_SHA256
+    except OSError:
+        return False
+
+
+def verify_candidate(candidate):
+    if not audited_selector():
+        raise tx.TransactionError("TVH_SELECTOR_NOT_AUDITED")
+    runpy.run_path(str(SELECTOR))["inspect"](candidate, FACTORY)

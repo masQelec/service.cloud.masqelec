@@ -224,14 +224,17 @@ def _transfer(
     return total
 
 
-def fetch_manifest(branch, base, opener=None):
+def fetch_manifest(branch, base, opener=None, *, addon_id=manifest.ADDON_ID, protected=False):
 
     major = _check_route(branch, base)
 
     raw = bytearray()
 
     _transfer(
-        base + "/" + MANIFEST_PATH,
+        base + "/" + (
+            f"pvr/{manifest.PACKAGE_FOLDERS[addon_id]}/manifest-v2.json"
+            if protected else MANIFEST_PATH
+        ),
         raw.extend,
         manifest.MAX_MANIFEST_BYTES,
         opener=opener,
@@ -239,7 +242,7 @@ def fetch_manifest(branch, base, opener=None):
     )
 
     return manifest.parse_manifest(
-        bytes(raw), major
+        bytes(raw), major, addon_id=addon_id
     )
 
 

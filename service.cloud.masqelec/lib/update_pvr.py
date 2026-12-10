@@ -35,6 +35,7 @@ from lib.pvr_http import (
 
 
 UPDATE_SUCCESS = {
+    "NO_COMPATIBLE_TARGET",
     "UPDATED",
     "UP_TO_DATE",
     "NO_RELEASE",
@@ -195,8 +196,6 @@ def sync_compatible_playlist(branch, base):
 
 
 def update_installed_tvheadend(branch, base):
-    if branch != "21":
-        return "DEFERRED_UNSUPPORTED_TVH_UPDATE_BRANCH"
     try:
         version.read_installed_version(tvh_selection.selected(boot.ACTIVE_ADDON) / "addon.xml")
     except (OSError, ValueError, RuntimeError):
@@ -382,6 +381,10 @@ def update_pvr():
             ),
         )
 
+        if ok and outcome in ("STAGED_FOR_BOOT", "AWAITING_TVH_HEALTH"):
+            deferred.append("recovery")
+            return finish()
+
         if (
             not ok
             or outcome not in RECOVERY_TERMINAL
@@ -441,8 +444,10 @@ def update_pvr():
             if outcome in UPDATE_SUCCESS:
                 pass
 
-            elif str(outcome).startswith("DEFERRED_"):
+            elif str(outcome).startswith("DEFERRED_") or outcome == "STAGED_FOR_BOOT":
                 deferred.append("tvheadend_update")
+                if outcome == "STAGED_FOR_BOOT":
+                    return finish()
 
             else:
                 failures.append("tvheadend_update")
@@ -488,19 +493,18 @@ def update_pvr():
         check_stack,
     )
 
-    if branch == "21":
-        from lib import pvr_hts_update
+    from lib import pvr_hts_update
 
-        if pvr_hts_update.ACTIVE.is_dir() or pvr_hts_update.FACTORY.is_dir():
-            def update_pvr_hts():
-                import xbmc
+    if pvr_hts_update.ACTIVE.is_dir() or pvr_hts_update.FACTORY.is_dir():
+        def update_pvr_hts():
+            import xbmc
 
-                return pvr_hts_update.run(
-                    branch, base, xbmc.executeJSONRPC, _tvh_api_get_json
-                )
+            return pvr_hts_update.run(
+                branch, base, xbmc.executeJSONRPC, _tvh_api_get_json
+            )
 
-            ok, outcome = run_step("pvr_hts_update", update_pvr_hts)
-            if ok and str(outcome).startswith("DEFERRED_"):
-                deferred.append("pvr_hts_update")
+        ok, outcome = run_step("pvr_hts_update", update_pvr_hts)
+        if ok and str(outcome).startswith("DEFERRED_"):
+            deferred.append("pvr_hts_update")
 
     return finish()
