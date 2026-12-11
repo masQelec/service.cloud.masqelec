@@ -46,38 +46,39 @@ class IptvLimitTests(unittest.TestCase):
 
         def save(endpoint, form, **_):
             self.assertEqual(endpoint, "idnode/save")
-            self.assertEqual(json.loads(form["node"]), {"uuid": MANAGED, "max_streams": 3})
+            self.assertEqual(json.loads(form["node"]), {"uuid": MANAGED, "max_streams": 5})
             if apply:
-                effective["max_streams"] = 3
+                effective["max_streams"] = 5
             if persist:
-                path.write_text(json.dumps(dict(data, max_streams=3)))
+                path.write_text(json.dumps(dict(data, max_streams=5)))
             return True, 200, "{}"
 
         return get, Mock(side_effect=save)
 
     def test_api_matrix_and_idempotence(self):
-        for value in (None, 0, 1, 2, 3, 4, 100):
+        for value in (None, 0, 1, 2, 3, 4, 5, 6, 100, -1, "5", 5.0, False):
             with self.subTest(value=value):
                 path, data = self.network(value)
                 get, post = self.fake_api(path, data)
                 before = path.read_bytes()
-                intended = value if value in (1, 2, 3) else 3
-                expected = "IPTV_LIMIT_VERIFIED" if value == intended else "IPTV_LIMIT_APPLIED"
+                intended = 5
+                unchanged = type(value) is int and value == intended
+                expected = "IPTV_LIMIT_VERIFIED" if unchanged else "IPTV_LIMIT_APPLIED"
                 self.assertEqual(limit.online(get, post, config=self.config), expected)
-                if value == intended:
+                if unchanged:
                     post.assert_not_called()
                     self.assertEqual(path.read_bytes(), before)
                 else:
                     post.assert_called_once()
                 self.assertEqual(json.loads(path.read_bytes()), dict(data, max_streams=intended))
                 self.assertEqual(limit.online(get, post, config=self.config), "IPTV_LIMIT_VERIFIED")
-                self.assertEqual(post.call_count, int(value != intended))
+                self.assertEqual(post.call_count, int(not unchanged))
 
     def test_native_save_omits_iptv_class_and_offline_loader_recognizes_url(self):
         path, data = self.network(0)
         get, _ = self.fake_api(path, data, persist=False)
         read = get
-        saved = dict(data, max_streams=3)
+        saved = dict(data, max_streams=5)
         del saved["class"]
 
         def update(endpoint, form, **_):
@@ -87,7 +88,7 @@ class IptvLimitTests(unittest.TestCase):
         def get(endpoint, **kwargs):
             result = read(endpoint, **kwargs)
             if path.exists() and "class" not in json.loads(path.read_bytes()) and endpoint == "idnode/load":
-                result[2]["entries"][0]["params"][-1]["value"] = 3
+                result[2]["entries"][0]["params"][-1]["value"] = 5
             return result
 
         self.assertEqual(limit.online(get, update, config=self.config), "IPTV_LIMIT_APPLIED")
@@ -127,7 +128,7 @@ class IptvLimitTests(unittest.TestCase):
         mux.mkdir()
         (mux / "existing").write_bytes(b"mux")
         self.assertEqual(limit.offline(self.config, self.archive, lambda: True), "IPTV_LIMIT_OFFLINE_APPLIED")
-        self.assertEqual(json.loads(path.read_bytes()), dict(data, max_streams=3))
+        self.assertEqual(json.loads(path.read_bytes()), dict(data, max_streams=5))
         self.assertEqual(other.read_bytes(), unrelated)
         self.assertEqual(sentinel.read_bytes(), b"timer")
         self.assertEqual((mux / "existing").read_bytes(), b"mux")
