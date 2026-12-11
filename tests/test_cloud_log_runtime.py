@@ -318,9 +318,9 @@ class CloudLogRuntimeTests(unittest.TestCase):
         directory = self.root
 
         self.assertEqual(device._report_name(directory, mac, node, "", {network: "ACCESS_DENIED"}, {}),
-                         ("KodiELEC", "provisional"))
+                         ("Equipo", "provisional"))
         self.assertEqual(device._report_name(directory, mac, node, "", {network: "OK", other: "OK"},
-                                             {network: label, other: "Otra red"}), ("KodiELEC", "provisional"))
+                                             {network: label, other: "Otra red"}), ("Equipo", "provisional"))
         self.assertEqual(device._report_name(directory, mac, node, network, {network: "OK"}, {network: label}),
                          (label, "observado"))
         for current_node, states in ((node, {network: "ACCESS_DENIED"}), ("", {}), (node, {other: "OK"})):
@@ -329,9 +329,9 @@ class CloudLogRuntimeTests(unittest.TestCase):
             self.assertEqual(device.log_records.ReportIdentity(name, mac, "eth0").filename(),
                              "CS905X330800186_0662307190cb_service.log")
         self.assertEqual(device._report_name(directory, mac, "012345aaaa", "", {}, {}),
-                         ("KodiELEC", "provisional"))
+                         ("Equipo", "provisional"))
         self.assertEqual(device._report_name(directory, "0662307190cc", node, "", {}, {}),
-                         ("KodiELEC", "provisional"))
+                         ("Equipo", "provisional"))
 
         renamed = label + "A"
         with patch.object(device.firmware_state.os, "replace", side_effect=OSError("interrupted")):
@@ -341,6 +341,92 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertEqual(device._report_name(directory, mac, node, network, {network: "OK"}, {network: renamed}),
                          (renamed, "observado"))
         self.assertEqual(device._report_name(directory, mac, "", "", {}, {}), (renamed, "recuperado"))
+
+    def test_r50_zerotier_cli_local_persisted_precedence_and_exact_report_name(self):
+        spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
+        device = importlib.util.module_from_spec(spec)
+        with patch.object(lib, "system_utils", Mock(), create=True), patch.object(lib, "log_utils", self.logs, create=True):
+            spec.loader.exec_module(device)
+        base = self.root / "zerotier" / "networks.d"
+        base.mkdir(parents=True)
+        network, other = "93afae59637c42ff", "1234567890abcdef"
+        node, mac = "012345abcd", "0662307190cb"
+        label = "CS905X330400278"
+        local_file = base / (network + ".conf")
+        public_file = base.parent / "identity.public"
+        public_file.write_text(node + ":0:example-public-key")
+        cli = {"online": True, "status": "OK", "name": label, "available": True}
+
+        def command(*args):
+            if args == ("ip", "addr", "show"):
+                return "2: eth0: <UP>\n    inet 192.0.2.1/24\n"
+            if cli["available"] and args[-1] == "info":
+                return json.dumps({"address": node, "online": cli["online"]})
+            if cli["available"] and args[-1] == "listnetworks":
+                return json.dumps([{"nwid": network, "name": cli["name"], "status": cli["status"],
+                                    "mac": "02:de:ad:be:ef:01"}])
+            return ""
+
+        def observe():
+            config = device.get_zerotier_ids([base], require_unique=True)
+            result = device.log_network_inventory({"eth0": mac, "wlan0": "00aa1111aaaa"},
+                                                  config, profile=self.root, emit=False)
+            self.logs.set_report_identity(result)
+            return result
+        with patch.object(device, "_local_command", side_effect=command), \
+                patch.object(device.shutil, "which", return_value="zerotier-cli"):
+            cli.update(available=False)
+            provisional = observe()
+            self.assertEqual(provisional.filename(), "Equipo_0662307190cb_service.log")
+            self.logs.write_log("Informe de laboratorio")
+            snapshot = self.logs.create_log_snapshot()
+            self.addCleanup(os.unlink, snapshot)
+            self.logs.archive_report(snapshot, provisional)
+            local_file.write_text(f"n={label}\nnwid={network}\nC=contenido-privado")
+            cli.update(status="ACCESS_DENIED", name="", available=True)
+            self.assertEqual(observe().filename(), f"{label}_{mac}_service.log")
+            self.assertIn("ACCESS_DENIED", self.active.read_text())
+            cli.update(available=False)
+            self.assertEqual(observe().name, label)
+            cli.update(available=True, online=False, name=label + "N")
+            self.assertEqual(observe().name, label + "N")
+            cli.update(available=False)
+            self.assertEqual(observe().name, label + "N")
+            local_file.unlink()
+            public_file.unlink()
+            identity = observe()
+            self.assertEqual(identity.name, label + "N")
+            local_file.write_text(f"n=Red distinta\nnwid={other}")
+            self.assertEqual(observe().name, label + "N")
+            old = self.root / "informes" / provisional.filename()
+            initial = old.read_bytes()
+            self.logs.archive_report(snapshot, provisional)
+            self.logs.archive_report(snapshot, identity)
+            self.logs.archive_report(snapshot, identity, incident=True)
+            self.assertEqual(old.read_bytes(), initial)
+            self.assertEqual((self.root / "informes" / identity.filename()).read_bytes(),
+                             (self.root / "informes" / "incidencias" / identity.filename()).read_bytes())
+            self.assertEqual(len(list((self.root / "informes").glob("Equipo*.log"))), 1)
+            saved = (self.root / "zerotier-report-identity" / "identity.json").read_text()
+            self.assertNotIn("contenido-privado", saved + self.active.read_text())
+
+    def test_first_denied_name_persists_without_authorization_and_rejects_bad_names(self):
+        spec = importlib.util.spec_from_file_location("network_runtime_test", ROOT / "lib/device_utils.py")
+        device = importlib.util.module_from_spec(spec)
+        with patch.object(lib, "system_utils", Mock(), create=True), patch.object(lib, "log_utils", self.logs, create=True):
+            spec.loader.exec_module(device)
+        network, other = "93afae59637c42ff", "1234567890abcdef"
+        node, mac = "012345abcd", "0662307190cb"
+        for name in ("https://prueba.invalid/", "../../copia", other, "KodiELEC"):
+            self.assertEqual(device._report_name(self.root, mac, node, network, {}, {network: name}),
+                             ("Equipo", "provisional"))
+        self.assertEqual(device._report_name(self.root, mac, node, "", {network: "ACCESS_DENIED", other: "OK"},
+                                             {network: "Correcto", other: "Otra"}), ("Equipo", "provisional"))
+        self.assertEqual(device._report_name(self.root, mac, node, network, {network: "ACCESS_DENIED"},
+                                             {network: "Correcto"}), ("Correcto", "observado"))
+        self.assertEqual(device._report_name(self.root, mac, "", "", {}, {}), ("Correcto", "recuperado"))
+        self.assertEqual(device._report_name(self.root, mac, "0123450000", "", {}, {}), ("Equipo", "provisional"))
+        self.assertIsNone(device.log_records.ReportIdentity("Correcto", mac, "zt0123").filename())
 
     def test_pvr_version_is_preserved_and_real_address_is_redacted(self):
         from lib import log_records
@@ -367,7 +453,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
                 patch.object(device, "Path", side_effect=lambda _: sysnet):
             identity = device.log_network_inventory({"eth0": "unknown_mac", "wlan0": "02deadbeef01"}, {})
         self.assertIsNone(identity.filename())
-        self.assertEqual(identity.name, "KodiELEC")
+        self.assertEqual(identity.name, "Equipo")
 
     def test_multiline_secrets_redacted_before_each_destination(self):
 
