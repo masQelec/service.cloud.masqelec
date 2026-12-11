@@ -5,7 +5,7 @@ import unittest
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 from lib import status_messages
 from lib import log_records
 
@@ -85,6 +85,7 @@ class CoordinatorTests(unittest.TestCase):
         )
 
         self.health = step("health", "PASS")
+        self.iptv_limit = step("iptv_limit", "IPTV_LIMIT_VERIFIED")
 
         self.ns = load_functions(
             "lib/update_pvr.py",
@@ -103,6 +104,10 @@ class CoordinatorTests(unittest.TestCase):
                 "pending_transaction": self.pending,
                 "native_playlist": SimpleNamespace(busy=Mock(return_value=False)),
                 "sync_compatible_playlist": self.playlist,
+                "enforce_iptv_limit": self.iptv_limit,
+                "pvr_iptv_limit": SimpleNamespace(
+                    READY={"IPTV_LIMIT_VERIFIED"}, ensure_prestart=Mock(), LimitError=type("LimitError", (RuntimeError,), {}),
+                ),
                 "update_installed_tvheadend": self.runtime,
                 "convergence": SimpleNamespace(check=Mock(return_value="CONVERGED"), CONVERGED="CONVERGED"),
                 "_tvh_api_get_json": Mock(),
@@ -139,8 +144,14 @@ class CoordinatorTests(unittest.TestCase):
             },
         )
 
-    def run_cycle(self):
-        return self.ns["update_pvr"]()
+    def run_cycle(self, **kwargs):
+        return self.ns["update_pvr"](**kwargs)
+
+    def test_limit_only_runs_without_optional_maintenance(self):
+        result = self.run_cycle(limit_only=True)
+        self.assertEqual(result["status"], "OK")
+        self.assertEqual(self.calls, ["iptv_limit"])
+        self.playlist.assert_not_called()
 
     def test_no_release_keeps_native_maintenance(self):
 
@@ -164,6 +175,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(
             self.calls,
             [
+                "iptv_limit",
                 "credentials",
                 "xmltv_settings",
                 "tvheadend_update",
@@ -172,6 +184,15 @@ class CoordinatorTests(unittest.TestCase):
                 "health",
             ],
         )
+
+    def test_unverified_iptv_limit_blocks_playlist(self):
+        self.iptv_limit.side_effect = None
+        self.iptv_limit.return_value = "DEFERRED_IPTV_LIMIT_API"
+        result = self.run_cycle()
+        self.assertEqual(result["status"], "DEFERRED")
+        self.assertEqual(result["deferred"], ["iptv_limit"])
+        self.playlist.assert_not_called()
+        self.runtime.assert_not_called()
 
     def test_recovery_has_priority(self):
 
@@ -259,7 +280,7 @@ class CoordinatorTests(unittest.TestCase):
 
         self.assertEqual(
             self.calls,
-            ["credentials", "xmltv_settings"],
+            ["iptv_limit", "credentials", "xmltv_settings"],
         )
 
         self.assertIn(
@@ -357,6 +378,7 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(
                 self.calls,
                 [
+                    "iptv_limit",
                     "credentials",
                     "xmltv_settings",
                     "tvheadend_update",
@@ -427,6 +449,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(
             self.calls,
             [
+                "iptv_limit",
                 "credentials",
                 "xmltv_settings",
                 "tvheadend_update",
@@ -475,6 +498,7 @@ class WorkerTests(unittest.TestCase):
                 "_PVR_LOCK": threading.Lock(),
                 "_last_pvrcheck_ts": None,
                 "_last_pvr_attempt_ts": None,
+                "_last_iptv_limit_attempt_ts": None,
                 "_pvr_startup_finished_ts": None,
                 "_PVR_RETRY_SECS": 300,
                 "_task_is_in_cooldown": self.cooldown,
@@ -578,7 +602,7 @@ class WorkerTests(unittest.TestCase):
 
         self.periodic()
 
-        self.update.assert_not_called()
+        self.assertEqual(self.update.call_args_list, [call(limit_only=True), call(limit_only=True)])
 
     def test_shared_lock(self):
 
@@ -604,13 +628,13 @@ class WorkerTests(unittest.TestCase):
 
         self.periodic()
 
-        self.update.assert_not_called()
+        self.update.assert_called_once_with(limit_only=True)
 
         self.clock += 12 * 3600
 
         self.periodic()
 
-        self.update.assert_called_once()
+        self.assertEqual(self.update.call_args_list, [call(limit_only=True), call()])
 
     def test_periodic_disabled(self):
 
@@ -622,7 +646,7 @@ class WorkerTests(unittest.TestCase):
 
         self.periodic()
 
-        self.update.assert_called_once()
+        self.assertEqual(self.update.call_args_list, [call(), call(limit_only=True)])
 
     def test_zero_period(self):
 
@@ -634,7 +658,7 @@ class WorkerTests(unittest.TestCase):
 
         self.periodic()
 
-        self.update.assert_called_once()
+        self.assertEqual(self.update.call_args_list, [call(), call(limit_only=True)])
 
     def test_retry_measured_after_completion(self):
 
