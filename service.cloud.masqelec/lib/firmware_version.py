@@ -99,7 +99,14 @@ def parse_build(value):
         raise FirmwareVersionError("INVALID_BUILD")
 
     try:
-        datetime.strptime(value, "%Y%m%d%H%M%S")
+        datetime(
+            int(value[0:4]),
+            int(value[4:6]),
+            int(value[6:8]),
+            int(value[8:10]),
+            int(value[10:12]),
+            int(value[12:14]),
+        )
     except ValueError:
         raise FirmwareVersionError(
             "INVALID_BUILD"

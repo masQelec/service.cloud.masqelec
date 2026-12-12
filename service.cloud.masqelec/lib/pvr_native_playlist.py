@@ -233,7 +233,8 @@ def automatic_plan(base, installed, api_get, playlist, credentials, fetch):
 def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, recheck,
                approval=APPROVAL, receipt=RECEIPT, config=boot.ACTIVE_CONFIG,
                playlist=pvr_playlist.PLAYLIST, credentials=pvr_playlist.CREDENTIALS,
-               fetch=pvr_playlist.download_template, now=time.time, log=None):
+               fetch=pvr_playlist.download_template, now=time.time, log=None,
+               reconnect=None):
     """Run under the existing Tvheadend lifecycle lock."""
     state = read_private(receipt)
     markers = pending_networks(config)
@@ -311,6 +312,8 @@ def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, rec
             if pending and status == "SKIPPED":
                 return {"status": "DEFERRED_CHANNEL_METADATA_REVIEW"}
             if not kodi_converged(rpc, plan["kodi"]):
+                if reconnect is not None:
+                    reconnect(receipt, state, plan["kodi"], idle, recheck)
                 return {"status": "DEFERRED_KODI_CONVERGENCE"}
             recheck()
             if digest(pvr_playlist.read_limited(playlist, pvr_playlist.MAX_PLAYLIST)) != state["target"]:

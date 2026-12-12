@@ -208,6 +208,12 @@ MASTER = {
 }
 
 MOUNTS = {
+    "LEGACY_ROLLBACK_ARCHIVED": "Restauración verificada y diario archivado. La migración podrá reevaluarse en otro ciclo.",
+    "BLOCKED_LEGACY_FINALIZATION": "La restauración anterior requiere finalizarse antes de intentar otra migración.",
+    "OAUTH_HEALTHY": "Acceso OAuth verificado en ambas cuentas.",
+    "OAUTH_RATE_LIMITED": "Limitación temporal de cuota; se conservan las credenciales locales.",
+    "OAUTH_UNAVAILABLE": "Acceso temporalmente indisponible; se conservan las credenciales locales.",
+    "OAUTH_MIXED_UNAVAILABLE": "Limitación de cuota e indisponibilidad temporal; se conservan las credenciales locales.",
     "ACTIVE_VERIFIED_LEGACY_RETIRED": "Montajes verificados y servicios antiguos retirados.",
     "ACTIVE_CLEAN_ALREADY": "Montajes activos y verificados.",
     "ACTIVE_HEALTHY": "Montajes activos y verificados.",

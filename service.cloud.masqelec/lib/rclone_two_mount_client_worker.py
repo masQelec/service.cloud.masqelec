@@ -77,6 +77,26 @@ def _media_check(index, known):
     return live.LocalAdapter._probe_known_media(path)
 
 
+def non_auth_summary(states):
+    """Report only observed probe outcomes, never OAuth data."""
+    if len(states) != 2:
+        return "OAUTH_UNAVAILABLE"
+
+    rate = "rate_limited" in states
+    unavailable = any(
+        state not in ("ok", "rate_limited")
+        for state in states
+    )
+
+    if rate and unavailable:
+        return "OAUTH_MIXED_UNAVAILABLE"
+    if rate:
+        return "OAUTH_RATE_LIMITED"
+    if unavailable:
+        return "OAUTH_UNAVAILABLE"
+    return "OAUTH_HEALTHY"
+
+
 def tick(rpc_call, *, authorized=False, now=None,
          read_sources=None, transport=None, key=None, known=None,
          probe=None, role=None):
@@ -108,8 +128,12 @@ def tick(rpc_call, *, authorized=False, now=None,
         canonical, accounts = local()
         if not isinstance(accounts, (list, tuple)) or len(accounts) != 2:
             return "BLOCKED_SOURCES"
+        non_auth_states = []
+
         for index, account in enumerate(accounts):
-            if _auth_state(index, account) != "auth":
+            state = _auth_state(index, account)
+            if state != "auth":
+                non_auth_states.append(state)
                 continue
             actual_known = known if known is not None else media_samples.discover()
             if not actual_known:
@@ -128,7 +152,7 @@ def tick(rpc_call, *, authorized=False, now=None,
                 key=secret, rpc_call=rpc_call,
                 media_check=lambda i: _media_check(i, actual_known),
                 authorized=True)
-        return "HEALTHY_OR_UNAVAILABLE"
+        return non_auth_summary(non_auth_states)
     except (OSError, ValueError, TypeError, RuntimeError, KeyError,
             UnicodeError, OverflowError):
         return "BLOCKED_WORKER_ERROR"

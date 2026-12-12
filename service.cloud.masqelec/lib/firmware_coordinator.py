@@ -376,7 +376,7 @@ def build_production_cycle(
         production_bootstrap=initial,
         production_reboot=True,
         ui=FirmwareUI(
-            xbmcgui, localize=xbmcaddon.Addon().getLocalizedString, monitor=monitor, kodi=xbmc,
+            xbmcgui, localize=xbmcaddon.Addon("service.cloud.masqelec").getLocalizedString, monitor=monitor, kodi=xbmc,
             prompt_directory=xbmcvfs.translatePath("special://temp"),
         ),
         explicit_activity_check=env.check_explicit_activity,

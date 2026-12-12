@@ -77,7 +77,14 @@ def _parse_utc(ver_text: str):
     if not m:
         return None
     try:
-        dt = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ")  # naive UTC
+        dt = datetime(
+            int(m.group(1)[0:4]),
+            int(m.group(1)[5:7]),
+            int(m.group(1)[8:10]),
+            int(m.group(1)[11:13]),
+            int(m.group(1)[14:16]),
+            int(m.group(1)[17:19]),
+        )  # naive UTC
         return int(calendar.timegm(dt.timetuple()))
     except Exception:
         return None

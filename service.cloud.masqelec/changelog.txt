@@ -1,3 +1,15 @@
+2.3.36
+- Corrige la recuperación de migraciones rclone interrumpidas.
+- Diferencia los errores OAuth de problemas de red y cuotas.
+- Conserva las credenciales locales y los ajustes de Google Drive.
+- Corrige la interpretación de fechas del firmware y del catálogo.
+- Elimina dependencias circulares durante la carga de módulos.
+- Conserva asociaciones XMLTV y equivalencias revisadas.
+- Incorpora reconexión protegida y persistente del cliente PVR.
+- Añade normalización transaccional de rollback y operaciones durables.
+- Incluye regresiones de recuperación e interrupciones simuladas.
+- Candidato de desarrollo R32 pendiente de validación integral; sin distribución.
+
 2.3.35
 - Corrige el destino del perfil DVR predeterminado cuando está vacío o usa la raíz.
 - Supervisa Tvheadend y los volúmenes de almacenamiento, con informes de incidencias y recuperación.

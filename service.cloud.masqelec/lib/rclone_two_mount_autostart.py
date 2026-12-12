@@ -15,6 +15,7 @@ from lib import rclone_two_mount_media_samples as media_samples
 from lib import rclone_two_mount_plan as plan
 from lib import rclone_two_mount_active_maintenance as maintenance
 from lib import rclone_two_mount_boot_install as boot_install
+from lib import rclone_two_mount_legacy_finalize as finalize
 
 _STATUSES = frozenset({
     "DISABLED", "BLOCKED_RELEASE_GATES", "BLOCKED_NOT_ROOT",
@@ -140,6 +141,29 @@ def tick(rpc_call, *, adapter_factory=None):
                 "ALREADY_CLEAN": "ACTIVE_CLEAN_ALREADY",
             }.get(result, result if result in _STATUSES
                   else "BLOCKED_LOCAL_ERROR")
+        # A completed rollback must be finalized before a new cutover.
+        if mode == "legacy":
+            previous = maker(
+                rpc_call=rpc_call,
+                live_enabled=True,
+                known_media_files=()
+            )
+            previous_tx = os.path.join(
+                previous.txn_parent, rollout.CANDIDATE_ID
+            )
+
+            if os.path.lexists(previous_tx):
+                finalized = finalize.archive_clean_restored(
+                    previous, authorized=True
+                )
+
+                if finalized == "ARCHIVED":
+                    # Never archive and cut over in the same worker tick.
+                    return "LEGACY_ROLLBACK_ARCHIVED"
+
+                if finalized != "NO_PENDING":
+                    return "BLOCKED_LEGACY_FINALIZATION"
+
         # Starting the cutover without crash/reboot recovery enabled could
         # leave all four legacy FUSE disabled after power loss. Fail before
         # media discovery, journal, systemd changes, or mount operations.

@@ -242,7 +242,18 @@ def checked_node(api_get, uuid, node_class, path):
     return node
 
 
-def xmltv_links(api_get, target, others, saved):
+# Reviewed aliases for the official masQelec guide only.
+XMLTV_REVIEWED_ALIASES = {
+    "ES| STAR CHANNEL": "|ES| STAR CHANNEL",
+    "ES| STAR CHANNEL FHD": "|ES| STAR CHANNEL FHD",
+    "|ES| LA SEXTAFHD": "|ES| LA SEXTA FHD",
+    "|ES| ONETORO": "|ES| ONE TORO",
+    "|ES| ONETORO FHD": "|ES| ONE TORO FHD",
+}
+
+
+def xmltv_links(api_get, target, others, saved, *,
+                allow_reviewed_aliases=False):
     rows = entries(api_get, "epggrab/channel/list")
     require(len(rows) <= 12000, "XMLTV_SOURCE_LIMIT")
     sources = {}
@@ -286,6 +297,7 @@ def xmltv_links(api_get, target, others, saved):
     blocked = False
     plan = []
     expected = {}
+    alias_expected = {}
     for identity, links in required.items():
         effective = sources.get((target, identity))
         observed = effective[1] if effective else []
@@ -294,6 +306,29 @@ def xmltv_links(api_get, target, others, saved):
         if not additions and not observed:
             continue
         if effective is None:
+            alias = (
+                XMLTV_REVIEWED_ALIASES.get(identity)
+                if allow_reviewed_aliases is True else None
+            )
+            alternative = sources.get((target, alias))
+            if alternative is not None:
+                uuid, observed_links, enabled = alternative
+                if (
+                    enabled is True
+                    and additions <= set(observed_links)
+                    and all(channels.get(link) is True
+                            for link in additions)
+                ):
+                    if uuid not in alias_expected:
+                        alias_expected[uuid] = (
+                            alias, set(observed_links)
+                        )
+                    else:
+                        alias_expected[uuid][1].update(
+                            observed_links
+                        )
+                    continue
+
             missing = True
             continue
         uuid, observed, enabled = effective
@@ -311,6 +346,14 @@ def xmltv_links(api_get, target, others, saved):
                         "XMLTV_SOURCE_IDENTITY_CHANGED")
                 return node
             plan.append(("idnode/save", uuid, load, {"channels": desired}))
+    for uuid, (identity, links) in alias_expected.items():
+        if uuid in expected:
+            require(expected[uuid][0] == identity,
+                    "XMLTV_ALIAS_IDENTITY_CONFLICT")
+            expected[uuid][1].update(links)
+        else:
+            expected[uuid] = (identity, links)
+
     return missing, blocked, plan, expected
 
 
@@ -421,9 +464,28 @@ def saved_modules(root, target, duplicate_paths, target_settings):
                     for path in duplicate_paths))
 
 
+def xmltv_migration_plan(general, epg, links, target, disable,
+                         *, missing, links_pending):
+    """Advance verified links without retiring incomplete donors."""
+    plan = [general, epg, *links, target]
+    if not missing and not links_pending:
+        plan += disable
+    return plan
+
+
+def xmltv_progress_verified(pending, blocked, remaining,
+                            *, allow_missing=False):
+    return (
+        not blocked
+        and not remaining
+        and (allow_missing or not pending)
+    )
+
+
 def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
                   authorized=False, active_root=None, activity_allowed=lambda: False,
-                  allowed_roots=None, config_root=None):
+                  allowed_roots=None, config_root=None,
+                  aliases_allowed=lambda: False):
     if authorized is not True:
         return {"status": "NOT_AUTHORIZED"}
     if active_root is None:
@@ -472,7 +534,18 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
     active_path = modules[active]
     has_donors = bool(duplicates or saved)
     duplicate_paths = set(duplicates.values())
-    missing, blocked, links, expected = (xmltv_links(api_get, active_path, duplicate_paths, saved)
+    allow_aliases = aliases_allowed() is True
+
+    def writable():
+        return (
+            activity_allowed() is True
+            and (not allow_aliases
+                 or aliases_allowed() is True)
+        )
+    missing, blocked, links, expected = (xmltv_links(
+                    api_get, active_path, duplicate_paths, saved,
+                    allow_reviewed_aliases=allow_aliases,
+                )
                                          if has_donors else (False, False, [], {}))
     if blocked:
         return {"status": "DEFERRED_XMLTV_CHANNEL_DISABLED"}
@@ -486,11 +559,10 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
     # Native idnodes are saved asynchronously. Keep the donor enabled until
     # the receiver's links can actually be read back from disk.
     links_pending = config_root is not None and not saved_links(config_root, active_path, expected)
-    plan = [general_plan, epg_plan, target_plan]
-    if not missing:
-        plan = [general_plan, epg_plan, *links, target_plan]
-        if not links_pending:
-            plan += disable
+    plan = xmltv_migration_plan(
+        general_plan, epg_plan, links, target_plan, disable,
+        missing=missing, links_pending=links_pending,
+    )
 
     def pending_status():
         if missing:
@@ -503,15 +575,26 @@ def ensure_config(api_get=_tvh_api_get_json, api_post=_tvh_api_post_form, *,
     changes = [changes_for(load(), desired) for _, _, load, desired in plan]
     if not any(changes):
         return {"status": pending_status() or "UNCHANGED"}
-    if activity_allowed() is not True:
+    if not writable():
         return {"status": "DEFERRED_ACTIVITY"}
     def verify():
-        if has_donors and not missing:
-            pending, blocked, remaining, _ = xmltv_links(api_get, active_path, duplicate_paths, saved)
-            require(not pending and not blocked and not remaining, "XMLTV_LINKS_NOT_CONFIRMED")
+        require(not allow_aliases or aliases_allowed() is True,
+                "XMLTV_SOURCE_CHANGED")
+        if has_donors and (links or not missing):
+            pending, blocked, remaining, _ = xmltv_links(
+                    api_get, active_path, duplicate_paths, saved,
+                    allow_reviewed_aliases=allow_aliases,
+                )
+            require(
+                xmltv_progress_verified(
+                    pending, blocked, remaining,
+                    allow_missing=missing,
+                ),
+                "XMLTV_LINKS_NOT_CONFIRMED",
+            )
 
     try:
-        apply_verified(api_post, plan, activity_allowed, verify)
+        apply_verified(api_post, plan, writable, verify)
     except ConfigError as error:
         if str(error) == "XMLTV_ACTIVITY_CHANGED":
             return {"status": "DEFERRED_ACTIVITY"}

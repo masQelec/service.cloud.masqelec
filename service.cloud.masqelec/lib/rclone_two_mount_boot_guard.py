@@ -97,6 +97,12 @@ def recovery_required(*, parent=TXN_PARENT, state_path=rollout.STATE_PATH,
         marker = os.path.lexists(state_path)
         if not present:
             return marker
+        # Normalization is independently journaled.
+        # Its marker remains until the verified journal is archived.
+        if os.path.lexists(
+                os.path.join(target, "normalization.json")):
+            return True
+
         phase = journal.phase(target)
         if phase == "prepared":
             return marker

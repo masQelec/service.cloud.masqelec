@@ -454,6 +454,73 @@ class LocalAdapter:
         journal._sync(self.unit_dir)
         self._systemctl("daemon-reload")
 
+    def _verified_existing_recovery(self, current):
+        """Reutilizar exclusivamente un rollback legacy verificado."""
+        from lib import rclone_two_mount_boot_guard as guard
+
+        self._require_enabled()
+
+        if self.txn is None or self.at_stop is None:
+            raise ValueError("Missing recovery inventory")
+
+        if journal.phase(self.txn) != "rollback_required":
+            raise ValueError("Unexpected rollback phase")
+
+        if guard.client_recovery_pending():
+            raise ValueError("Concurrent account recovery")
+
+        if not self.new_fully_unmounted():
+            raise ValueError("New mounts still present")
+
+        if any(self._active(u) for u in rollout.BIND_SERVICES):
+            raise ValueError("Bind services still active")
+
+        if not self.legacy_healthy():
+            raise ValueError("Legacy mounts not ready")
+
+        if not guard._legacy_recovery_complete(
+                self.txn, self.unit_dir):
+            raise ValueError("Invalid recovery overrides")
+
+        recovery = os.path.join(
+            self.txn, "canonical-recovery-candidate.conf")
+
+        raw, _ = stage._read_file(
+            recovery, confidential=True)
+
+        token_policy.validate_master_layout(raw)
+        token_policy.validate_master_layout(current)
+
+        for candidate in (current, raw, self.at_stop):
+            if not conf.same_non_token_settings(
+                    self.baseline, candidate):
+                raise ValueError("Recovery identity changed")
+
+        for unit in rollout.LEGACY_SERVICES:
+            folder = os.path.join(self.unit_dir, unit + ".d")
+
+            if set(os.listdir(folder)) != {recovery_units.DROPIN}:
+                raise ValueError("Unexpected legacy override")
+
+            actual, _ = stage._read_file(
+                os.path.join(self.unit_dir, unit))
+
+            if actual != self.units[unit]:
+                raise ValueError("Legacy unit changed")
+
+            if self.legacy_unit_file_state(unit) != "enabled":
+                raise ValueError("Legacy unit not enabled")
+
+        return True
+
+    def _resume_existing_recovery(self, current):
+        if self.legacy_healthy():
+            return self._verified_existing_recovery(current)
+
+        from lib import rclone_two_mount_legacy_finalize as finalize
+
+        return finalize.verify_existing_cold(self, current)
+
     def reconcile_and_restore_legacy(self):
         self._require_enabled()
         if self.txn is None:
@@ -462,6 +529,14 @@ class LocalAdapter:
         if phase in ("cutover_started", "active"):
             journal.transition(self.txn, phase, "rollback_required")
         current, _ = stage._read_file(self.canonical, confidential=True)
+        recovery_file = os.path.join(
+            self.txn, "canonical-recovery-candidate.conf")
+
+        if os.path.lexists(recovery_file):
+            if self._resume_existing_recovery(current):
+                return
+            raise ValueError("Existing recovery not verified")
+
         if self.at_stop is not None:
             snapshots = []
             for index, path in enumerate(self.account_confs):
@@ -581,6 +656,13 @@ class LocalAdapter:
         for unit in rollout.LEGACY_SERVICES:
             self._systemctl("enable", unit)
             self._systemctl("start", unit)
+
+        for _ in range(120):
+            if self.legacy_healthy():
+                return
+            time.sleep(0.25)
+
+        raise RuntimeError("Legacy mounts readiness timeout")
 
     def legacy_healthy(self):
         self._require_enabled()

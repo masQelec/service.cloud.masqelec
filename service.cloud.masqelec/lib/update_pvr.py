@@ -190,6 +190,29 @@ def sync_compatible_playlist(branch, base):
 
             from lib import jsonrpc_utils, tvheadend_activity, tvheadend_boot_install
 
+            from lib import pvr_reconnect_runtime
+
+            def reconnect(receipt, state, expected, idle, recheck):
+                def protected_idle():
+                    return (
+                        not xbmc.getCondVisibility("Library.IsScanningVideo")
+                        and not xbmc.getCondVisibility("Library.IsScanningMusic")
+                        and not xbmc.getCondVisibility("Library.IsCleaningVideo")
+                        and idle()
+                    )
+
+                result = pvr_reconnect_runtime.attempt(
+                    receipt, state, expected,
+                    jsonrpc_utils.jsonrpc_try,
+                    protected_idle, recheck
+                )
+                log_utils.state(
+                    "pvr-reconnect",
+                    "Reconexión protegida: " + result,
+                    module="PVR"
+                )
+                return result
+
             return native_playlist.coordinate(
                 branch, verified, base, api_get=_tvh_api_get_json,
                 post=_tvh_api_post_form,
@@ -200,6 +223,7 @@ def sync_compatible_playlist(branch, base):
                     "--no-block", "restart", boot.TVH_UNIT
                 ),
                 rpc=jsonrpc_utils.jsonrpc_try, recheck=recheck_native, log=log_utils.logger("PVR"),
+                reconnect=reconnect,
             )
 
         if native_playlist.busy():
@@ -273,7 +297,16 @@ def reconcile_xmltv_config():
     with lifecycle.Lifecycle(boot.TRANSACTION_ROOT).locked():
         if pending_transaction():
             return {"status": "DEFERRED_PENDING_TVH_TRANSACTION"}
-        return pvr_config.ensure_config(authorized=True, activity_allowed=xmltv_activity_allowed)
+        def aliases_allowed():
+            return pvr_epg_settings.inspect_settings() == dict(
+                pvr_epg_settings.DESIRED_SETTINGS
+            )
+
+        return pvr_config.ensure_config(
+            authorized=True,
+            activity_allowed=xmltv_activity_allowed,
+            aliases_allowed=aliases_allowed,
+        )
 
 
 def update_pvr(*, limit_only=False):
@@ -297,6 +330,7 @@ def update_pvr(*, limit_only=False):
         )
 
         labels = {
+            "pvr_reconnect": "Reconexión protegida PVR",
             "iptv_limit": "Límite IPTV",
             "iptv_prestart": "Protección IPTV de arranque",
             "credentials": "Credenciales",
@@ -406,6 +440,34 @@ def update_pvr(*, limit_only=False):
             failures.append(name)
 
             return False, None
+
+    # Restore a client interrupted during a previous reconnect,
+    # even when ordinary maintenance is in limit-only mode.
+    from lib import pvr_reconnect_runtime
+
+    if os.path.lexists(
+            pvr_reconnect_runtime.receipt_path(native_playlist.RECEIPT)):
+
+        def recover_pvr_client():
+            from lib import jsonrpc_utils
+
+            with lifecycle.Lifecycle(boot.TRANSACTION_ROOT).locked():
+                result = pvr_reconnect_runtime.recover_pending(
+                    native_playlist.RECEIPT,
+                    jsonrpc_utils.jsonrpc_try
+                )
+                return result
+
+        ok, restored = run_step("pvr_reconnect", recover_pvr_client)
+
+        if not ok:
+            return finish()
+
+        if restored != "NO_PENDING":
+            deferred.append("pvr_reconnect")
+            return finish()
+
+        steps.pop("pvr_reconnect", None)
 
     # Load the pre-start protection even when an existing transaction or a
     # restarting backend prevents API access. Reloading systemd does not stop TVH.

@@ -13,11 +13,20 @@ import xbmcgui
 import xbmcvfs
 
 from lib import log_records
-from lib import status_messages, utils
+import xbmcaddon
 
-ADDON_ID = utils.ADDON_ID
-ADDON_NAME = utils.ADDON_NAME
-_addon = utils.addon
+from lib import status_messages, constants
+
+ADDON_ID = constants.ADDON_ID
+_addon = xbmcaddon.Addon(id=ADDON_ID)
+
+try:
+    ADDON_NAME = (
+        _addon.getAddonInfo("name")
+        or constants.ADDON_NAME
+    )
+except Exception:
+    ADDON_NAME = constants.ADDON_NAME
 PROFILE_PATH = xbmcvfs.translatePath(_addon.getAddonInfo("profile"))
 LOG_FILE = os.path.join(PROFILE_PATH, "service.log")
 MAX_LOG_BYTES = 512 * 1024

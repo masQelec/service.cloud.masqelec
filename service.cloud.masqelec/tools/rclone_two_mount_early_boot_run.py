@@ -28,6 +28,88 @@ _ALLOWED = frozenset({
 
 
 
+def recovery_route(state, mode, account_pending,
+                   client_enabled, restored_verified=False):
+    """Select exactly one recovery path without mutable operations."""
+    if state == "INTERRUPTED":
+        if mode != "unsafe" or account_pending:
+            return "BLOCKED_INCONSISTENT_STATE"
+        return "MIGRATION"
+
+    if state == "ACTIVE_NO_RECOVERY":
+        if mode != "active":
+            return "BLOCKED_INCONSISTENT_STATE"
+        if not account_pending:
+            return "ACTIVE_NO_RECOVERY"
+        if not client_enabled:
+            return "BLOCKED_FEATURE_DISABLED"
+        return "CLIENT"
+
+    if mode == "legacy" and not account_pending:
+        if state == "NO_PENDING" or restored_verified:
+            return "NO_PENDING"
+
+    return "BLOCKED_INCONSISTENT_STATE"
+
+
+def dispatch_recovery():
+    from lib import rclone_two_mount_boot_guard as guard
+    from lib import rclone_two_mount_rollout as rollout
+    from lib import rclone_two_mount_journal as journal
+
+    state = early.interrupted_state(
+        early.live.TXN_PARENT, rollout.STATE_PATH
+    )
+    mode = rollout.mode(True)
+    pending = guard.client_recovery_pending()
+
+    restored = False
+    if state == "BLOCKED_INCONSISTENT_STATE" and mode == "legacy":
+        txn = os.path.join(
+            early.live.TXN_PARENT, rollout.CANDIDATE_ID
+        )
+        if os.path.lexists(txn):
+            restored = (
+                journal.phase(txn) == "legacy_restored"
+                and not guard.recovery_required(
+                    feature_allowed=True
+                )
+            )
+
+    route = recovery_route(
+        state, mode, pending,
+        getattr(
+            constants,
+            "RCLONE_TWO_MOUNT_CLIENT_RECOVERY_ENABLED",
+            False
+        ) is True,
+        restored_verified=restored
+    )
+
+    if route == "MIGRATION":
+        return early.execute(
+            authorized=True,
+            rollback_verified=getattr(
+                constants,
+                "RCLONE_TWO_MOUNT_ROLLBACK_GATE_PASSED",
+                False
+            ) is True
+        )
+
+    if route == "CLIENT":
+        from lib import rclone_two_mount_client_early_boot as client
+        role = client._get_role()
+
+        if role not in ("MASTER", "CLIENT"):
+            return "BLOCKED_ROLE_UNAVAILABLE"
+        if not client_role.allowed(role):
+            return "BLOCKED_NOT_CLIENT"
+
+        return client.execute(authorized=True)
+
+    return route
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args != ["--recover"]:
@@ -37,26 +119,7 @@ def main(argv=None):
     # migration remains gated off and cannot be authorized by this hook.
     # Rollback gate and feature gates are independent of systemd installation.
     try:
-        if getattr(constants, "RCLONE_TWO_MOUNT_CLIENT_RECOVERY_ENABLED",
-                   False) is True:
-            from lib import rclone_two_mount_client_early_boot as client
-            role = client._get_role()
-            if role not in ("MASTER", "CLIENT"):
-                result = "BLOCKED_ROLE_UNAVAILABLE"
-            elif client_role.allowed(role):
-                result = client.execute(authorized=True)
-            else:
-                result = early.execute(
-                    authorized=True,
-                    rollback_verified=(getattr(
-                        constants, "RCLONE_TWO_MOUNT_ROLLBACK_GATE_PASSED",
-                        False) is True))
-        else:
-            result = early.execute(
-                authorized=True,
-                rollback_verified=(getattr(
-                    constants, "RCLONE_TWO_MOUNT_ROLLBACK_GATE_PASSED",
-                    False) is True))
+        result = dispatch_recovery()
     except Exception:
         # No traceback or exception text: they might contain path/token data.
         result = "MANUAL_RECOVERY_REQUIRED"
