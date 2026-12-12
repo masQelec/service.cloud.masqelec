@@ -1,11 +1,15 @@
 import ast
+import os
+import sys
+import tempfile
+from contextlib import nullcontext
 import re
 import threading
 import unittest
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 from lib import status_messages
 from lib import log_records
 
@@ -87,6 +91,17 @@ class CoordinatorTests(unittest.TestCase):
         self.health = step("health", "PASS")
         self.iptv_limit = step("iptv_limit", "IPTV_LIMIT_VERIFIED")
 
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+
+        self.receipt = (
+            Path(temporary.name) / "transition.json"
+        )
+
+        self.reconnect_lock = Mock(
+            return_value=nullcontext()
+        )
+
         self.ns = load_functions(
             "lib/update_pvr.py",
             {"update_pvr"},
@@ -99,10 +114,26 @@ class CoordinatorTests(unittest.TestCase):
                 "log_records": log_records,
                 "status_messages": status_messages,
                 "re": re,
+                "os": os,
+                "boot": SimpleNamespace(
+                    TRANSACTION_ROOT=(
+                        self.receipt.parent / "tvheadend"
+                    )
+                ),
+                "lifecycle": SimpleNamespace(
+                    Lifecycle=Mock(
+                        return_value=SimpleNamespace(
+                            locked=self.reconnect_lock
+                        )
+                    )
+                ),
                 "xmltv_activity_allowed": lambda: True,
                 "reconcile_xmltv_config": self.config,
                 "pending_transaction": self.pending,
-                "native_playlist": SimpleNamespace(busy=Mock(return_value=False)),
+                "native_playlist": SimpleNamespace(
+                    busy=Mock(return_value=False),
+                    RECEIPT=self.receipt
+                ),
                 "sync_compatible_playlist": self.playlist,
                 "enforce_iptv_limit": self.iptv_limit,
                 "pvr_iptv_limit": SimpleNamespace(
@@ -146,6 +177,105 @@ class CoordinatorTests(unittest.TestCase):
 
     def run_cycle(self, **kwargs):
         return self.ns["update_pvr"](**kwargs)
+
+    def test_claimed_reconnect_restored_before_limit_only(self):
+        import lib
+
+        from lib import pvr_reconnect_runtime as reconnect
+        from lib import pvr_native_playlist as native
+
+        path = reconnect.receipt_path(self.receipt)
+
+        native.write_receipt(path, {
+            "schema": 1,
+            "transition": "a" * 64,
+            "phase": "claimed",
+        })
+
+        enabled = False
+        writes = []
+
+        def rpc(method, params=None, **kwargs):
+            nonlocal enabled
+
+            if method == "Addons.GetAddonDetails":
+                return True, {
+                    "addon": {"enabled": enabled}
+                }, None
+
+            if method == "Addons.SetAddonEnabled":
+                self.assertEqual(params["addonid"], "pvr.hts")
+                self.assertIs(params["enabled"], True)
+
+                enabled = True
+                writes.append(enabled)
+
+                return True, "OK", None
+
+            raise AssertionError(method)
+
+        api = SimpleNamespace(jsonrpc_try=rpc)
+
+        with patch.dict(sys.modules, {
+            "lib.jsonrpc_utils": api
+        }), patch.object(
+            lib, "jsonrpc_utils", api, create=True
+        ):
+            result = self.run_cycle(limit_only=True)
+
+            self.assertEqual(result["status"], "DEFERRED")
+            self.assertEqual(
+                result["deferred"], ["pvr_reconnect"]
+            )
+            self.assertEqual(self.calls, [])
+            self.assertTrue(enabled)
+            self.assertEqual(writes, [True])
+            self.reconnect_lock.assert_called_once()
+
+            self.assertEqual(
+                native.read_private(path)["phase"],
+                "completed"
+            )
+
+            # No second reconnect on the following cycle.
+            result = self.run_cycle(limit_only=True)
+
+            self.assertEqual(result["status"], "OK")
+            self.assertEqual(self.calls, ["iptv_limit"])
+            self.assertEqual(writes, [True])
+            self.assertFalse(path.exists())
+
+    def test_invalid_reconnect_receipt_blocks_maintenance(self):
+        import lib
+
+        from lib import pvr_reconnect_runtime as reconnect
+        from lib import pvr_native_playlist as native
+
+        path = reconnect.receipt_path(self.receipt)
+
+        native.write_receipt(path, {
+            "schema": 1,
+            "transition": "a" * 64,
+            "phase": "invalid",
+        })
+
+        api = SimpleNamespace(jsonrpc_try=Mock())
+
+        with patch.dict(sys.modules, {
+            "lib.jsonrpc_utils": api
+        }), patch.object(
+            lib, "jsonrpc_utils", api, create=True
+        ):
+            result = self.run_cycle()
+
+        self.assertEqual(result["status"], "DEFERRED")
+        self.assertEqual(
+            result["steps"]["pvr_reconnect"],
+            "BLOCKED_RECEIPT_CONFLICT"
+        )
+        self.assertEqual(self.calls, [])
+        self.assertTrue(path.exists())
+        api.jsonrpc_try.assert_not_called()
 
     def test_limit_only_runs_without_optional_maintenance(self):
         result = self.run_cycle(limit_only=True)

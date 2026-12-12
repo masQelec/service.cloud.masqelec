@@ -225,6 +225,7 @@ class ChannelMetadataTests(unittest.TestCase):
 
     def test_periodic_maintenance_reaches_existing_pvr_hts_stage(self):
         maintenance = test_pvr_native_integration.CoordinatorTests()
+        self.addCleanup(maintenance.doCleanups)
         maintenance.setUp()
         maintenance.ns["native_playlist"].busy.side_effect = self.receipt.exists
         maintenance.playlist.side_effect = lambda *_args: self.coordinate()

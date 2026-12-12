@@ -267,7 +267,8 @@ def archive_route(result, expected):
 
             actual = auto.tick(
                 lambda request: "",
-                adapter_factory=lambda **kw: adapter
+                adapter_factory=lambda **kw: adapter,
+                txn_parent=str(root)
             )
 
             assert actual == expected

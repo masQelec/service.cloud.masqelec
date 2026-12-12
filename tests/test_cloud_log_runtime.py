@@ -46,11 +46,19 @@ class CloudLogRuntimeTests(unittest.TestCase):
         utils.ADDON_NAME = "Cloud masQelec"
 
         utils.addon = Mock()
-        utils.addon.getAddonInfo.return_value = str(self.root)
+        utils.addon.getAddonInfo.side_effect = {
+            "id": utils.ADDON_ID,
+            "name": utils.ADDON_NAME,
+            "profile": str(self.root),
+        }.__getitem__
         utils.addon.getSettingBool.return_value = True
+
+        addon_api = types.ModuleType("xbmcaddon")
+        addon_api.Addon = Mock(return_value=utils.addon)
 
         mocks = patch.dict(sys.modules, {
             "xbmc": xbmc,
+            "xbmcaddon": addon_api,
             "xbmcgui": gui,
             "xbmcvfs": vfs,
             "lib.utils": utils,
@@ -73,6 +81,10 @@ class CloudLogRuntimeTests(unittest.TestCase):
 
         self.logs = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.logs)
+
+        addon_api.Addon.assert_called_once_with(
+            id="service.cloud.masqelec"
+        )
 
         self.active = Path(self.logs.LOG_FILE)
         self.xbmc = xbmc

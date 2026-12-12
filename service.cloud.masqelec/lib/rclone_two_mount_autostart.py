@@ -5,6 +5,7 @@ NO opera por defecto. Solo el addon de una release aprobada activará los
 flags independientes. No publica credenciales ni modifica archivos STRM.
 """
 import os
+from functools import partial
 
 from lib import constants
 from lib import rclone_two_mount_kodi_idle as kodi_idle
@@ -23,6 +24,8 @@ _STATUSES = frozenset({
     "BLOCKED_UNSAFE_STATE", "BLOCKED_PREPARED_STATE",
     "DEFERRED_PLAYBACK_ACTIVE", "BLOCKED_UNEXPECTED_MODE",
     "BLOCKED_LOCAL_ERROR", "ACTIVE_PENDING_CLEANUP",
+    "LEGACY_ROLLBACK_ARCHIVED",
+    "BLOCKED_LEGACY_FINALIZATION",
     "ACTIVE_VERIFIED_LEGACY_RETIRED", "ACTIVE_CLEAN_ALREADY",
     "ROLLED_BACK", "BLOCKED_MANUAL_RECOVERY_REQUIRED",
     "BLOCKED_RECOVERY_NOT_ENABLED",
@@ -72,7 +75,7 @@ def _valid_media_paths(paths):
     return True
 
 
-def tick(rpc_call, *, adapter_factory=None):
+def tick(rpc_call, *, adapter_factory=None, txn_parent=None):
     """Una evaluación del primer arranque o de una migración diferida.
 
     La migración del mismo equipo es transaccional; otras instalaciones
@@ -94,6 +97,15 @@ def tick(rpc_call, *, adapter_factory=None):
         mode = rollout.mode(True)
         maker = (adapter_factory if adapter_factory is not None
                  else live.LocalAdapter)
+
+        parent = (
+            live.TXN_PARENT
+            if txn_parent is None
+            else os.fspath(txn_parent)
+        )
+
+        if txn_parent is not None:
+            maker = partial(maker, txn_parent=parent)
         if mode not in ("legacy", "prepared", "active", "unsafe"):
             return "BLOCKED_UNEXPECTED_MODE"
         if mode == "prepared":
@@ -141,24 +153,32 @@ def tick(rpc_call, *, adapter_factory=None):
                 "ALREADY_CLEAN": "ACTIVE_CLEAN_ALREADY",
             }.get(result, result if result in _STATUSES
                   else "BLOCKED_LOCAL_ERROR")
-        # A completed rollback must be finalized before a new cutover.
+        # Inspect the journal before constructing an adapter.
+        # Missing journal is the ordinary first-cutover path.
         if mode == "legacy":
-            previous = maker(
-                rpc_call=rpc_call,
-                live_enabled=True,
-                known_media_files=()
-            )
             previous_tx = os.path.join(
-                previous.txn_parent, rollout.CANDIDATE_ID
+                parent, rollout.CANDIDATE_ID
             )
 
-            if os.path.lexists(previous_tx):
+            try:
+                os.lstat(previous_tx)
+            except FileNotFoundError:
+                pass
+            else:
+                previous = maker(
+                    rpc_call=rpc_call,
+                    live_enabled=True,
+                    known_media_files=()
+                )
+
+                if os.fspath(previous.txn_parent) != parent:
+                    return "BLOCKED_LEGACY_FINALIZATION"
+
                 finalized = finalize.archive_clean_restored(
                     previous, authorized=True
                 )
 
                 if finalized == "ARCHIVED":
-                    # Never archive and cut over in the same worker tick.
                     return "LEGACY_ROLLBACK_ARCHIVED"
 
                 if finalized != "NO_PENDING":

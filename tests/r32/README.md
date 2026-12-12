@@ -28,3 +28,29 @@ Run in an isolated compatible test environment with the addon directory on PYTHO
 - Separate approval and creation of the distribution ZIP and repository index.
 
 No real OAuth credentials, runtime configuration, client database, or distribution artifacts are included.
+
+
+## R36 Ubuntu validation
+
+- Original 2.3.35 baseline: 2809 tests, zero failures.
+- Initial R32 candidate: 59 unique failing identifiers.
+- Corrected candidate: 2814 tests, zero failures and errors.
+- Targeted suite: 107 tests passed.
+- Additional R32 suite: all six scripts passed (126 cases).
+- Python source compilation: 361 files.
+- Tests executed in isolated Docker containers without network access,
+  host storage mounts or additional Linux capabilities.
+
+Corrections:
+- Lazy creation of the legacy rollback adapter.
+- Explicit transaction directory injection for isolated tests.
+- Accurate Kodi addon identity and profile fixtures.
+- PVR recovery priority and invalid receipt integration tests.
+- Early boot recovery state fixtures and overlapping transaction checks.
+- Proper cleanup of temporary PVR test resources.
+
+This checkpoint validates automated regressions, not physical deployment.
+Systemd normalization, writer coordination and hardware integration
+remain pending.
+
+SOURCE ONLY. NO DISTRIBUTION ZIP.
