@@ -73,11 +73,22 @@ class FakeStorage:
 
         return True
 
-    def canonical_only(self):
-        return self.committed and self.overrides == 0
+    def canonical_only(
+        self, *, allow_token_refresh=False
+    ):
+        return (
+            self.committed
+            and self.overrides == 0
+            and (
+                self.commit_valid
+                or allow_token_refresh is True
+            )
+        )
 
     def start_canonical(self):
-        assert self.canonical_only()
+        assert self.canonical_only(
+            allow_token_refresh=True
+        )
 
         if not self.active:
             self.starts += 1
@@ -93,7 +104,9 @@ class FakeStorage:
             self.active
             and self.enabled
             and self.healthy
-            and self.canonical_only()
+            and self.canonical_only(
+                allow_token_refresh=True
+            )
         )
 
 
@@ -280,7 +293,7 @@ def health_pending(tx, ops):
     ops.healthy = False
 
     assert run(tx, ops) == "LEGACY_HEALTH_PENDING"
-    assert norm.read_phase(tx) == "canonical_ready"
+    assert norm.read_phase(tx) == "start_authorized"
 
     ops.healthy = True
 
@@ -314,5 +327,98 @@ def guard_pending(tx, ops):
 
 exercise("normalization_guard", guard_pending)
 
-print("NORMALIZATION_REGRESSIONS=17_PASS")
+
+def stop_before_authorization(tx, ops):
+
+    store = norm._store
+
+    def stop_after_ready(folder, previous, current):
+
+        store(folder, previous, current)
+
+        if current == "canonical_ready":
+            raise PowerLoss(current)
+
+    with patch.object(
+        norm, "_store",
+        side_effect=stop_after_ready
+    ):
+        try:
+            run(tx, ops)
+        except PowerLoss:
+            pass
+        else:
+            raise AssertionError("Missing interruption")
+
+    assert norm.read_phase(tx) == "canonical_ready"
+    assert ops.writers_frozen()
+    assert ops.starts == 0
+
+
+def changed_before_authorization(tx, ops):
+
+    stop_before_authorization(tx, ops)
+
+    ops.commit_valid = False
+
+    assert run(
+        tx, ops
+    ) == "CANONICAL_COMMIT_UNVERIFIED"
+
+    assert norm.read_phase(tx) == "canonical_ready"
+    assert ops.starts == 0
+    assert not ops.active
+
+
+def writer_before_authorization(tx, ops):
+
+    stop_before_authorization(tx, ops)
+
+    ops.active = True
+
+    assert run(tx, ops) == "WRITERS_NOT_VERIFIED"
+
+    assert norm.read_phase(tx) == "canonical_ready"
+    assert ops.starts == 0
+
+
+def refreshed_after_authorized_start(tx, ops):
+
+    ops.fail = "start"
+
+    try:
+        run(tx, ops)
+    except PowerLoss:
+        pass
+    else:
+        raise AssertionError("Missing interruption")
+
+    assert norm.read_phase(tx) == "start_authorized"
+    assert ops.active
+    assert ops.starts == 1
+
+    # Simulate token rotation after a successful start.
+    ops.commit_valid = False
+
+    complete(tx, ops)
+
+    assert ops.starts == 1
+
+
+exercise(
+    "changed_before_authorization",
+    changed_before_authorization
+)
+
+exercise(
+    "writer_before_authorization",
+    writer_before_authorization
+)
+
+exercise(
+    "refreshed_after_authorized_start",
+    refreshed_after_authorized_start
+)
+
+print("NORMALIZATION_REGRESSIONS=21_PASS")
 print("NO_REAL_STORAGE_MUTATIONS=PASS")

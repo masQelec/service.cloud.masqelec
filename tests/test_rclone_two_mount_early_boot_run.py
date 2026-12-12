@@ -47,6 +47,29 @@ class RunnerTests(unittest.TestCase):
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
 
+        from lib import rclone_two_mount_writer_fence as fence
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+
+        self.fence_parent = str(
+            Path(temp.name) / "writer-fence"
+        )
+
+        for patcher in (
+            mock.patch.object(
+                fence, "FENCE_PARENT",
+                self.fence_parent
+            ),
+            mock.patch.object(
+                fence, "normalization_pending",
+                return_value=False
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
     def set_client_pending(self):
         self.migration_state.return_value = "ACTIVE_NO_RECOVERY"
         self.layout.return_value = "active"
@@ -191,6 +214,64 @@ class RunnerTests(unittest.TestCase):
         )
         legacy.assert_not_called()
         recovery.assert_not_called()
+
+
+    def test_early_boot_holds_common_fence(self):
+        from lib import rclone_two_mount_writer_fence as fence
+
+        def recover(**options):
+            with self.assertRaises(BlockingIOError):
+                with fence.hold(self.fence_parent):
+                    self.fail("Early boot without common fence")
+
+            return "ROLLED_BACK"
+
+        with mock.patch.object(
+            runner.early, "execute",
+            side_effect=recover
+        ):
+            self.assertEqual(
+                runner.dispatch_recovery(),
+                "ROLLED_BACK"
+            )
+
+    def test_early_boot_busy_is_nonfatal(self):
+        from lib import rclone_two_mount_writer_fence as fence
+
+        with fence.hold(self.fence_parent):
+            with mock.patch.object(
+                runner.early, "execute"
+            ) as recover, contextlib.redirect_stdout(
+                io.StringIO()
+            ) as output:
+
+                self.assertEqual(
+                    runner.main(["--recover"]), 0
+                )
+
+            recover.assert_not_called()
+
+        self.assertIn(
+            "MASQELEC_EARLY_BOOT=BLOCKED_WRITER_BUSY",
+            output.getvalue()
+        )
+
+    def test_early_boot_blocks_normalization(self):
+        from lib import rclone_two_mount_writer_fence as fence
+
+        fence.normalization_pending.return_value = True
+
+        with mock.patch.object(
+            runner.early, "execute"
+        ) as recover:
+
+            self.assertEqual(
+                runner.dispatch_recovery(),
+                "BLOCKED_INCONSISTENT_STATE"
+            )
+
+        recover.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

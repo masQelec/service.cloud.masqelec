@@ -16,6 +16,7 @@ Notas:
 """
 
 import os
+from functools import wraps
 import time
 import shutil
 import subprocess
@@ -143,6 +144,10 @@ def _terminate_proc_tree(proc: subprocess.Popen, name: str = "rclone"):
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                 else:
                     proc.kill()
+
+                # Reap after SIGKILL before returning.
+                proc.wait(timeout=5)
+
             except Exception:
                 pass
     except Exception as e:
@@ -150,7 +155,54 @@ def _terminate_proc_tree(proc: subprocess.Popen, name: str = "rclone"):
 
 
 # ---------- API: inspección remota ----------
-def stat_remote(remote: str, remote_path: str, *, timeout=None) -> dict:
+
+def _serialized_transfer(*, stat_result=False):
+    """Hold the common storage fence throughout a native transfer.
+
+    A deferred operation does not launch rclone.
+    Internal verification uses the already protected implementation.
+    """
+
+    def decorate(function):
+
+        @wraps(function)
+        def guarded(*args, **kwargs):
+
+            from lib import constants
+            from lib import rclone_two_mount_writer_fence as fence
+
+            result = []
+
+            def operation():
+                result.append(function(*args, **kwargs))
+
+            status = fence.run_serialized(
+                operation,
+                feature_allowed=getattr(
+                    constants,
+                    "RCLONE_TWO_MOUNT_FEATURE_ALLOWED",
+                    False
+                ) is True
+            )
+
+            if status == "EXECUTED":
+                return result[0]
+
+            if stat_result:
+                return {
+                    "exists": None,
+                    "size": 0,
+                    "error": status,
+                }
+
+            return False
+
+        return guarded
+
+    return decorate
+
+
+def _stat_remote(remote: str, remote_path: str, *, timeout=None) -> dict:
     """
     Comprueba si existe remote:remote_path -> {exists: True/False/None, size:int, error?:str}
     exists=None indica estado indeterminado (p.ej. rate limit).
@@ -192,6 +244,21 @@ def stat_remote(remote: str, remote_path: str, *, timeout=None) -> dict:
 
 
 # ---------- API: progreso “por lista” (Drive-friendly) ----------
+
+@_serialized_transfer(stat_result=True)
+def stat_remote(
+    remote: str,
+    remote_path: str,
+    *,
+    timeout=None
+) -> dict:
+    """Serialized public remote inspection."""
+    return _stat_remote(
+        remote, remote_path, timeout=timeout
+    )
+
+
+@_serialized_transfer()
 def copy_selected_remote_files_with_progress(
     remote: str,
     remote_dir: str,
@@ -237,7 +304,7 @@ def copy_selected_remote_files_with_progress(
     sizes: Dict[str, int] = {}
     for rp in rel_paths_sorted:
         full_remote = f"{remote_dir.rstrip('/')}/{rp}"
-        st = stat_remote(remote, full_remote)
+        st = _stat_remote(remote, full_remote)
         if st.get("exists") is True:
             sizes[rp] = int(st.get("size") or 0)
         else:
@@ -285,43 +352,57 @@ def copy_selected_remote_files_with_progress(
                 log_utils.write_log(f"[rclone copy list] error lanzando rclone: {e}", "ERROR", module="RCLONE")
                 break
 
-            last_local = 0
+            try:
+                deadline = time.monotonic() + RCLONE_TIMEOUT
+                last_local = 0
 
-            while True:
-                if is_canceled():
-                    _terminate_proc_tree(proc, name="rclone(copyto)")
-                    log_utils.write_log("[rclone copy list] cancelado durante copyto.", "INFO", module="RCLONE")
-                    return False
+                while True:
 
-                rc = proc.poll()
-                try:
-                    cur = os.path.getsize(local_path) if os.path.exists(local_path) else 0
-                except Exception:
-                    cur = last_local
-                if cur < last_local:
-                    cur = last_local
-                last_local = cur
+                    if time.monotonic() >= deadline:
+                        log_utils.write_log(
+                            "Descarga: límite de tiempo alcanzado.",
+                            "WARNING",
+                            module="RCLONE"
+                        )
+                        break
 
-                if target_size > 0:
-                    pct_file = min(100.0, (cur * 100.0) / float(target_size))
-                    on_progress_per_file(
-                        rp, pct_file,
-                        f"Descargando {os.path.basename(rp)}… {cur/1_000_000:.1f}/{target_size/1_000_000:.1f} MB"
-                    )
-                else:
-                    on_progress_per_file(rp, 50.0, f"Descargando {os.path.basename(rp)}…")
+                    if is_canceled():
+                        log_utils.write_log("[rclone copy list] cancelado durante copyto.", "INFO", module="RCLONE")
+                        return False
 
-                if rc is not None:
-                    if rc == 0 and os.path.exists(local_path) and os.path.getsize(local_path) > 0:
-                        on_progress_per_file(rp, 100.0, f"Completado {os.path.basename(rp)}")
-                        on_file_done(rp)
-                        success = True
+                    rc = proc.poll()
+                    try:
+                        cur = os.path.getsize(local_path) if os.path.exists(local_path) else 0
+                    except Exception:
+                        cur = last_local
+                    if cur < last_local:
+                        cur = last_local
+                    last_local = cur
+
+                    if target_size > 0:
+                        pct_file = min(100.0, (cur * 100.0) / float(target_size))
+                        on_progress_per_file(
+                            rp, pct_file,
+                            f"Descargando {os.path.basename(rp)}… {cur/1_000_000:.1f}/{target_size/1_000_000:.1f} MB"
+                        )
                     else:
-                        level = "WARNING" if not required else "ERROR"
-                        log_utils.write_log(f"[rclone copy list] rc={rc} al copiar {rp}", level, module="RCLONE")
-                    break
+                        on_progress_per_file(rp, 50.0, f"Descargando {os.path.basename(rp)}…")
 
-                time.sleep(0.35)
+                    if rc is not None:
+                        if rc == 0 and os.path.exists(local_path) and os.path.getsize(local_path) > 0:
+                            on_progress_per_file(rp, 100.0, f"Completado {os.path.basename(rp)}")
+                            on_file_done(rp)
+                            success = True
+                        else:
+                            level = "WARNING" if not required else "ERROR"
+                            log_utils.write_log(f"[rclone copy list] rc={rc} al copiar {rp}", level, module="RCLONE")
+                        break
+
+                    time.sleep(0.35)
+
+            finally:
+                if proc.poll() is None:
+                    _terminate_proc_tree(proc, name="rclone(copyto)")
 
             if success:
                 break
@@ -345,6 +426,7 @@ def copy_selected_remote_files_with_progress(
 
 
 # ---------- API básicos (compatibilidad) ----------
+@_serialized_transfer()
 def sync_remote_dir(remote: str,
                     remote_dir: str,
                     local_dir: str,
@@ -427,6 +509,7 @@ def sync_remote_dir(remote: str,
     return False
 
 
+@_serialized_transfer()
 def copy_remote_to_tmp_then_move(remote: str, remote_path: str, final_dir: str) -> bool:
     """
     Copia remote:remote_path → tmp_dir → final_dir (validación mínima).
@@ -506,6 +589,7 @@ def copy_remote_to_tmp_then_move(remote: str, remote_path: str, final_dir: str) 
             pass
 
 
+@_serialized_transfer()
 def copy_to_tmp_then_move_remote(src_path: str, remote: str, remote_path: str,
                                  keep_tmp: bool = False, restore_on_fail: bool = True, *,
                                  timeout=None, attempts=None, quiet_failure=False) -> bool:
@@ -556,8 +640,8 @@ def copy_to_tmp_then_move_remote(src_path: str, remote: str, remote_path: str,
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=deadline)
 
             if proc.returncode == 0:
-                st = (stat_remote(remote, remote_path) if timeout is None
-                      else stat_remote(remote, remote_path, timeout=timeout))
+                st = (_stat_remote(remote, remote_path) if timeout is None
+                      else _stat_remote(remote, remote_path, timeout=timeout))
                 if st.get("exists") and st.get("size", 0) > 0 and (
                         timeout is None or st["size"] == os.path.getsize(tmp_file)):
                     uploaded = True

@@ -16,6 +16,7 @@ PHASES = (
     "claimed",
     "canonical_committed",
     "canonical_ready",
+    "start_authorized",
     "verified",
 )
 
@@ -152,7 +153,34 @@ def run(folder, ops, *, authorized=False):
 
         if phase == "canonical_ready":
 
+            # Before granting permission to start any canonical
+            # writer, require quiescence and the exact commit.
+            if ops.writers_frozen() is not True:
+                return "WRITERS_NOT_VERIFIED"
+
+            if ops.verify_commit() is not True:
+                return "CANONICAL_COMMIT_UNVERIFIED"
+
             if ops.canonical_only() is not True:
+                return "CANONICAL_LAYOUT_UNVERIFIED"
+
+            _store(
+                folder,
+                "canonical_ready",
+                "start_authorized"
+            )
+
+            phase = "start_authorized"
+
+        if phase == "start_authorized":
+
+            # A previous invocation may already have started
+            # some or all canonical services.
+            # Start must be idempotent; the live adapter must
+            # independently verify the service configuration.
+            if ops.canonical_only(
+                allow_token_refresh=True
+            ) is not True:
                 return "CANONICAL_LAYOUT_UNVERIFIED"
 
             if ops.start_canonical() is not True:
@@ -163,7 +191,7 @@ def run(folder, ops, *, authorized=False):
 
             _store(
                 folder,
-                "canonical_ready",
+                "start_authorized",
                 "verified"
             )
 
@@ -171,7 +199,9 @@ def run(folder, ops, *, authorized=False):
 
         if phase == "verified":
 
-            if ops.canonical_only() is not True:
+            if ops.canonical_only(
+                allow_token_refresh=True
+            ) is not True:
                 return "CANONICAL_LAYOUT_UNVERIFIED"
 
             if ops.verify_live() is not True:

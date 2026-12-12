@@ -15,6 +15,7 @@ from lib import rclone_two_mount_recovery_units as recovery_units
 
 TXN_PARENT = "/storage/.config/masqelec/rclone-v2-transaction"
 CLIENT_TXN_PARENT = "/storage/.config/masqelec/rclone-v2-client-recovery"
+ARCHIVE_PENDING = "normalization-archive-pending.json"
 
 
 def client_recovery_pending(parent=None):
@@ -93,6 +94,10 @@ def recovery_required(*, parent=TXN_PARENT, state_path=rollout.STATE_PATH,
         return True
     target = os.path.join(parent, rollout.CANDIDATE_ID)
     try:
+        if os.path.lexists(
+                os.path.join(parent, ARCHIVE_PENDING)):
+            return True
+
         present = os.path.lexists(target)
         marker = os.path.lexists(state_path)
         if not present:

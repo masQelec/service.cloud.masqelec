@@ -317,11 +317,65 @@ def legitimate_refresh_after_start(e):
 
     e.frozen = False
 
-    assert a.canonical_only()
+    assert not a.canonical_only()
+
+    assert a.canonical_only(
+        allow_token_refresh=True
+    )
 
     assert e.canonical.read_bytes() == refreshed
 
     blocked(a.commit_canonical)
+
+
+
+def changed_after_override_removal(e):
+
+    a = e.adapter()
+
+    assert a.commit_canonical()
+    assert a.remove_owned_overrides()
+
+    external = fixture("external", "local")
+
+    journal._replace_private(
+        str(e.canonical), external
+    )
+
+    # No writer was authorized yet.
+    assert e.frozen
+    assert not a.verify_commit()
+    assert not a.canonical_only()
+    assert e.canonical.read_bytes() == external
+
+
+def changed_identity_after_start(e):
+
+    a = e.adapter()
+
+    assert a.commit_canonical()
+    assert a.remove_owned_overrides()
+
+    changed = fixture(
+        "refreshed", "local"
+    ).replace(
+        b"drive_id = one1",
+        b"drive_id = different-account"
+    )
+
+    journal._replace_private(
+        str(e.canonical), changed
+    )
+
+    e.frozen = False
+
+    assert not a.canonical_only()
+
+    assert not a.canonical_only(
+        allow_token_refresh=True
+    )
+
+    assert e.canonical.read_bytes() == changed
 
 
 for scenario in (
@@ -333,9 +387,11 @@ for scenario in (
     changed_override,
     changed_canonical,
     unsafe_permissions,
-    legitimate_refresh_after_start
+    legitimate_refresh_after_start,
+    changed_after_override_removal,
+    changed_identity_after_start
 ):
     exercise(scenario.__name__, scenario)
 
-print("NORMALIZATION_FILESYSTEM_REGRESSIONS=9_PASS")
+print("NORMALIZATION_FILESYSTEM_REGRESSIONS=11_PASS")
 print("NO_REAL_OAUTH_FILES_ACCESSED=PASS")

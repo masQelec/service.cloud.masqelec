@@ -257,7 +257,9 @@ class NormalizationFiles:
 
         return self.canonical_only()
 
-    def canonical_only(self):
+    def canonical_only(
+        self, *, allow_token_refresh=False
+    ):
 
         if any(
             os.path.lexists(folder)
@@ -271,8 +273,13 @@ class NormalizationFiles:
 
         policy.validate_master_layout(current)
 
-        # OAuth tokens may legitimately rotate after the
-        # canonical services have started.
+        # Exact content is mandatory by default.
+        # The coordinator may permit token changes only
+        # after durable start authorization. The live
+        # adapter remains responsible for writer ownership.
+        if allow_token_refresh is not True:
+            return current == after
+
         return conf.same_non_token_settings(
             after, current
         )

@@ -22,6 +22,10 @@ _ALLOWED = frozenset({
     "MANUAL_RECOVERY_REQUIRED", "BLOCKED_NOT_CLIENT",
     "BLOCKED_NOT_ACTIVE", "BLOCKED_MEDIA",
     "BLOCKED_ROLE_UNAVAILABLE",
+    "BLOCKED_WRITER_BUSY",
+    "NORMALIZATION_ARCHIVED",
+    "BLOCKED_NORMALIZATION_DEFERRED",
+    "BLOCKED_NORMALIZATION_PENDING",
 })
 
 
@@ -52,7 +56,7 @@ def recovery_route(state, mode, account_pending,
     return "BLOCKED_INCONSISTENT_STATE"
 
 
-def dispatch_recovery():
+def _dispatch_recovery_locked():
     from lib import rclone_two_mount_boot_guard as guard
     from lib import rclone_two_mount_rollout as rollout
     from lib import rclone_two_mount_journal as journal
@@ -108,6 +112,45 @@ def dispatch_recovery():
         return client.execute(authorized=True)
 
     return route
+
+
+def dispatch_recovery():
+    """Serialize early boot against ordinary storage workers."""
+
+    from lib import rclone_two_mount_writer_fence as fence
+    from lib import rclone_two_mount_normalization_guards as normalizer
+
+    normalization = normalizer.run_scheduled(headless=True)
+
+    if normalization == "NORMALIZATION_ARCHIVED":
+        return normalization
+
+    if normalization not in ("NO_PENDING", "DISABLED"):
+
+        if normalization.startswith("DEFERRED_"):
+            return "BLOCKED_NORMALIZATION_DEFERRED"
+
+        return "BLOCKED_NORMALIZATION_PENDING"
+
+    try:
+        with fence.hold() as lease:
+
+            if not lease.owned():
+                return "MANUAL_RECOVERY_REQUIRED"
+
+            if fence.normalization_pending(
+                allow_rollback=True
+            ):
+                # R39 will provide the dedicated normalization route.
+                return "BLOCKED_INCONSISTENT_STATE"
+
+            return _dispatch_recovery_locked()
+
+    except BlockingIOError:
+        return "BLOCKED_WRITER_BUSY"
+
+    except (OSError, ValueError):
+        return "MANUAL_RECOVERY_REQUIRED"
 
 
 def main(argv=None):

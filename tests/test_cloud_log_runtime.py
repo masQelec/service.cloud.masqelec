@@ -535,6 +535,28 @@ class CloudLogRuntimeTests(unittest.TestCase):
 
         import subprocess
 
+        from lib import rclone_two_mount_writer_fence as fence
+        from lib import rclone_two_mount_boot_guard as guard
+
+        # Use the actual cooperative lock in an isolated directory.
+        # The test simulates healthy storage, not real device state.
+        for patcher in (
+            patch.object(
+                fence, "FENCE_PARENT",
+                str(self.root / "writer-fence")
+            ),
+            patch.object(
+                fence, "normalization_pending",
+                return_value=False
+            ),
+            patch.object(
+                guard, "recovery_required",
+                return_value=False
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
         spec = importlib.util.spec_from_file_location("rclone_log_tests", ROOT / "lib/rclone_utils.py")
         rclone = importlib.util.module_from_spec(spec)
         with patch.object(lib, "log_utils", self.logs, create=True):
@@ -551,7 +573,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         with patch.object(rclone, "_select_tmp_dir", return_value=str(self.root / "temp")), \
              patch.object(rclone, "which_rclone", return_value="rclone"), \
              patch.object(rclone, "_copy_atomic", return_value=True), \
-             patch.object(rclone, "stat_remote", return_value={"exists":True,"size":4}):
+             patch.object(rclone, "_stat_remote", return_value={"exists":True,"size":4}):
             with patch.object(rclone.subprocess, "run", side_effect=[failed, passed]):
                 self.assertTrue(rclone.copy_to_tmp_then_move_remote(str(source), "log", "test/output.log"))
             sink.offer.assert_not_called()

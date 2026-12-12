@@ -61,6 +61,7 @@ from lib import rclone_two_mount_health
 from lib import rclone_two_mount_startup_stage
 from lib import rclone_two_mount_boot_guard
 from lib import rclone_two_mount_autostart
+from lib import rclone_two_mount_writer_fence
 from lib import rclone_two_mount_master_runtime
 from lib import rclone_two_mount_client_worker
 
@@ -708,6 +709,114 @@ def _upload_log():
 _rclone_v2_autostart_last = None
 
 
+
+def _serialized_storage_worker(operation, *, recovery=False):
+    """Single outer fence for a complete storage worker."""
+
+    result = rclone_two_mount_writer_fence.run_serialized(
+        operation,
+        recovery=recovery,
+        feature_allowed=getattr(
+            constants,
+            "RCLONE_TWO_MOUNT_FEATURE_ALLOWED",
+            False
+        ) is True
+    )
+
+    messages = {
+        "DEFERRED_WRITER_BUSY":
+            "Almacenamiento ocupado; mantenimiento aplazado.",
+        "BLOCKED_WRITER_FENCE":
+            "No se pudo garantizar la exclusividad del almacenamiento.",
+        "BLOCKED_NORMALIZATION_PENDING":
+            "Normalización de montajes pendiente de recuperación.",
+        "BLOCKED_CLIENT_RECOVERY":
+            "Recuperación de credenciales del cliente pendiente.",
+        "BLOCKED_STORAGE_RECOVERY":
+            "Recuperación de almacenamiento pendiente.",
+    }
+
+    if result in messages:
+        log_utils.state(
+            "rclone-writer-fence",
+            messages[result],
+            "WARNING",
+            module="RCLONE"
+        )
+
+    return result
+
+
+
+_storage_startup_pending = True
+
+
+
+def _rclone_normalization_worker():
+
+    from lib import rclone_two_mount_normalization_guards as normalizer
+
+    result = normalizer.run_scheduled(
+        headless=False,
+        rpc_call=xbmc.executeJSONRPC,
+        condition=xbmc.getCondVisibility
+    )
+
+    if result in ("DISABLED", "NO_PENDING"):
+        return result
+
+    if result == "NORMALIZATION_ARCHIVED":
+
+        log_utils.state(
+            "rclone-normalization",
+            "Normalización de montajes completada.",
+            "INFO",
+            module="RCLONE"
+        )
+
+    elif result.startswith("DEFERRED_"):
+
+        log_utils.state(
+            "rclone-normalization",
+            "Normalización de montajes aplazada por actividad.",
+            "WARNING",
+            module="RCLONE"
+        )
+
+    else:
+
+        log_utils.state(
+            "rclone-normalization",
+            "Normalización de montajes pendiente de recuperación.",
+            "WARNING",
+            module="RCLONE"
+        )
+
+    return result
+
+
+def _retry_storage_startup(monitor):
+    """Retry a startup phase deferred by the storage fence."""
+
+    global _storage_startup_pending
+
+    if not _storage_startup_pending:
+        return "ALREADY_EXECUTED"
+
+    if monitor.abortRequested():
+        return "ABORTED"
+
+    def initialize():
+        global _storage_startup_pending
+
+        # Update the flag while the common fence is still held.
+        if _storage_startup_pending:
+            _phase1_cloud_storage_blocking(monitor)
+            _storage_startup_pending = False
+
+    return _serialized_storage_worker(initialize)
+
+
 def _rclone_v2_autostart_worker():
     global _rclone_v2_autostart_last
     try:
@@ -1174,9 +1283,26 @@ def _run_service(monitor, role, alerts, workers):
         workers.append(pvr_periodic)
         pvr_periodic.start()
 
-    _phase1_cloud_storage_blocking(monitor)
     if not monitor.abortRequested():
-        _rclone_v2_autostart_worker()
+        _rclone_normalization_worker()
+
+    for storage_attempt in range(30):
+        if monitor.abortRequested():
+            break
+
+        storage_result = _retry_storage_startup(monitor)
+
+        if storage_result != "DEFERRED_WRITER_BUSY":
+            break
+
+        if monitor.waitForAbort(1):
+            break
+
+    if not monitor.abortRequested():
+        _serialized_storage_worker(
+            _rclone_v2_autostart_worker,
+            recovery=True
+        )
 
     while pvr_startup.is_alive() and not monitor.abortRequested():
         monitor.waitForAbort(0.25)
@@ -1242,11 +1368,45 @@ def _run_service(monitor, role, alerts, workers):
 
 
     workers_periodic = [
+        StoppableWorker(
+            "periodic_rclone_normalization",
+            _rclone_normalization_worker,
+            monitor,
+            interval=CHECK_TICK_SECS
+        ),
+        StoppableWorker(
+            "periodic_storage_startup_retry",
+            lambda: _retry_storage_startup(monitor),
+            monitor,
+            interval=CHECK_TICK_SECS
+        ),
         StoppableWorker("periodic_clean_tick", _periodic_clean_worker, monitor, interval=CHECK_TICK_SECS),
         StoppableWorker("periodic_update_tick", _periodic_update_worker, monitor, interval=CHECK_TICK_SECS),
-        StoppableWorker("periodic_rclone_v2_cutover", _rclone_v2_autostart_worker, monitor, interval=CHECK_TICK_SECS),
-        StoppableWorker("periodic_rclone_v2_oauth", _rclone_v2_oauth_worker, monitor, interval=3600),
-        StoppableWorker("periodic_rclone_token_tick", rclone_token_sync.tick, monitor, interval=CHECK_TICK_SECS),
+        StoppableWorker(
+            "periodic_rclone_v2_cutover",
+            lambda: _serialized_storage_worker(
+                _rclone_v2_autostart_worker,
+                recovery=True
+            ),
+            monitor,
+            interval=CHECK_TICK_SECS
+        ),
+        StoppableWorker(
+            "periodic_rclone_v2_oauth",
+            lambda: _serialized_storage_worker(
+                _rclone_v2_oauth_worker
+            ),
+            monitor,
+            interval=3600
+        ),
+        StoppableWorker(
+            "periodic_rclone_token_tick",
+            lambda: _serialized_storage_worker(
+                rclone_token_sync.tick
+            ),
+            monitor,
+            interval=CHECK_TICK_SECS
+        ),
     ]
     workers_periodic.append(StoppableWorker(
         "periodic_report_identity", _refresh_report_identity, monitor, interval=300,

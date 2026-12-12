@@ -41,6 +41,8 @@ RCLONE_TWO_MOUNT_FIRST_RUN_ENABLED = True
 RCLONE_TWO_MOUNT_ROLLBACK_GATE_PASSED = True
 RCLONE_TWO_MOUNT_LEGACY_RETIRE_ENABLED = True
 RCLONE_TWO_MOUNT_AUTO_RECOVERY_ENABLED = True
+# Enable only after physical normalization acceptance.
+RCLONE_TWO_MOUNT_NORMALIZATION_AUTO_ENABLED = False
 # Dos rutas públicas de medios conocidas: una por cuenta, solo para prueba.
 RCLONE_TWO_MOUNT_KNOWN_MEDIA_FILES = ()
 
