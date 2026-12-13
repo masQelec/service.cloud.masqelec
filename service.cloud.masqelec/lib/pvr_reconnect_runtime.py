@@ -11,11 +11,14 @@ ADDON = "pvr.hts"
 
 
 def call(rpc, method, params):
-    ok, result, _ = rpc(
-        method, params=params,
-        retries=0, log_on_error=False
-    )
-    return result if ok is True else None
+    try:
+        ok, result, _ = rpc(
+            method, params=params,
+            retries=0, log_on_error=False
+        )
+        return result if ok is True else None
+    except Exception:
+        return None
 
 
 def read_enabled(rpc):
@@ -27,7 +30,12 @@ def read_enabled(rpc):
     if not isinstance(result, dict):
         return None
 
-    value = result.get("addon", {}).get("enabled")
+    addon = result.get("addon")
+
+    if not isinstance(addon, dict):
+        return None
+
+    value = addon.get("enabled")
 
     return value if type(value) is bool else None
 
@@ -42,6 +50,10 @@ def complete_rows(result, field):
     if (
         not isinstance(rows, list)
         or not isinstance(limits, dict)
+        or any(
+            type(limits.get(key)) is not int
+            for key in ("start", "end", "total")
+        )
         or limits.get("start") != 0
         or limits.get("end") != len(rows)
         or limits.get("total") != len(rows)
@@ -71,6 +83,20 @@ def single_client(rpc):
 
 def convergence_state(rpc, expected):
     """True: converged. False: confirmed mismatch. None: unknown."""
+    if (
+        not isinstance(expected, dict)
+        or set(expected) != {"present", "absent", "groups"}
+        or not all(
+            isinstance(expected[key], list)
+            and all(
+                isinstance(value, str) and bool(value.strip())
+                for value in expected[key]
+            )
+            for key in ("present", "absent", "groups")
+        )
+    ):
+        return None
+
     available = call(rpc, "PVR.GetProperties", {
         "properties": ["available"]
     })

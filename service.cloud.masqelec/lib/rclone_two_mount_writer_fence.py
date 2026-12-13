@@ -139,6 +139,9 @@ def run_serialized(
         if not lease.owned():
             return "BLOCKED_WRITER_FENCE"
 
+        if guard.legacy_recovery_pending():
+            return "BLOCKED_LEGACY_RECOVERY"
+
         if normalization_pending(
             txn_parent,
             allow_rollback=recovery is True

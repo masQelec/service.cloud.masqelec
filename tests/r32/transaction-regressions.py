@@ -150,6 +150,12 @@ def disable_failure(f):
 
     assert native.read_private(
         f.path
+    )["phase"] == "claimed"
+
+    assert f.run() == "RESTORED_VERIFY_ONLY"
+
+    assert native.read_private(
+        f.path
     )["phase"] == "completed"
 
     assert f.run() == "VERIFY_ONLY"

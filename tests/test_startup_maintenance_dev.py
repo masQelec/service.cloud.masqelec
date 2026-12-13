@@ -77,11 +77,13 @@ class StartupShutdownTests(unittest.TestCase):
         monitor = Mock()
         monitor.abortRequested.return_value = False
 
-        def abort(*args):
+        def abort(*args, **kwargs):
             monitor.abortRequested.return_value = True
             return False
 
         catalog = Mock()
+        catalog.bootstrap_needed.return_value = False
+        catalog.bootstrap_pending.return_value = False
         publish = Mock()
         clean = Mock(return_value=True)
         scan = Mock(return_value=True)
@@ -98,6 +100,10 @@ class StartupShutdownTests(unittest.TestCase):
             "utils": SimpleNamespace(is_online=lambda: True, is_client=lambda: client,
                                      load_catalog_github=publish),
             "core_catalog": catalog,
+            "xbmc": SimpleNamespace(Monitor=lambda: monitor,
+                Player=lambda: SimpleNamespace(isPlaying=lambda: False),
+                getCondVisibility=lambda _: False, executeJSONRPC=Mock()),
+            "rclone_two_mount_kodi_idle": SimpleNamespace(is_playback_idle=lambda _: True),
             "_mounts_ready": lambda: True,
             "_load_library_prefs": lambda: {
                 "clean_enabled": True, "update_enabled": True, "update_on_start": True,
@@ -110,7 +116,9 @@ class StartupShutdownTests(unittest.TestCase):
             "log_utils": Mock(),
             "time": Mock(),
         }
-        code = compile(ast.Module(body=[_function("_startup_maintenance_wrapper")],
+        code = compile(ast.Module(body=[_function(name) for name in (
+            "_startup_maintenance_wrapper", "_catalog_apply_idle", "_catalog_online_idle",
+            "_client_catalog_ready", "_sync_client_catalog")],
                                   type_ignores=[]), str(_SERVICE), "exec")
         exec(code, namespace)
         namespace["_startup_maintenance_wrapper"](monitor)

@@ -61,6 +61,9 @@ def _dispatch_recovery_locked():
     from lib import rclone_two_mount_rollout as rollout
     from lib import rclone_two_mount_journal as journal
 
+    if guard.legacy_recovery_pending() is True:
+        return "BLOCKED_INCONSISTENT_STATE"
+
     state = early.interrupted_state(
         early.live.TXN_PARENT, rollout.STATE_PATH
     )

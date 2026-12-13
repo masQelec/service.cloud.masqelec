@@ -365,3 +365,42 @@ _MOUNTS_INFO |= frozenset(("PUBLISHED_LOCAL_ADVANCED", "LOCAL_CHANGED", "MOUNTS_
                           "NO_NEW_TOKEN", "RATE_LIMITED", "TWO_MOUNT_MODE", "BLOCKED_NOT_INTERRUPTED"))
 _MOUNTS_ERROR |= frozenset(("NO_KEY", "NO_GITHUB_TOKEN", "UPLOAD_FAILED", "MASTER_CORRUPT_UNSAFE",
                            "MASTER_IDENTITY_MISMATCH", "BLOCKED_BOOT_INSTALL_FAILED"))
+
+
+# Mensajes de mantenimiento PVR.
+
+GENERAL.update({
+    "DEFERRED_NATIVE_PLAYLIST_ACTIVITY":
+        "Actualización de canales aplazada por actividad de Tvheadend.",
+})
+
+
+# Humanized native IPTV transition states.
+GENERAL.update({'DEFERRED_NATIVE_PLAYLIST': 'Hay una transición IPTV pendiente de completar.', 'DEFERRED_NATIVE_PLAYLIST_ACTIVITY': 'Actualización IPTV aplazada por actividad del equipo.', 'DEFERRED_NATIVE_PLAYLIST_REVIEW': 'La transición IPTV requiere verificar su configuración.', 'DEFERRED_NATIVE_PLAYLIST_CONVERGENCE': 'Esperando a que Tvheadend asimile la nueva playlist.', 'DEFERRED_NATIVE_PLAYLIST_RECOVERY': 'Pendiente de verificar la transición tras el reinicio.', 'DEFERRED_CHANNEL_METADATA_ACTIVITY': 'Actualización de datos de canales aplazada por actividad.', 'DEFERRED_CHANNEL_METADATA_RECOVERY': 'Pendiente de recuperar la actualización de datos de canales.', 'DEFERRED_CHANNEL_METADATA_REVIEW': 'Pendiente de comprobar nombres y datos de canales.', 'DEFERRED_CHANNEL_METADATA_PERSISTENCE': 'Esperando a que Tvheadend guarde los cambios de canales.', 'DEFERRED_KODI_CONVERGENCE': 'Esperando a que Kodi actualice sus canales y grupos.', 'INVALID_PLAYLIST_TRANSITION_APPROVAL': 'La autorización de actualización IPTV no es válida.', 'NATIVE_PLAYLIST_TRANSITION_PENDING': 'Hay una actualización IPTV en curso.', 'RECONNECTED_VERIFY_ONLY': 'Cliente PVR reconectado. Comprobación pendiente.', 'RESTORED_VERIFY_ONLY': 'Cliente PVR restaurado. Comprobación pendiente.', 'VERIFY_ONLY': 'Reconexión ya realizada. Verificando el resultado.', 'RESTORE_PENDING': 'Pendiente de restaurar el cliente PVR.', 'BLOCKED_RECEIPT_CONFLICT': 'El registro de recuperación requiere revisión.', 'BLOCKED_UNKNOWN_STATE': 'No se pudo confirmar el estado del cliente PVR.', 'BLOCKED_CLIENT_STATE_CHANGED': 'Cambió el estado del cliente PVR durante la comprobación.', 'BLOCKED_TRANSACTION_ERROR': 'No se completó la reconexión protegida del cliente PVR.', 'DEFERRED_AFTER_CLAIM': 'Reconexión aplazada por nueva actividad.'})
+
+
+GENERAL.update({
+    "DEFERRED_NATIVE_PLAYLIST_RECOVERY":
+        "Verificando la aplicación de la playlist tras el reinicio.",
+    "DEFERRED_CHANNEL_METADATA_ACTIVITY":
+        "Datos de canales: actualización aplazada por actividad.",
+    "DEFERRED_KODI_CONVERGENCE":
+        "Esperando que Kodi actualice los canales y grupos.",
+    "BLOCKED_TRANSITION_PHASE":
+        "La transición IPTV todavía no permite reconectar PVR.",
+    "BLOCKED_NOT_AUTHORIZED":
+        "La operación no está autorizada.",
+    "BLOCKED_INVALID_TRANSITION":
+        "La identificación de la transición no es válida.",
+    "DISABLE_NOT_CONFIRMED":
+        "No se pudo confirmar la desconexión del cliente PVR.",
+})
+
+GENERAL.update({
+    "DEFERRED_PLAYLIST_ACTIVITY": "Playlist aplazada: reproducción, grabación o actividad interna.",
+    "DEFERRED_PLAYLIST_NETWORK_UNKNOWN": "No se pudo identificar la red IPTV local.",
+    "DEFERRED_PLAYLIST_NETWORK_DISABLED": "Red IPTV local desactivada.",
+    "DEFERRED_PLAYLIST_REFETCH_PERIOD": "Pendiente de confirmar la relectura cada 60 minutos.",
+    "DEFERRED_PLAYLIST_REFETCH_PENDING": "Hay una actualización IPTV pendiente.",
+    "DEFERRED_PLAYLIST_REFETCH_REVIEW": "Actualización IPTV pendiente de revisión; sin repetir escaneos.",
+})

@@ -14,6 +14,7 @@ from lib import pvr_config, pvr_iptv_limit
 from lib import pvr_credentials
 from lib import pvr_epg_settings
 from lib import pvr_playlist
+from lib import pvr_playlist_refetch as refetch
 from lib import pvr_native_playlist as native_playlist
 from lib import pvr_playlist_convergence as convergence
 from lib import tvheadend_selection as tvh_selection
@@ -156,7 +157,20 @@ def sync_compatible_playlist(branch, base):
         if limit not in pvr_iptv_limit.READY:
             return {"status": limit}
 
+        import xbmc
+        from lib import jsonrpc_utils, tvheadend_activity
+
+        def ordinary_idle():
+            return (not any(xbmc.getCondVisibility(c) for c in (
+                "Player.Playing", "Player.Paused", "Library.IsScanningVideo", "Library.IsCleaningVideo",
+                "Library.IsScanningMusic", "Library.IsCleaningMusic"))
+                and tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed is True)
+
         def check_no_native_transition():
+            if not ordinary_idle():
+                raise pvr_iptv_limit.LimitError("DEFERRED_PLAYLIST_ACTIVITY")
+            if refetch.pending():
+                raise pvr_iptv_limit.LimitError("DEFERRED_PLAYLIST_REFETCH_PENDING")
             if native_playlist.busy():
                 raise version.VersionError("NATIVE_PLAYLIST_TRANSITION_PENDING")
             check_limit()
@@ -208,7 +222,7 @@ def sync_compatible_playlist(branch, base):
                 )
                 log_utils.state(
                     "pvr-reconnect",
-                    "Reconexión protegida: " + result,
+                    "Reconexión PVR. " + status_messages.describe(result),
                     module="PVR"
                 )
                 return result
@@ -227,6 +241,8 @@ def sync_compatible_playlist(branch, base):
             )
 
         if native_playlist.busy():
+            if refetch.pending():
+                return {"status": "DEFERRED_PLAYLIST_REFETCH_REVIEW"}
             return coordinate_transition() or {"status": "DEFERRED_NATIVE_PLAYLIST"}
 
         def recheck_ordinary():
@@ -234,6 +250,23 @@ def sync_compatible_playlist(branch, base):
             check_no_native_transition()
 
         try:
+            if refetch.supported(branch, verified):
+                refetch.ensure_hour(_tvh_api_get_json, _tvh_api_post_form, ordinary_idle, recheck_native)
+                def resume_refetch():
+                    return refetch.resume(_tvh_api_get_json, _tvh_api_post_form,
+                                          jsonrpc_utils.jsonrpc_try, ordinary_idle, recheck_native)
+                resumed = resume_refetch()
+                if resumed is not None:
+                    return resumed
+                result = pvr_playlist.update(
+                    base, variant=verified[0], before_install=recheck_ordinary,
+                    prepare_install=lambda path, data: refetch.prepare(
+                        path, data, _tvh_api_get_json, ordinary_idle, recheck_native))
+                if result.get("status") == "UPDATED":
+                    return resume_refetch() or result
+                return result
+            if refetch.pending():
+                return {"status": "DEFERRED_PLAYLIST_REFETCH_REVIEW"}
             return pvr_playlist.update(base, variant=verified[0], before_install=recheck_ordinary)
         except pvr_playlist.PlaylistError as error:
             if (error.args != ("HLS_PLAYLIST_METADATA_MISMATCH",)
@@ -554,7 +587,7 @@ def update_pvr(*, limit_only=False):
         (deferred if str(settings).startswith("DEFERRED_") else failures).append("xmltv_settings")
 
     # The updater retains its gate for convergence of the current local list.
-    if not recovered and credentials_ok and settings_ok and not native_playlist.busy():
+    if not recovered and credentials_ok and settings_ok and not native_playlist.busy() and not refetch.pending():
 
         ok, outcome = run_step(
             "tvheadend_update",

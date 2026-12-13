@@ -81,6 +81,11 @@ def execute(*, authorized=False, rollback_verified=False, proc_root=_PROC,
         return "BLOCKED_FEATURE_DISABLED"
     if os.geteuid() != 0:
         return "BLOCKED_NOT_ROOT"
+    from lib import rclone_two_mount_boot_guard as guard
+
+    if guard.legacy_recovery_pending():
+        return "BLOCKED_LEGACY_RECOVERY"
+
     state = interrupted_state(txn_parent, state_path)
     if state != "INTERRUPTED":
         return state
@@ -96,6 +101,10 @@ def execute(*, authorized=False, rollback_verified=False, proc_root=_PROC,
                         txn_parent=txn_parent, state_path=state_path,
                         known_media_files=())
         with journal.locked(adapter.txn_parent):
+
+            if guard.legacy_recovery_pending():
+                return "BLOCKED_LEGACY_RECOVERY"
+
             # Recheck under lock immediately before mutable actions.
             if not kodi_process_absent(proc_root):
                 return "BLOCKED_KODI_RUNNING_OR_UNKNOWN"

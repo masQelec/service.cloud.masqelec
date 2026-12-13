@@ -60,10 +60,11 @@ class LibraryCleanTests(unittest.TestCase):
         self.assertEqual(env["clean_library_silent"](), "deferred")
         rpc.assert_not_called()
 
-    def scenario(self, result, probe=False, extra=0, client=True):
+    def scenario(self, result, probe=False, extra=0, client=True, ready=True, mounted=True):
         clean = Mock(return_value=result)
         mark = Mock()
         env = load("_run_library_clean", _library_available=lambda: True,
+                   _client_catalog_ready=lambda: ready, _mounts_ready=lambda: mounted,
                    _task_is_in_cooldown=lambda _: False, _sample_master_library=lambda: ["fixture"],
                    _check_clean_storage=lambda *x: probe, _clean_pending=False, _last_clean_ts=0,
                    errno=errno, _clean_probe_context=(2, 'lectura del montaje', errno.EIO),
@@ -75,6 +76,13 @@ class LibraryCleanTests(unittest.TestCase):
                    _task_mark_failure=Mock(), _task_mark_success=mark)
         outcome = env["_run_library_clean"](Monitor(), client, {"clean_period_hours": 12})
         return outcome, clean, mark, env
+
+    def test_client_catalog_and_mount_gates(self):
+        for ready, mounted in ((False, True), (True, False)):
+            outcome, clean, mark, env = self.scenario("completed", extra=1, ready=ready, mounted=mounted)
+            self.assertFalse(outcome)
+            clean.assert_not_called()
+            mark.assert_not_called()
 
     def test_storage_probe_distinguishes_removed_folder_from_offline_root(self):
         class WaitMonitor:

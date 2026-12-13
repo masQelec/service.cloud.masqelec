@@ -93,9 +93,19 @@ def run(path, transition, *,
         if read_enabled() is not True:
             return "BLOCKED_CLIENT_STATE_CHANGED"
 
+        # Kodi may have converged during the activity check.
+        latest = converged()
+
+        if latest is True:
+            return "NO_ACTION"
+
+        if latest is not False:
+            return "BLOCKED_UNKNOWN_CONVERGENCE"
+
         persist("claimed")
 
         attempted = False
+        disable_confirmed = False
 
         try:
             if idle() is True:
@@ -105,9 +115,17 @@ def run(path, transition, *,
                 if read_enabled() is not False:
                     return "DISABLE_NOT_CONFIRMED"
 
+                disable_confirmed = True
+
         finally:
             # Even on exceptions, restore an initially enabled client.
-            if restore():
+            restored = restore()
+
+            # An ambiguous disable may have been accepted by Kodi.
+            # Keep its claim for independent recovery on the next tick.
+            if restored and (
+                not attempted or disable_confirmed
+            ):
                 persist("completed")
 
         record = native.read_private(path)

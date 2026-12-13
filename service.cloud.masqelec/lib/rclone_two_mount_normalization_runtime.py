@@ -364,6 +364,7 @@ def execute(
                 return (
                     fence_owned() is True
                     and client_pending() is False
+                    and not guard.legacy_recovery_pending()
                     and not os.path.lexists(state_path)
                 )
 

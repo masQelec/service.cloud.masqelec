@@ -348,7 +348,7 @@ def render_playlist(template, credentials):
     return result, len(cuids)
 
 
-def install_playlist(path, data, *, before_install=None):
+def install_playlist(path, data, *, before_install=None, prepare_install=None):
 
     path = Path(path)
 
@@ -389,6 +389,8 @@ def install_playlist(path, data, *, before_install=None):
 
         if before_install is not None:
             before_install()
+        if prepare_install is not None:
+            prepare_install(path, data)
         os.replace(temporary, path)
 
         directory_fd = os.open(
@@ -437,6 +439,7 @@ def update(
     fetch=download_template,
     variant="traditional",
     before_install=None,
+    prepare_install=None,
 ):
     require(variant in REMOTE_PLAYLISTS, "INVALID_PLAYLIST_VARIANT")
     user = read_credentials(credentials)
@@ -461,7 +464,7 @@ def update(
             if os.path.lexists(playlist):
                 raise
             return {
-                "status": install_playlist(playlist, traditional, before_install=before_install),
+                "status": install_playlist(playlist, traditional, before_install=before_install, prepare_install=prepare_install),
                 "channels": count,
                 "fallback": "HLS_UNAVAILABLE",
             }
@@ -478,6 +481,6 @@ def update(
                     "UNSAFE_PLAYLIST_DOWNGRADE")
 
     return {
-        "status": install_playlist(playlist, data, before_install=before_install),
+        "status": install_playlist(playlist, data, before_install=before_install, prepare_install=prepare_install),
         "channels": count,
     }

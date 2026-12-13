@@ -46,10 +46,32 @@ class NativePlaylistTests(unittest.TestCase):
         self.restart = Mock()
         self.post = Mock(side_effect=self.native_post)
         self.recheck = Mock()
-        self.rpc = Mock(side_effect=[
-            (True, {"channels": [{"label": "Channel A"}]}, None),
-            (True, {"channelgroups": [{"label": "Managed"}]}, None),
-        ])
+        self.rpc = Mock(side_effect=self.kodi_rpc)
+
+    def kodi_rpc(self, method, **kwargs):
+
+        if method == "PVR.GetProperties":
+            return True, {"available": True}, None
+
+        if method == "PVR.GetChannels":
+            field = "channels"
+            rows = [{"label": "Channel A"}]
+
+        elif method == "PVR.GetChannelGroups":
+            field = "channelgroups"
+            rows = [{"label": "Managed"}]
+
+        else:
+            raise AssertionError(method)
+
+        return True, {
+            field: rows,
+            "limits": {
+                "start": 0,
+                "end": len(rows),
+                "total": len(rows),
+            },
+        }, None
 
     def api_get(self, endpoint, **kwargs):
         self.assertEqual(endpoint, "mpegts/network/grid")

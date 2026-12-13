@@ -11,6 +11,16 @@ MODULES = frozenset((
 MODULE_WIDTH = max(8, max(map(len, MODULES)))
 LOCAL_NETWORK_PREFIX = "Identidad de red local · "
 NETWORK_SUMMARY = "Identidad de red disponible en el registro local."
+_LOCAL_NETWORK_LAYOUT = re.compile(
+    r"^(?:Equipo: |(?:Ethernet|WiFi) \([A-Za-z0-9_.-]{1,15}\) · |"
+    r"Dispositivo: |Red: |Interfaz: |IP: )"
+)
+
+
+def is_local_network_message(text):
+    return isinstance(text, str) and (
+        text.startswith(LOCAL_NETWORK_PREFIX) or bool(_LOCAL_NETWORK_LAYOUT.match(text))
+    )
 STATUS_TEXT = {
     "LOCAL_NEWER": "versión local superior",
     "UP_TO_DATE": "sin cambios",
@@ -116,7 +126,8 @@ def parse(line):
     if not match:
         return None
     timestamp, level, module, text = match.groups()
-    if module == "NETWORK" and text.startswith(LOCAL_NETWORK_PREFIX):
+    if module == "NETWORK" and (text.startswith(LOCAL_NETWORK_PREFIX)
+                                or (level == "INFO" and is_local_network_message(text))):
         text = NETWORK_SUMMARY
     parsed = record(text, level, module or "CLOUD")
     return parsed._replace(timestamp=timestamp)

@@ -148,7 +148,6 @@ def _cgroups(directory):
 
 
 def inventory(expected, proc_root="/proc"):
-    """Read the process table; never read credentials or environ."""
 
     root = Path(proc_root)
 
@@ -164,54 +163,121 @@ def inventory(expected, proc_root="/proc"):
         if not directory.name.isdigit():
             continue
 
-        before = _generation(directory)
+        try:
 
-        comm = _read(
-            directory / "comm", 256
-        ).strip().decode("utf-8", "strict")
+            before = _generation(directory)
 
-        raw = _read(directory / "cmdline", 131072)
+            comm = _read(
+                directory / "comm", 256
+            ).strip().decode("utf-8", "strict")
 
-        if not raw:
+            raw = _read(
+                directory / "cmdline", 131072
+            )
 
-            if comm.startswith("rclone"):
-                raise ValueError("Unidentified rclone process")
+            if not raw:
 
-            continue
+                if comm.startswith("rclone"):
 
-        if not raw.endswith(bytes([0])):
-            raise ValueError("Incomplete command line")
+                    raise ValueError(
+                        "Unidentified rclone process"
+                    )
 
-        args = tuple(
-            value.decode("utf-8", "strict")
-            for value in raw[:-1].split(bytes([0]))
-        )
+                continue
 
-        executable = os.readlink(directory / "exe")
+            executable = os.readlink(
+                directory / "exe"
+            )
 
-        recognized = (
-            comm.startswith("rclone")
-            or os.path.basename(args[0]).startswith("rclone")
-            or os.path.basename(executable).startswith("rclone")
-            or executable in binaries
-        )
+            if not os.path.isabs(executable):
+                raise ValueError("Unknown executable")
 
-        if not recognized:
-            continue
+            argv0 = raw.split(
+                bytes([0]), 1
+            )[0].decode("utf-8", "strict")
 
-        groups = _cgroups(directory)
+            recognized = (
+                comm.startswith("rclone")
+                or os.path.basename(
+                    argv0
+                ).startswith("rclone")
+                or os.path.basename(
+                    executable
+                ).startswith("rclone")
+                or executable in binaries
+            )
 
-        after = _generation(directory)
+            # Exigir identidad estable incluso al
+            # descartar un proceso ajeno a rclone.
 
-        if before != after:
-            raise ValueError("Process identity changed")
+            if before != _generation(directory):
 
-        found[int(directory.name)] = (
-            before,
-            executable,
-            args,
-            groups,
-        )
+                raise ValueError(
+                    "Process identity changed"
+                )
+
+            if not recognized:
+
+                if not raw.endswith(bytes([0])):
+
+                    pass
+
+                continue
+
+            # Para rclone se mantiene la validacion
+            # estricta de todos sus argumentos.
+
+            if not raw.endswith(bytes([0])):
+
+                pass
+
+                raise ValueError(
+                    "Incomplete rclone command line"
+                )
+
+            args = tuple(
+                value.decode("utf-8", "strict")
+                for value in raw[:-1].split(
+                    bytes([0])
+                )
+            )
+
+            groups = _cgroups(directory)
+
+            after = _generation(directory)
+
+            if before != after:
+
+                raise ValueError(
+                    "Process identity changed"
+                )
+
+            found[int(directory.name)] = (
+                before,
+                executable,
+                args,
+                groups
+            )
+
+        except (
+            FileNotFoundError,
+            ProcessLookupError
+        ):
+
+            # Solo aceptar la desaparicion si el PID
+            # realmente ya no existe.
+
+            try:
+
+                os.stat(directory)
+
+            except FileNotFoundError:
+
+                pass
+
+                continue
+
+            raise
 
     return found
 

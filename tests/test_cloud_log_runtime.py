@@ -234,6 +234,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
             ), event)
 
     def test_private_reports_and_alerts_copy_live_log_bytes(self):
+        self.logs.start_service_log()
         identity = "nodo 012345abcd · IP 192.0.2.1 · MAC 02:de:ad:be:ef:01"
         self.logs.write_local_network(identity)
         self.xbmc.log.assert_not_called()
@@ -258,6 +259,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertFalse((self.root / "report-id").exists())
 
     def test_report_counts_are_frozen(self):
+        self.logs.start_service_log()
         self.logs.write_local_network("Laboratorio · nodo 012345abcd")
         self.logs.write_log("Aviso anterior", "WARNING")
         snapshot = Path(self.logs.create_log_snapshot(startup_summary=True))
@@ -265,7 +267,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot.read_bytes(), self.active.read_bytes())
         self.logs.write_log("Aviso posterior", "WARNING")
         contents = snapshot.read_text()
-        self.assertIn("0 errores y 1 advertencias", contents)
+        self.assertIn("0 errores y 1 advertencia", contents)
         self.assertNotIn("Aviso posterior", contents)
         self.assertIn("012345abcd", contents)
 
@@ -312,7 +314,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
             identity = device.log_network_inventory({"eth0": "02deadbeef02"}, {})
             self.assertEqual(identity.filename(), "Laboratorio_02deadbeef02_service.log")
         content = self.active.read_text()
-        for value in ("laboratorio", "salida eth0", "Ethernet eth0", "WiFi wlan0", "192.0.2.1",
+        for value in ("laboratorio", "salida por eth0", "Ethernet (eth0)", "WiFi (wlan0)", "192.0.2.1",
                       "2001:db8::1", "012345abcd", "abcdef0123456789", "198.51.100.2", "02:de:ad:be:ef:01"):
             self.assertIn(value, content)
         self.assertNotIn("private-key-material", content)
@@ -397,7 +399,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
             local_file.write_text(f"n={label}\nnwid={network}\nC=contenido-privado")
             cli.update(status="ACCESS_DENIED", name="", available=True)
             self.assertEqual(observe().filename(), f"{label}_{mac}_service.log")
-            self.assertIn("ACCESS_DENIED", self.active.read_text())
+            self.assertIn("Red ZeroTier pendiente de autorización.", self.active.read_text())
             cli.update(available=False)
             self.assertEqual(observe().name, label)
             cli.update(available=True, online=False, name=label + "N")
@@ -490,6 +492,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.active.write_text("[2026-01-03 14:32:10] [ERROR] histórico\n")
         sink = Mock()
         self.logs.set_alert_sink(sink)
+        self.logs.start_service_log()
         self.logs.write_log("Inicio")
         self.assertIn("histórico", self.active.with_suffix(".log.1").read_text())
         self.assertNotIn("histórico", self.active.read_text())
@@ -508,6 +511,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.assertIsNone(self.logs.create_log_snapshot())
 
     def test_alert_preserves_exact_current_log_after_rotation(self):
+        self.logs.start_service_log()
 
         self.logs.MAX_LOG_BYTES = 192
         sink = Mock()

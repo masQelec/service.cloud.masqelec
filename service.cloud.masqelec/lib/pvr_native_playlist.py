@@ -31,15 +31,18 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def read_private(path):
+MAX_METADATA_RECEIPT_BYTES = 512 * 1024
+
+
+def read_private(path, *, max_bytes=65536):
     if not os.path.lexists(path):
         return None
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError("UNSAFE_PLAYLIST_TRANSITION_FILE")
-        data = stream.read(65537)
-    if len(data) > 65536:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
         raise ValueError("PLAYLIST_TRANSITION_FILE_TOO_LARGE")
     value = json.loads(data)
     if not isinstance(value, dict):
@@ -60,6 +63,52 @@ def write_receipt(path, value):
         finally:
             if temporary.exists():
                 temporary.unlink()
+
+
+
+def remember_metadata(receipt, state, pending,
+                      baseline, uuid, proof):
+
+    if not pvr_channel_metadata.valid_baseline(baseline):
+        raise ValueError("INVALID_METADATA_BASELINE")
+
+    if uuid in baseline:
+
+        if baseline[uuid] != proof or uuid not in pending:
+            raise ValueError("METADATA_BASELINE_CONFLICT")
+
+        return
+
+    next_baseline = dict(baseline)
+    next_baseline[uuid] = dict(proof)
+
+    next_pending = pending + [uuid]
+
+    if (
+        not pvr_channel_metadata.valid_baseline(next_baseline)
+        or set(next_pending) != set(next_baseline)
+        or len(next_pending) != len(next_baseline)
+    ):
+        raise ValueError("INVALID_METADATA_JOURNAL")
+
+    value = dict(
+        state,
+        metadata_pending=next_pending,
+        metadata_baseline=next_baseline,
+    )
+
+    encoded = json.dumps(value).encode("ascii")
+
+    if len(encoded) > MAX_METADATA_RECEIPT_BYTES:
+        raise ValueError("METADATA_RECEIPT_TOO_LARGE")
+
+    # Atomic replacement and directory fsync use the
+    # existing native transaction persistence mechanism.
+    write_receipt(receipt, value)
+
+    # Advance memory only after persistent storage succeeds.
+    pending[:] = next_pending
+    baseline.update(next_baseline)
 
 
 def pending_networks(config):
@@ -125,22 +174,13 @@ def native_call(post, endpoint, fields):
 
 
 def kodi_converged(rpc, expected):
-    ok, result, _ = rpc("PVR.GetChannels", params={"channelgroupid": "alltv"},
-                        retries=0, log_on_error=False)
-    if not ok or not isinstance(result, dict) or not isinstance(result.get("channels"), list):
-        return False
-    rows = result["channels"]
-    names = Counter(entry["label"] for entry in rows if isinstance(entry, dict)
-                    and isinstance(entry.get("label"), str))
-    if any(names[name] != 1 for name in expected["present"]) or names.keys() & set(expected["absent"]):
-        return False
-    if not expected["groups"]:
-        return True
-    ok, result, _ = rpc("PVR.GetChannelGroups", params={"channeltype": "tv"},
-                        retries=0, log_on_error=False)
-    return (ok and isinstance(result, dict) and isinstance(result.get("channelgroups"), list)
-            and set(expected["groups"]) <= {entry.get("label") for entry in result["channelgroups"]
-                                           if isinstance(entry, dict)})
+    """Only close a transition with complete Kodi inventory."""
+
+    from lib import pvr_reconnect_runtime
+
+    return pvr_reconnect_runtime.convergence_state(
+        rpc, expected
+    ) is True
 
 
 def profile_retirements(api_get, network, cuids):
@@ -236,7 +276,9 @@ def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, rec
                fetch=pvr_playlist.download_template, now=time.time, log=None,
                reconnect=None):
     """Run under the existing Tvheadend lifecycle lock."""
-    state = read_private(receipt)
+    state = read_private(
+        receipt, max_bytes=MAX_METADATA_RECEIPT_BYTES
+    )
     markers = pending_networks(config)
     version = tvheadend_version.parse_version(verified[1]["version"])
     if branch != "21" or version[0] != 21 or version < (21, 3, 20, 0):
@@ -284,14 +326,27 @@ def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, rec
             if pvr_playlist_convergence.check(api_get, playlist) != pvr_playlist_convergence.CONVERGED:
                 return {"status": "DEFERRED_NATIVE_PLAYLIST_CONVERGENCE"}
             pending = state.get("metadata_pending", [])
-            if (not isinstance(pending, list) or len(pending) > pvr_playlist_convergence.MAX_ENTRIES
-                    or not all(isinstance(uuid, str) and UUID.fullmatch(uuid) for uuid in pending)):
+            baseline = state.get("metadata_baseline", {})
+
+            if (
+                not isinstance(pending, list)
+                or len(pending) > pvr_channel_metadata.MAX_METADATA_JOURNAL
+                or not all(
+                    isinstance(uuid, str)
+                    and UUID.fullmatch(uuid)
+                    for uuid in pending
+                )
+                or not pvr_channel_metadata.valid_baseline(baseline)
+                or len(set(pending)) != len(pending)
+                or set(pending) != set(baseline)
+            ):
                 return {"status": "DEFERRED_CHANNEL_METADATA_REVIEW"}
 
-            def remember(uuid):
-                if uuid not in pending:
-                    pending.append(uuid)
-                    write_receipt(receipt, dict(state, metadata_pending=pending))
+            def remember(uuid, proof):
+                remember_metadata(
+                    receipt, state, pending,
+                    baseline, uuid, proof
+                )
 
             def recheck_metadata():
                 recheck()
@@ -300,7 +355,9 @@ def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, rec
 
             status, counts = pvr_channel_metadata.repair(
                 api_get, post, idle, recheck_metadata, playlist, net, state["target"],
-                plan["hls_template_sha256"], remember=remember,
+                plan["hls_template_sha256"],
+                remember=remember,
+                baseline=baseline,
             )
             if status == "CHECK_KODI" and pending and not pvr_channel_metadata.persisted(config, pending):
                 status = "DEFERRED_CHANNEL_METADATA_PERSISTENCE"
@@ -320,6 +377,29 @@ def coordinate(branch, verified, base, *, api_get, post, idle, restart, rpc, rec
                 return {"status": "DEFERRED_NATIVE_PLAYLIST_REVIEW"}
             if pending_networks(config):
                 return {"status": "DEFERRED_NATIVE_PLAYLIST_RECOVERY"}
+
+            # Recheck Kodi after the final backend validations.
+            if not kodi_converged(rpc, plan["kodi"]):
+                return {"status": "DEFERRED_KODI_CONVERGENCE"}
+
+            if baseline and not pvr_channel_metadata.verify_journal(
+                api_get, playlist, net,
+                state["target"], baseline
+            ):
+                return {"status": "DEFERRED_CHANNEL_METADATA_REVIEW"}
+
+            recheck()
+
+            if (
+                pending_networks(config)
+                or digest(
+                    pvr_playlist.read_limited(
+                        playlist, pvr_playlist.MAX_PLAYLIST
+                    )
+                ) != state["target"]
+            ):
+                return {"status": "DEFERRED_NATIVE_PLAYLIST_REVIEW"}
+
             receipt.unlink()
             tvheadend_transaction.sync_directory(receipt.parent)
             return {"status": "UPDATED"}

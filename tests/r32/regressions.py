@@ -264,19 +264,28 @@ def convergence(names, groups, available=True):
         if not available:
             return False, {}, None
 
-        if method == "PVR.GetChannels":
-            return True, {
-                "channels": [
-                    {"label": n} for n in names
-                ]
-            }, None
+        if method == "PVR.GetProperties":
+            return True, {"available": True}, None
 
-        if method == "PVR.GetChannelGroups":
-            return True, {
-                "channelgroups": [
-                    {"label": n} for n in groups
-                ]
-            }, None
+        if method == "PVR.GetChannels":
+            field = "channels"
+            rows = [{"label": n} for n in names]
+
+        elif method == "PVR.GetChannelGroups":
+            field = "channelgroups"
+            rows = [{"label": n} for n in groups]
+
+        else:
+            raise AssertionError(method)
+
+        return True, {
+            field: rows,
+            "limits": {
+                "start": 0,
+                "end": len(rows),
+                "total": len(rows),
+            },
+        }, None
 
         raise AssertionError(method)
 

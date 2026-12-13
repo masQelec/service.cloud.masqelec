@@ -340,14 +340,14 @@ def _report_name(directory, mac, node, configured, networks, observed, local=Non
 
 
 def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
-    local_log = log_utils.write_local_network if emit else lambda _: None
+    def local_log(message):
+        if emit:
+            log_utils.write_local_network(message, compact=True)
+
     try:
         hostname = log_records.sanitize(socket.gethostname(), 64)
     except OSError:
         hostname = ""
-    if hostname:
-        local_log(f"Equipo {hostname}.")
-
     interface_pattern = r"[A-Za-z0-9_.-]{1,15}"
     route = _local_command("ip", "route", "show", "default")
     if not route:
@@ -363,9 +363,8 @@ def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
         address = re.match(r"^\s+inet6? (\S+)", line)
         if address and interface is not None:
             ip_rows[interface].append(address[1])
+    local_log(f"Equipo: {hostname or 'no disponible'} · salida por {active[1] if active else 'no disponible'}.")
 
-    if active:
-        local_log(f"Interfaz de salida {active[1]}.")
     physical_macs = {}
     for interface in sorted(set(ip_rows) | {"eth0", "wlan0"}):
         sysnet = Path("/sys/class/net") / interface
@@ -389,9 +388,9 @@ def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
         ):
             physical_macs[interface] = normalized
         ips = _addresses(ip_rows.get(interface, []))
-        local_log(
-            f"{kind} {interface}" + (f" · IP {ips}" if ips else "") + _mac_label(mac) + "."
-        )
+        shown_mac = _normalize_mac12(mac) if isinstance(mac, str) else ""
+        mac_text = ":".join(shown_mac[i:i + 2] for i in range(0, 12, 2)) if shown_mac else "no disponible"
+        local_log(f"{kind} ({interface}) · IP: {ips or 'Sin IP'} · MAC: {mac_text}")
 
     cli = shutil.which("zerotier-cli") or next(
         (path for path in ("/opt/bin/zerotier-cli", "/opt/sbin/zerotier-cli")
@@ -412,10 +411,7 @@ def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
     conflict = local.get("conflict") is True or bool(local_node and cli_node and local_node != cli_node)
     node = cli_node or local_node
     online = info.get("online")
-    status = "conectado" if online is True else "desconectado" if online is False else "estado no disponible"
-    log_utils.state("zt-online", f"ZeroTier {status}.", module="NETWORK")
-    if node:
-        local_log(f"Nodo ZeroTier {node}.")
+    network_inventory = []
     observed_names = {}
     duplicate_networks = set()
     networks = {}
@@ -432,8 +428,7 @@ def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
         interface = _network_fields(row.get("portDeviceName"), interface_pattern)
         addresses = row.get("assignedAddresses")
         ips = _addresses(addresses) if isinstance(addresses, list) else ""
-        details = [value for value in (name, network, state, interface, f"IP {ips}" if ips else "") if value]
-        local_log("Red ZeroTier " + " · ".join(details) + _mac_label(row.get("mac")) + ".")
+        network_inventory.append((network, name, state, interface, ips, row.get("mac")))
         if network in networks:
             duplicate_networks.add(network)
         networks[network] = state
@@ -448,10 +443,22 @@ def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
                    if isinstance(key, str) and re.fullmatch(ZT_NETWORK, key)}
     if configured_network and configured_network not in local_names:
         local_names[configured_network] = _device_name(local.get("n"))
-    for state in sorted(set(filter(None, networks.values()))):
-        log_utils.state("zt-membership-" + state, f"Estado de red ZeroTier: {state}.", module="NETWORK")
+    states = set(filter(None, networks.values()))
+    if online is True and states == {"OK"} and not conflict and not duplicate_networks:
+        status = "ZeroTier conectado y operativo."
+    elif online is True:
+        status = "ZeroTier conectado; red no operativa o pendiente."
+    elif online is False:
+        status = "ZeroTier desconectado."
+    else:
+        status = "ZeroTier: estado no disponible."
+    log_utils.state("zt-online", status, module="NETWORK")
+    for state in sorted(states - {"OK"}):
+        message = ("Red ZeroTier pendiente de autorización." if state == "ACCESS_DENIED"
+                   else f"Estado de red ZeroTier: {state}.")
+        log_utils.state("zt-membership-" + state, message, module="NETWORK")
     for state in ("OK", "ACCESS_DENIED"):
-        if state not in networks.values():
+        if state not in states:
             log_utils.clear_state("zt-membership-" + state)
     interface = min((name for name in physical_macs if name.startswith(("eth", "en"))),
                     key=lambda name: (name != "eth0", name), default="")
@@ -461,5 +468,16 @@ def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
         mac, node, configured_network, networks, observed_names, local_names,
     )
     if emit or log_utils.report_identity().name != name:
-        log_utils.write_local_network(f"Identificación del dispositivo {name} · nombre {source}" + _mac_label(mac) + ".")
+        log_utils.write_local_network(f"Dispositivo: {name}", compact=True)
+    if emit:
+        for network_id, network_name, network_state, port, ips, virtual in network_inventory:
+            label = f" · Nombre: {network_name}" if network_name and network_name != name else ""
+            state_label = f" · Estado: {network_state or 'no disponible'}" if network_state != "OK" else ""
+            local_log(f"Red: {network_id} · Nodo: {node or 'no disponible'}{label}{state_label}")
+            local_log(f"Interfaz: {port or 'no disponible'}")
+            virtual = _normalize_mac12(virtual) if isinstance(virtual, str) else ""
+            mac_text = ":".join(virtual[i:i + 2] for i in range(0, 12, 2)) if virtual else "no disponible"
+            local_log(f"IP: {ips or 'Sin IP'} · MAC: {mac_text}")
+        if not network_inventory:
+            local_log(f"Red: no disponible · Nodo: {node or 'no disponible'}")
     return log_records.ReportIdentity(name, mac, interface)

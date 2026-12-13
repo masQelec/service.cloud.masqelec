@@ -72,10 +72,55 @@ class ChannelMetadataTests(unittest.TestCase):
                                   svcname="Service01" if n == 1 else old))
         self.channels.append(dict(uuid=channel, bouquet=BOUQUET, services=[service],
                                   name=old, number=str(n), autoname=old == target,
-                                  tags=["tag"], epgauto=False, epggrab=["epg"], icon="custom"))
+                                  tags=["tag"], epgauto=False, epggrab=["epg"], icon="custom",
+                                  enabled=True, dvr_pre_time=0, dvr_pst_time=0))
 
     def get(self, endpoint, **kwargs):
-        rows = self.grids[endpoint]
+
+        query = kwargs.get("query") or {}
+
+        if endpoint == "idnode/load":
+
+            uuid = query["uuid"]
+
+            uuids = (
+                json.loads(uuid)
+                if uuid.startswith("[")
+                else [uuid]
+            )
+
+            nodes = {
+                row["uuid"]: row
+                for rows in self.grids.values()
+                for row in rows
+            }
+
+            rows = [
+                nodes[uuid]
+                for uuid in uuids
+                if uuid in nodes
+            ]
+
+        else:
+            rows = self.grids[endpoint]
+
+        # HTTP responses are independent snapshots.
+        rows = json.loads(json.dumps(rows))
+
+        if query.get("list"):
+
+            fields = set(query["list"].split(","))
+            fields.add("uuid")
+
+            rows = [
+                {
+                    key: value
+                    for key, value in row.items()
+                    if key in fields
+                }
+                for row in rows
+            ]
+
         return True, 200, {"entries": rows, "total": len(rows)}, ""
 
     def post(self, endpoint, fields, **kwargs):
@@ -93,8 +138,21 @@ class ChannelMetadataTests(unittest.TestCase):
         return True, 200, ""
 
     def rpc(self, method, **kwargs):
+        if method == "PVR.GetProperties":
+            return True, {"available": True}, None
+
         self.assertEqual(method, "PVR.GetChannels")
-        return True, {"channels": [{"label": row["name"]} for row in self.channels]}, None
+
+        rows = [{"label": row["name"]} for row in self.channels]
+
+        return True, {
+            "channels": rows,
+            "limits": {
+                "start": 0,
+                "end": len(rows),
+                "total": len(rows),
+            }
+        }, None
 
     def coordinate(self):
         return native.coordinate(
@@ -104,9 +162,11 @@ class ChannelMetadataTests(unittest.TestCase):
             config=self.root, playlist=self.playlist)
 
     def repair(self, idle=None, api_get=None):
+        baseline = {}
         return metadata.repair(api_get or self.get, self.post, idle or (lambda: self.idle),
                                lambda: None, self.playlist, self.network, self.target,
-                               self.plan["hls_template_sha256"], remember=lambda _uuid: None)
+                               self.plan["hls_template_sha256"], remember=lambda uuid, proof: baseline.update({uuid: proof}),
+                               baseline=baseline)
 
     def test_pending_receipt_recovers_after_partial_write(self):
         self.assertFalse(native.kodi_converged(self.rpc, self.plan["kodi"]))

@@ -1,14 +1,8 @@
 2.3.36
-- Corrige la recuperación de migraciones rclone interrumpidas.
-- Diferencia los errores OAuth de problemas de red y cuotas.
-- Conserva las credenciales locales y los ajustes de Google Drive.
-- Corrige la interpretación de fechas del firmware y del catálogo.
-- Elimina dependencias circulares durante la carga de módulos.
-- Conserva asociaciones XMLTV y equivalencias revisadas.
-- Incorpora reconexión protegida y persistente del cliente PVR.
-- Añade normalización transaccional de rollback y operaciones durables.
-- Incluye regresiones de recuperación e interrupciones simuladas.
-- Candidato de desarrollo R32 pendiente de validación integral; sin distribución.
+- Integra la recuperación protegida de almacenamiento y catálogos STRM independientes de los montajes.
+- Consolida la convergencia PVR y la relectura IPTV cada 60 minutos, con refetch extraordinario dirigido por cambios.
+- Coordina los registros entre intérpretes y presenta la red en líneas breves, preservando la identidad privada.
+- Mantiene el director de firmware de producción; normalización y recuperación legacy automáticas deshabilitadas.
 
 2.3.35
 - Corrige el destino del perfil DVR predeterminado cuando está vacío o usa la raíz.

@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 import collections
+import contextlib
+import fcntl
+import stat
 import functools
 import os
 from pathlib import Path
@@ -63,21 +66,62 @@ def _write_kodi(event):
         pass
 
 
-def _persist(line):
-    global _first_write_done
+@contextlib.contextmanager
+def _file_guard():
     if not xbmcvfs.exists(PROFILE_PATH):
         xbmcvfs.mkdirs(PROFILE_PATH)
+    fd = os.open(LOG_FILE + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        size = os.path.getsize(LOG_FILE)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise OSError("Unsafe log lock")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _rotate_locked():
+    try:
+        info = os.lstat(LOG_FILE)
     except FileNotFoundError:
-        size = 0
-    data = (line + "\n").encode("utf-8")
-    if size and (not _first_write_done or size + len(data) > MAX_LOG_BYTES):
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise OSError("Unsafe log file")
+    if info.st_size:
         os.replace(LOG_FILE, LOG_FILE + ".1")
-    fd = os.open(LOG_FILE, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "ab") as target:
-        target.write(data)
-    _first_write_done = True
+
+
+def start_service_log():
+    """Explicit session boundary; never called by a diagnostic import."""
+    global _first_write_done
+    with _LOG_LOCK:
+        if _first_write_done or not is_enabled():
+            return
+        try:
+            with _file_guard():
+                _rotate_locked()
+            _first_write_done = True
+        except OSError:
+            _write_kodi(log_records.record("No se pudo iniciar el registro local.", "WARNING"))
+
+
+def _persist(line):
+    data = (line + "\n").encode("utf-8")
+    with _file_guard():
+        try:
+            info = os.lstat(LOG_FILE)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                raise OSError("Unsafe log file")
+            size = info.st_size
+        except FileNotFoundError:
+            size = 0
+        if size and size + len(data) > MAX_LOG_BYTES:
+            _rotate_locked()
+        fd = os.open(LOG_FILE, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as target:
+            target.write(data)
 
 
 def write_log(message, level="INFO", *, module="CLOUD", incident=None):
@@ -85,10 +129,16 @@ def write_log(message, level="INFO", *, module="CLOUD", incident=None):
     _write_event(log_records.record(message, level, module), incident)
 
 
-def write_local_network(message):
+def write_local_network(message, *, compact=False):
     """Write validated network inventory to the private service.log only."""
     event = log_records.record(log_records.NETWORK_SUMMARY, "INFO", "NETWORK")
-    local = event._replace(message=log_records.LOCAL_NETWORK_PREFIX + message)
+    if compact:
+        if (not log_records.is_local_network_message(message)
+                or any(not c.isprintable() for c in message)):
+            raise ValueError("Invalid private network record")
+        local = event._replace(message=message)
+    else:
+        local = event._replace(message=log_records.LOCAL_NETWORK_PREFIX + message)
     _write_event(event, None, local)
 
 
@@ -240,12 +290,19 @@ def create_log_snapshot(*, alert_records=(), startup_summary=False):
     with _LOG_LOCK:
         if startup_summary:
             errors, warnings = _totals.get("ERROR", 0), _totals.get("WARNING", 0)
-            write_log(f"Registro hasta esta captura: {errors} errores y {warnings} advertencias. "
+            write_log(f"Registro hasta esta captura: {errors} {'error' if errors == 1 else 'errores'} y "
+                      f"{warnings} {'advertencia' if warnings == 1 else 'advertencias'}. "
                       "Las tareas periódicas pueden seguir ejecutándose.", module="REPORT")
         enabled = is_enabled()
         if not alert_records and (not enabled or not os.path.isfile(LOG_FILE)):
             return None
-        data = _read_log_tail(LOG_FILE) if enabled else b""
+        data = b""
+        if enabled:
+            try:
+                with _file_guard():
+                    data = _read_log_tail(LOG_FILE)
+            except OSError:
+                pass
         if data and _first_write_done:
             # This session wrote and sanitized the entire current file.
             # Preserve the validated network fields and the exact record order.
@@ -307,15 +364,73 @@ def read_log_preview():
 
 
 def import_early_boot():
+
     from lib import early_log
 
-    for event in early_log.consume():
+    events = early_log.consume()
+
+    if not events:
+        return
+
+    suffix = " Hora del sistema sin sincronización confirmada."
+
+    if any(event.message.endswith(suffix) for event in events):
+
+        state(
+            "early-clock",
+            "Arranque temprano: hora del sistema sin verificar.",
+            module="SYSTEM"
+        )
+
+    labels = {
+        "Recuperación de montajes rclone":
+            "Recuperación de montajes",
+        "Recuperación Tvheadend":
+            "Recuperación de Tvheadend",
+        "Protección de Tvheadend":
+            "Protección de Tvheadend",
+        "Actualización protegida de pvr.hts":
+            "Actualización protegida del cliente PVR",
+    }
+
+    for event in events:
+
+        write_log(
+            f"Arranque temprano: hora registrada {event.timestamp}.",
+            "DEBUG",
+            module=event.module
+        )
+
         message = event.message
-        for label in ("Recuperación de montajes rclone", "Recuperación Tvheadend",
-                      "Protección de Tvheadend", "Actualización protegida de pvr.hts"):
+
+        if message.endswith(suffix):
+            message = message[:-len(suffix)]
+
+        for label, friendly in labels.items():
+
             prefix = label + ": "
-            if message.startswith(prefix) and message[len(prefix):].rstrip(".").isupper():
-                message = f"{label}. {status_messages.describe(message[len(prefix):].rstrip('.'))}"
-                break
-        write_log(f"Arranque temprano (hora registrada: {event.timestamp}): {message}",
-                  event.level, module=event.module)
+
+            if not message.startswith(prefix):
+                continue
+
+            status = message[len(prefix):].rstrip(".")
+
+            if status.isupper():
+
+                write_log(
+                    f"Estado de arranque: {status}",
+                    "DEBUG",
+                    module=event.module
+                )
+
+                status = status_messages.describe(status)
+
+            message = friendly + ". " + status.rstrip(".") + "."
+
+            break
+
+        write_log(
+            message,
+            event.level,
+            module=event.module
+        )

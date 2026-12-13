@@ -17,6 +17,41 @@ TXN_PARENT = "/storage/.config/masqelec/rclone-v2-transaction"
 CLIENT_TXN_PARENT = "/storage/.config/masqelec/rclone-v2-client-recovery"
 ARCHIVE_PENDING = "normalization-archive-pending.json"
 
+LEGACY_TXN_PARENT = (
+    "/storage/.config/masqelec/rclone-legacy-recovery"
+)
+
+
+def legacy_recovery_pending(parent=None):
+    """Fail closed while a legacy recovery is not archived."""
+
+    parent = LEGACY_TXN_PARENT if parent is None else parent
+
+    try:
+
+        try:
+            os.lstat(parent)
+        except FileNotFoundError:
+            return False
+
+        journal._private_dir(parent)
+
+        current = os.path.join(parent, "current")
+
+        try:
+            os.lstat(current)
+        except FileNotFoundError:
+            return False
+
+        # Even an invalid or incomplete transaction blocks
+        # ordinary writers. Only its coordinator may resolve it.
+        return True
+
+    except (OSError, ValueError, TypeError, UnicodeError):
+
+        return True
+
+
 
 def client_recovery_pending(parent=None):
     """A v2 CLIENT with a partial recovery must not resume normal tasks."""
@@ -90,8 +125,12 @@ def recovery_required(*, parent=TXN_PARENT, state_path=rollout.STATE_PATH,
     El estado active solo es aceptable con feature_allowed=True y journal
     active. Su salud real se comprueba después mediante mountinfo.
     """
+    if legacy_recovery_pending():
+        return True
+
     if client_recovery_pending():
         return True
+
     target = os.path.join(parent, rollout.CANDIDATE_ID)
     try:
         if os.path.lexists(

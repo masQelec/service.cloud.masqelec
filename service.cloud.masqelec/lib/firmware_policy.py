@@ -39,7 +39,7 @@ USER_IDLE_SECONDS = 300
 
 # Durante el desarrollo no se autoriza ninguna
 # operacion real de descarga o instalacion.
-RUNTIME_ENABLED = False
+RUNTIME_ENABLED = True
 
 
 class FirmwarePolicyError(ValueError):

@@ -260,38 +260,185 @@ class PvrMonitor:
                 self.log.clear_state("pvr-storage-" + label)
         return system, dvr
 
-    def report(self, proc, state, restarts, api, subs, active, available, path, system, disk):
+    def report(self, proc, state, restarts, api, subs,
+               active, available, path, system, disk):
+
         if self.abort():
             return
-        tvh, hts = metrics.versions(proc, self.rpc, self.platform)
+
+        def line(message):
+            self.log.write_log(message, module="PVR")
+
+        tvh, hts = metrics.versions(
+            proc, self.rpc, self.platform
+        )
+
         platform = self.platform
-        architecture = platform.target if platform else None
-        firmware = (platform.coreelec_build or platform.coreelec_version) if platform else None
-        port = metrics.htsp() if proc and not self.abort() else None
-        self.log.write_log(f"Cloud {show(self.cloud_version)} · Firmware {show(firmware)} · {show(architecture)}"
-                           f" · Tvheadend {show(tvh)} ({show(proc.origin if proc else None)})"
-                           f" · pvr.hts: {show(hts)}.", module="PVR")
+
+        architecture = (
+            platform.target if platform else None
+        )
+
+        firmware = (
+            platform.coreelec_build
+            or platform.coreelec_version
+        ) if platform else None
+
+        port = (
+            metrics.htsp()
+            if proc and not self.abort()
+            else None
+        )
+
+        line(
+            f"Cloud {show(self.cloud_version)}"
+            f" · {show(architecture)}."
+        )
+
+        line(f"Firmware: {show(firmware)}.")
+
+        origin = show(proc.origin if proc else None)
+
+        origin = {
+            "factory": "fábrica",
+            "updated": "actualizado"
+        }.get(origin, origin)
+
+        line(
+            f"Tvheadend {show(tvh)} ({origin})"
+            f" · pvr.hts {show(hts)}."
+        )
+
+        htsp = show(
+            None if port is None else
+            "disponible" if port else "sin respuesta"
+        )
+
+        line(
+            f"API {'disponible' if api else 'sin confirmar'}"
+            f" · HTSP {htsp}."
+        )
+
+        line(
+            f"Tvheadend: PID {show(proc.pid if proc else None)}"
+            f" · activo {show(proc.uptime if proc else None)} s."
+        )
+
+        line(
+            f"Reinicios: {show(metrics.integer(state.get('NRestarts')))}"
+            f" · inesperados: "
+            f"{show(restarts['unexpected'] if restarts else None)}."
+        )
+
         exit_cache = self.journal.state.get("exit")
-        reason = (exit_cache.get("reason") if isinstance(exit_cache, dict)
-                  and exit_cache.get("boot") == self.boot_id else None)
-        self.log.write_log(f"API {'disponible' if api else 'sin confirmar'} · HTSP "
-                           f"{show(None if port is None else 'disponible' if port else 'sin respuesta')}"
-                           f" · PID {show(proc.pid if proc else None)} · activo {show(proc.uptime if proc else None)} s"
-                           f" · NRestarts {show(metrics.integer(state.get('NRestarts')))}"
-                           f" · inesperados observados {show(restarts['unexpected'] if restarts else None)}"
-                           f" · última salida {show(reason)}.", module="PVR")
+
+        reason = (
+            exit_cache.get("reason")
+            if isinstance(exit_cache, dict)
+            and exit_cache.get("boot") == self.boot_id
+            else None
+        )
+
+        line(
+            f"Última salida: "
+            f"{reason if reason is not None else 'desconocida'}."
+        )
+
         if proc:
-            self.log.write_log(f"Memoria Tvheadend RSS {show(mib(proc.rss, 1024))}"
-                               f" · virtual {show(mib(proc.size, 1024))} · pico {show(mib(proc.peak, 1024))}"
-                               f" · hilos {show(proc.threads)} · sistema libre {show(mib(available, 1024))}.", module="PVR")
-        self.log.write_log(f"Almacenamiento /storage · {storage_summary(system)}."
-                           f" DVR {display_path(path)} · {storage_summary(disk)}.", module="PVR")
-        counts, limit = metrics.inventory(self.get, self.abort) if api else ({}, None)
+
+            line(
+                f"Memoria Tvheadend: RSS {show(mib(proc.rss, 1024))}"
+                f" · virtual {show(mib(proc.size, 1024))}."
+            )
+
+            line(
+                f"Pico: {show(mib(proc.peak, 1024))}"
+                f" · hilos: {show(proc.threads)}."
+            )
+
+            line(
+                f"Memoria libre del sistema: "
+                f"{show(mib(available, 1024))}."
+            )
+
+        def storage_lines(label, short, volume):
+
+            status = volume.get("state", UNAVAILABLE)
+
+            severity = metrics.storage_severity(volume)
+
+            if severity in ("bajo", "crítico"):
+                status += " · espacio " + severity
+
+            line(f"{label} · {status}.")
+
+            if "total" not in volume:
+                return
+
+            total = volume["total"]
+            used = volume["used"]
+            free = volume["available"]
+
+            line(
+                f"{short}: {mib(total)} totales"
+                f" · {mib(used)} ocupados."
+            )
+
+            percent = (
+                f"{100 * free / total:.1f}".replace(".", ",")
+                if total > 0 else "desconocido"
+            )
+
+            line(
+                f"{short}: {mib(free)} libres"
+                f" ({percent} %)."
+            )
+
+        storage_lines(
+            "Almacenamiento /storage",
+            "Almacenamiento",
+            system
+        )
+
+        storage_lines(
+            f"DVR {display_path(path)}",
+            "DVR",
+            disk
+        )
+
+        counts, limit = (
+            metrics.inventory(self.get, self.abort)
+            if api else ({}, None)
+        )
+
+        line(f"Límite IPTV: {show(limit)}.")
+
+        line(
+            f"Suscripciones: {show(subs)}"
+            f" · grabaciones activas: {show(active)}."
+        )
+
         convergence = self.convergence()
-        self.log.write_log(f"IPTV {show(limit)} · suscripciones {show(subs)} · grabaciones activas {show(active)}"
-                           f" · convergencia {status_messages.describe(convergence) if convergence else UNAVAILABLE}"
-                           " · " + " · ".join(f"{key} {show(counts.get(key))}" for key in metrics.COUNTERS) + ".",
-                           module="PVR")
+
+        line(
+            "Convergencia IPTV: " + (
+                status_messages.describe(convergence)
+                if convergence
+                else "pendiente de verificar."
+            )
+        )
+
+        line(
+            f"Muxes: {show(counts.get('muxes'))}"
+            f" · servicios: {show(counts.get('servicios'))}"
+            f" · canales: {show(counts.get('canales'))}."
+        )
+
+        line(
+            f"Grupos: {show(counts.get('grupos'))}"
+            f" · EPG: {show(counts.get('EPG'))} eventos."
+        )
+
 
     def deliver(self):
         if self.abort():

@@ -159,6 +159,9 @@ def tick(
 
         with fence.hold(fence_parent) as lease:
 
+            if guard.legacy_recovery_pending():
+                return "BLOCKED_LEGACY_RECOVERY"
+
             route = classify(
                 parent,
                 state_path,

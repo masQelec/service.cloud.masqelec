@@ -56,3 +56,6 @@ RCLONE_TWO_MOUNT_DEV_CLIENT_OAUTH_ON_MASTER = False
 # SOLO laboratorio de reinicio del MASTER de desarrollo. Activar localmente
 # y desactivar tras el ensayo. NO habilita recuperación OAuth ni montajes.
 RCLONE_TWO_MOUNT_DEV_FAKE_BOOT_LAB_ENABLED = False
+
+# Legacy transaction adapter; requires independent physical release acceptance.
+RCLONE_LEGACY_RECOVERY_AUTO_ENABLED = False

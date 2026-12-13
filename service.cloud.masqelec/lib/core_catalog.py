@@ -6,6 +6,8 @@ import json
 import shutil
 import tempfile
 import errno
+import stat
+import fcntl
 import hashlib
 import zipfile
 import calendar
@@ -43,6 +45,7 @@ TMP_ZIP     = os.path.join(TMP_DIR, ZIP_NAME)
 STAGING_DIR = os.path.join(TMP_DIR, "staging")
 
 LOCK_PATH   = "/tmp/catalog_sync.lock"
+_catalog_lock_fd = None
 
 HTTP_TIMEOUT = 30
 USER_AGENT = "KodiCatalogClient/1.0"
@@ -465,43 +468,35 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 def acquire_lock() -> bool:
-    """
-    Lock simple por fichero con PID.
-    - Si existe y PID vive -> no entra.
-    - Si existe y PID muerto -> limpia y entra.
-    """
+    """One exclusive catalog operation across processes and threads."""
+    global _catalog_lock_fd
+    fd = None
     try:
-        if os.path.exists(LOCK_PATH):
-            try:
-                with open(LOCK_PATH, "r", encoding="utf-8") as f:
-                    txt = (f.read() or "").strip()
-                old_pid = int(txt) if txt.isdigit() else -1
-            except Exception:
-                old_pid = -1
-
-            if old_pid > 0 and _pid_alive(old_pid):
-                log_utils.write_log("Actualización aplazada porque ya hay otra operación de catálogo.", "INFO", module="CATALOG")
-                return False
-
-            log_utils.write_log("Se ha reemplazado una reserva de catálogo que ya no era válida.", "WARNING", module="CATALOG")
-            try:
-                os.remove(LOCK_PATH)
-            except Exception:
-                pass
-
-        with open(LOCK_PATH, "w", encoding="utf-8", newline="\n") as f:
-            f.write(str(os.getpid()) + "\n")
+        fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o022):
+            raise ValueError("Unsafe catalog lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Never unlink a locked file: another process could open a new inode.
+        _catalog_lock_fd = fd
+        fd = None
         return True
-    except Exception as e:
-        log_utils.write_log(f"No se pudo crear lock: {e}", "ERROR", module="CATALOG")
+    except BlockingIOError:
         return False
+    except (OSError, ValueError):
+        log_utils.state("catalog-lock", "Operación de catálogo aplazada: bloqueo no verificable.", "WARNING", module="CATALOG")
+        return False
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 def release_lock():
-    try:
-        if os.path.exists(LOCK_PATH):
-            os.remove(LOCK_PATH)
-    except Exception:
-        pass
+    global _catalog_lock_fd
+    fd = _catalog_lock_fd
+    _catalog_lock_fd = None
+    if fd is not None:
+        os.close(fd)
 
 # ==========================
 # HELPERS
@@ -765,7 +760,346 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50, *, strict=False) -> dict:
 # ==========================
 # SYNC (CAMBIO: compara por utc)
 # ==========================
-def sync_catalog_https() -> bool:
+
+
+# Local STRM recovery must not depend on remote media mounts.
+
+def _bootstrap_sync_directory(path):
+
+    fd = os.open(
+        path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    )
+
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _bootstrap_marker():
+
+    return LOCAL_VER_PATH + ".bootstrap-pending"
+
+
+def _bootstrap_target():
+    marker = _bootstrap_marker()
+    if not os.path.lexists(marker):
+        return None
+    fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 65536):
+            raise ValueError("Invalid catalog recovery marker")
+        raw = stream.read(65537)
+    if raw == b"catalog-bootstrap-v1\n":
+        return ""  # previous validated B1 format, adopt verified generation once
+    if len(raw) > 65536:
+        raise ValueError("Invalid catalog recovery marker")
+    state = json.loads(raw.decode("utf-8", "strict"))
+    if (not isinstance(state, dict) or set(state) != {"schema", "version"}
+            or type(state["schema"]) is not int or state["schema"] != 2
+            or not isinstance(state["version"], str)
+            or not _version_hash(state["version"]) or _parse_utc(state["version"]) is None):
+        raise ValueError("Invalid catalog recovery marker")
+    return state["version"]
+
+
+def _bootstrap_pending():
+    return _bootstrap_target() is not None
+
+
+def _bootstrap_mark(remote_version):
+    prior = _bootstrap_target()
+    if prior and not _bootstrap_version_allowed(remote_version, prior):
+        raise ValueError("Catalog recovery version changed backwards")
+    marker = _bootstrap_marker()
+    directory = os.path.dirname(marker)
+    os.makedirs(directory, exist_ok=True)
+    value = json.dumps({"schema": 2, "version": remote_version.strip()}, sort_keys=True).encode("utf-8") + b"\n"
+    fd, temporary = tempfile.mkstemp(prefix=".catalog-recovery-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, marker)
+        _bootstrap_sync_directory(directory)
+        if _bootstrap_target() != remote_version.strip():
+            raise ValueError("Catalog recovery marker readback failed")
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+def _bootstrap_finish():
+
+    marker = _bootstrap_marker()
+
+    if _bootstrap_pending():
+
+        os.unlink(marker)
+
+        _bootstrap_sync_directory(
+            os.path.dirname(marker)
+        )
+
+
+def _bootstrap_validate_root(root):
+
+    root = os.path.abspath(root)
+
+    if os.path.realpath(root) != root:
+        raise ValueError("Unsafe catalog root")
+
+    # Reject mounts located at or beneath STRM roots.
+    # The /storage filesystem itself remains allowed.
+    with open("/proc/self/mountinfo", "rb") as stream:
+
+        raw = stream.read(1024 * 1024 + 1)
+
+    if not raw or len(raw) > 1024 * 1024:
+        raise ValueError("Invalid mount inventory")
+
+    for line in raw.decode("utf-8", "strict").splitlines():
+
+        fields = line.partition(" - ")[0].split()
+
+        if len(fields) < 6:
+            raise ValueError("Invalid mount entry")
+
+        target = re.sub(
+            r"\\([0-7]{3})",
+            lambda m: chr(int(m.group(1), 8)),
+            fields[4]
+        )
+
+        if target == root or target.startswith(root + "/"):
+            raise ValueError("Catalog root contains a mount")
+
+    if os.path.lexists(root):
+
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            raise ValueError("Catalog root is not a directory")
+
+
+def _bootstrap_inventory(root, *, probe=False):
+
+    _bootstrap_validate_root(root)
+
+    result = {}
+
+    if not os.path.exists(root):
+        return result
+
+    def fail(error):
+        raise error
+
+    for folder, dirs, files in os.walk(
+        root, followlinks=False, onerror=fail
+    ):
+
+        for name in dirs:
+
+            info = os.lstat(os.path.join(folder, name))
+
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("Unsafe catalog directory")
+
+        for name in files:
+
+            path = os.path.join(folder, name)
+
+            info = os.lstat(path)
+
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Unsafe catalog file")
+
+            if not name.endswith(".strm"):
+                continue
+
+            relative = os.path.relpath(
+                path, root
+            ).replace(os.sep, "/")
+
+            if probe:
+
+                if info.st_size > 0:
+                    return {relative: True}
+
+                continue
+
+            if info.st_size > catalog_safety.MAX_STRM_SIZE:
+                raise ValueError("Oversized local STRM")
+
+            fd = os.open(
+                path,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            )
+
+            with os.fdopen(fd, "rb") as stream:
+
+                opened = os.fstat(stream.fileno())
+
+                if (
+                    not stat.S_ISREG(opened.st_mode)
+                    or opened.st_size
+                    > catalog_safety.MAX_STRM_SIZE
+                ):
+                    raise ValueError("Unsafe local STRM")
+
+                data = stream.read(
+                    catalog_safety.MAX_STRM_SIZE + 1
+                )
+
+                if len(data) > catalog_safety.MAX_STRM_SIZE:
+                    raise ValueError("Oversized local STRM")
+
+            result[relative] = hashlib.sha256(
+                data
+            ).hexdigest()
+
+    return result
+
+
+def bootstrap_needed():
+    """Cheap local readiness check; no network or remote media reads."""
+
+    if _bootstrap_pending():
+        return True
+
+    return not (
+        _bootstrap_inventory(MOVIES_DIR, probe=True)
+        and _bootstrap_inventory(TV_DIR, probe=True)
+    )
+
+
+def bootstrap_pending():
+    return _bootstrap_pending()
+
+
+def _bootstrap_local_inventory():
+
+    result = {}
+
+    for prefix, root in (
+        ("videos/", MOVIES_DIR),
+        ("tvshows/", TV_DIR)
+    ):
+
+        result.update({
+            prefix + relative: digest
+            for relative, digest
+            in _bootstrap_inventory(root).items()
+        })
+
+    return result
+
+
+def _bootstrap_version_allowed(remote, local):
+
+    remote_time = _parse_utc(remote)
+
+    if (
+        remote_time is None
+        or not _version_hash(remote)
+    ):
+        return False
+
+    if not local:
+
+        # Distinguish an absent version from an unreadable
+        # or invalid existing version file.
+        return not os.path.lexists(LOCAL_VER_PATH)
+
+    local_time = _parse_utc(local)
+
+    if (
+        local_time is None
+        or not _version_hash(local)
+    ):
+        return False
+
+    return (
+        remote_time > local_time
+        or (
+            remote_time == local_time
+            and _version_hash(remote) == _version_hash(local)
+        )
+    )
+
+
+def _bootstrap_copy(src, dst):
+
+    directory = os.path.dirname(dst)
+
+    os.makedirs(directory, exist_ok=True)
+
+    fd, temporary = tempfile.mkstemp(
+        prefix=".catalog-copy-",
+        dir=directory
+    )
+
+    os.close(fd)
+
+    try:
+
+        shutil.copy2(src, temporary)
+
+        fd = os.open(
+            temporary, os.O_RDONLY | os.O_NOFOLLOW
+        )
+
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+        os.replace(temporary, dst)
+
+        root = (
+            MOVIES_DIR
+            if dst.startswith(MOVIES_DIR + os.sep)
+            else TV_DIR
+        )
+
+        current = directory
+
+        # Persist newly created directories as well as files.
+        while True:
+
+            _bootstrap_sync_directory(current)
+
+            if current == root:
+                break
+
+            current = os.path.dirname(current)
+
+        _bootstrap_sync_directory(
+            os.path.dirname(root)
+        )
+
+    finally:
+
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+def _bootstrap_apply_allowed(can_apply):
+
+    try:
+
+        return (
+            callable(can_apply)
+            and can_apply() is True
+        )
+
+    except Exception:
+
+        return False
+
+
+def sync_catalog_https(*, bootstrap=False, can_apply=None) -> bool:
     """
     Sincroniza catálogo desde RAW_BASE si remoto es más nuevo.
     Devuelve:
@@ -784,6 +1118,27 @@ def sync_catalog_https() -> bool:
         return False
 
     try:
+        pending_version = _bootstrap_target()
+        recovery = pending_version is not None
+
+        if bootstrap and not recovery:
+
+            movies_present = bool(
+                _bootstrap_inventory(MOVIES_DIR, probe=True)
+            )
+
+            tv_present = bool(
+                _bootstrap_inventory(TV_DIR, probe=True)
+            )
+
+            if movies_present and tv_present:
+                return False
+
+            recovery = True
+
+        if (recovery or can_apply is not None) and not _bootstrap_apply_allowed(can_apply):
+            return False
+
         ver_url = _url(RAW_BASE, VER_NAME)
         zip_url = _url(RAW_BASE, ZIP_NAME)
 
@@ -804,10 +1159,25 @@ def sync_catalog_https() -> bool:
 
         local_ver = _read_local_version()
 
-        if not _is_remote_newer(remote_ver, local_ver):
+        if recovery:
+
+            if (not _bootstrap_version_allowed(remote_ver, local_ver)
+                    or (pending_version and not _bootstrap_version_allowed(remote_ver, pending_version))):
+
+                log_utils.state(
+                    "catalog-recovery-version",
+                    "Recuperación del catálogo aplazada: versión no verificable.",
+                    "WARNING",
+                    module="CATALOG"
+                )
+
+                return False
+
+        elif not _is_remote_newer(remote_ver, local_ver):
+            log_utils.write_log('Catálogo al día.', module="CATALOG")
             log_utils.write_log(
                 f"Catálogo al día. local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}",
-                module="CATALOG",
+                level="DEBUG", module="CATALOG",
             )
             utils.cb_note_success("catalog")
             utils.metrics_note("catalog", True, time.time() - start_ts, {"applied": 0, "reason": "up_to_date"})
@@ -818,10 +1188,11 @@ def sync_catalog_https() -> bool:
             log_utils.write_log("catalog.version remoto inválido (sin hash64). No aplico nada.", "ERROR", module="CATALOG")
             return False
 
+        log_utils.write_log('Nueva versión de catálogo; iniciando sincronización.', module="CATALOG")
         log_utils.write_log(
             f"Versión remota MÁS NUEVA detectada -> sincronizando. "
             f"local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}",
-            module="CATALOG",
+            level="DEBUG", module="CATALOG",
         )
 
         # Preparar TMP/staging
@@ -891,9 +1262,25 @@ def sync_catalog_https() -> bool:
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "manifest_mismatch"})
             return False
 
+        journaled = recovery or can_apply is not None
+
+        if journaled and not all(
+            any(key.startswith(prefix) for key in staged)
+            for prefix in ("videos/", "tvshows/")
+        ):
+
+            log_utils.state(
+                "catalog-recovery-incomplete",
+                "Recuperación aplazada: falta una categoría en el catálogo publicado.",
+                "WARNING",
+                module="CATALOG"
+            )
+
+            return False
+
         # Estado local
-        local_movies = _collect_strm(MOVIES_DIR)
-        local_tv     = _collect_strm(TV_DIR)
+        local_movies = _collect_strm(MOVIES_DIR) if not journaled else {}
+        local_tv = _collect_strm(TV_DIR) if not journaled else {}
 
         local_all = {}
         for rel, h in local_movies.items():
@@ -901,11 +1288,19 @@ def sync_catalog_https() -> bool:
         for rel, h in local_tv.items():
             local_all["tvshows/" + rel] = h
 
+        if journaled:
+            local_all = _bootstrap_local_inventory()
+
         staged_keys = set(staged.keys())
         local_keys  = set(local_all.keys())
 
         to_delete = sorted(local_keys - staged_keys)
-        to_apply  = sorted(staged_keys)
+        to_apply = sorted(staged_keys)
+
+        # Bootstrap is additive. Normal maintenance may
+        # reconcile obsolete files after mounts recover.
+        if bootstrap:
+            to_delete = []
 
         # Un cambio de catálogo legítimo puede requerir más borrados, pero
         # no se ejecuta automáticamente hasta revisar ese caso.
@@ -916,6 +1311,19 @@ def sync_catalog_https() -> bool:
             utils.cb_note_failure("catalog", max_fails=3, cooldown_sec=3600)
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "delete_fence"})
             return False
+
+        if journaled:
+
+            if not _bootstrap_apply_allowed(can_apply):
+                return False
+
+            if not _bootstrap_version_allowed(remote_ver, local_ver):
+                return False
+
+            if _bootstrap_local_inventory() != local_all:
+                return False
+
+            _bootstrap_mark(remote_ver)
 
         # Asegurar carpetas base
         try:
@@ -929,7 +1337,15 @@ def sync_catalog_https() -> bool:
         # la versión local no se actualiza y el siguiente intento puede reparar.
         changed = 0
         copy_errors = 0
-        for rel in to_apply:
+        for position, rel in enumerate(to_apply):
+
+            if (
+                journaled
+                and position % 32 == 0
+                and not _bootstrap_apply_allowed(can_apply)
+            ):
+                return False
+
             src = os.path.join(STAGING_DIR, rel.replace("/", os.sep))
             if rel.startswith("videos/"):
                 dst = os.path.join(MOVIES_DIR, rel[len("videos/"):])
@@ -943,7 +1359,11 @@ def sync_catalog_https() -> bool:
             if old_hash == new_hash and os.path.isfile(dst):
                 continue
             try:
-                _atomic_copy(src, dst)
+                if journaled:
+                    _bootstrap_copy(src, dst)
+                else:
+                    _atomic_copy(src, dst)
+
                 changed += 1
             except Exception as exc:
                 copy_errors += 1
@@ -960,12 +1380,19 @@ def sync_catalog_https() -> bool:
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "copy_error"})
             return False
 
+        if (recovery or can_apply is not None) and not _bootstrap_apply_allowed(can_apply):
+            return False
+
         # Eliminar obsoletos solo después de verificar el catálogo y copiar.
         deleted = 0
         delete_errors = 0
         if to_delete:
             log_utils.write_log(f"Eliminando {len(to_delete)} .strm obsoletos…", module="CATALOG")
         for rel in to_delete:
+
+            if journaled and not _bootstrap_apply_allowed(can_apply):
+                return False
+
             if rel.startswith("videos/"):
                 dst = os.path.join(MOVIES_DIR, rel[len("videos/"):])
             elif rel.startswith("tvshows/"):
@@ -975,6 +1402,12 @@ def sync_catalog_https() -> bool:
             if os.path.isfile(dst):
                 try:
                     os.remove(dst)
+
+                    if journaled:
+                        _bootstrap_sync_directory(
+                            os.path.dirname(dst)
+                        )
+
                     deleted += 1
                 except Exception as exc:
                     delete_errors += 1
@@ -991,11 +1424,57 @@ def sync_catalog_https() -> bool:
             utils.metrics_note("catalog", False, time.time() - start_ts, {"reason": "delete_error"})
             return False
 
-        _cleanup_empty_dirs(MOVIES_DIR)
-        _cleanup_empty_dirs(TV_DIR)
+        if journaled:
+
+            observed = _bootstrap_local_inventory()
+
+            if not all(
+                observed.get(key) == value
+                for key, value in staged.items()
+            ):
+                return False
+
+            if observed != staged:
+
+                # Both categories may already be available,
+                # but full reconciliation is still pending.
+                log_utils.state(
+                    "catalog-recovery-additive",
+                    "Catálogo recuperado. Archivos obsoletos pendientes de mantenimiento.",
+                    module="CATALOG"
+                )
+
+                utils.cb_note_success("catalog")
+
+                return False
+
+            if not _bootstrap_apply_allowed(can_apply):
+                return False
+
+        else:
+
+            _cleanup_empty_dirs(MOVIES_DIR)
+            _cleanup_empty_dirs(TV_DIR)
 
         # Guardar version local (atómico)
         _write_local_version(remote_ver)
+
+        if journaled:
+
+            if _read_local_version() != remote_ver.strip():
+                return False
+
+            _bootstrap_sync_directory(
+                os.path.dirname(LOCAL_VER_PATH)
+            )
+
+            _bootstrap_finish()
+
+            log_utils.state(
+                "catalog-recovery-complete",
+                "Catálogo local recuperado y verificado.",
+                module="CATALOG"
+            )
 
         applied_any = (changed > 0) or (deleted > 0)
 
@@ -1007,6 +1486,15 @@ def sync_catalog_https() -> bool:
         utils.cb_note_success("catalog")
         utils.metrics_note("catalog", True, time.time() - start_ts, {"applied": int(changed), "deleted": int(deleted)})
         return applied_any
+
+    except (OSError, ValueError, UnicodeError):
+
+        log_utils.exception(
+            "Operación de catálogo aplazada por seguridad.",
+            module="CATALOG"
+        )
+
+        return False
 
     finally:
         _cleanup_tmp_best_effort()

@@ -64,6 +64,7 @@ from lib import rclone_two_mount_autostart
 from lib import rclone_two_mount_writer_fence
 from lib import rclone_two_mount_master_runtime
 from lib import rclone_two_mount_client_worker
+from lib import rclone_two_mount_kodi_idle
 
 # ---- Config constante ----
 SLEEP_INTERVAL_SECS = 10
@@ -551,6 +552,13 @@ def _check_clean_storage(sample, monitor):
 
 def _run_library_clean(monitor, client, prefs):
     global _last_clean_ts, _next_clean_check, _clean_pending, _clean_storage_failures
+
+    if client and (
+        not _client_catalog_ready()
+        or not _mounts_ready()
+    ):
+        return False
+
     if monitor.abortRequested() or not _library_available():
         log_utils.state("clean", "Limpieza aplazada por reproducción u otra operación de biblioteca.",
                         module="LIBRARY")
@@ -609,6 +617,12 @@ def _run_library_clean(monitor, client, prefs):
 
 
 def update_library_silent(timeout_start=5, timeout_total=30*30):
+    if utils.is_client() and (
+        not _client_catalog_ready()
+        or not _mounts_ready()
+    ):
+        return False
+
     if not _library_available():
         return False
     payload = {
@@ -732,6 +746,8 @@ def _serialized_storage_worker(operation, *, recovery=False):
             "Normalización de montajes pendiente de recuperación.",
         "BLOCKED_CLIENT_RECOVERY":
             "Recuperación de credenciales del cliente pendiente.",
+        "BLOCKED_LEGACY_RECOVERY":
+            "Recuperación del almacenamiento anterior pendiente.",
         "BLOCKED_STORAGE_RECOVERY":
             "Recuperación de almacenamiento pendiente.",
     }
@@ -740,7 +756,7 @@ def _serialized_storage_worker(operation, *, recovery=False):
         log_utils.state(
             "rclone-writer-fence",
             messages[result],
-            "WARNING",
+            "INFO" if result == "DEFERRED_WRITER_BUSY" else "WARNING",
             module="RCLONE"
         )
 
@@ -908,6 +924,14 @@ def _fix_settings_wrapper():
 def _update_library_wrapper():
     global _last_update_ts
     try:
+        if utils.is_client():
+            log(
+                "Escaneo inicial delegado al mantenimiento coordinado.",
+                "DEBUG",
+                module="LIBRARY"
+            )
+            return
+
         prefs = _load_library_prefs()
         if prefs["update_enabled"] and prefs["update_on_start"]:
             log("Iniciando la actualización de la biblioteca.", module="LIBRARY")
@@ -999,6 +1023,208 @@ def _update_pvr_wrapper():
 
         _pvr_startup_finished_ts = time.monotonic()
 
+
+CATALOG_RECOVERY_INTERVAL = 300
+
+
+def _catalog_apply_idle():
+
+    try:
+
+        monitor = xbmc.Monitor()
+
+        if monitor.abortRequested():
+            return False
+
+        conditions = (
+            "Player.Playing",
+            "Player.Paused",
+            "Library.IsScanningVideo",
+            "Library.IsScanningMusic",
+            "Library.IsCleaningVideo",
+            "Library.IsCleaningMusic",
+        )
+
+        def idle():
+
+            return (
+                all(
+                    xbmc.getCondVisibility(name) is False
+                    for name in conditions
+                )
+                and xbmc.Player().isPlaying() is False
+            )
+
+        return (
+            idle()
+            and rclone_two_mount_kodi_idle.is_playback_idle(
+                xbmc.executeJSONRPC
+            )
+            and not monitor.abortRequested()
+            and idle()
+        )
+
+    except Exception:
+
+        return False
+
+
+def _legacy_recovery_worker(monitor):
+    # Acquire the existing library lock first; transaction.execute owns the
+    # storage fence itself. Do not nest the common storage fence.
+    if not getattr(constants, "RCLONE_LEGACY_RECOVERY_AUTO_ENABLED", False):
+        return
+    if monitor.abortRequested() or not _LIBRARY_LOCK.acquire(blocking=False):
+        return
+    try:
+        from lib import rclone_legacy_recovery_adapter as recovery
+        status = recovery.tick(idle=_catalog_apply_idle)
+        if status in ("DISABLED", "NOT_CLIENT", "NOT_LEGACY", "LEGACY_HEALTHY", "DEFERRED_COOLDOWN", "NO_PENDING"):
+            return
+        messages = {
+            "RECOVERY_COMPLETED": "Almacenamiento anterior recuperado y verificado.",
+            "NO_CONFIRMED_AUTH_FAILURE": "No se detectó un fallo de autenticación recuperable.",
+            "DEFERRED_ACTIVITY": "Recuperación de almacenamiento aplazada por actividad.",
+            "DEFERRED_MEDIA_VERIFICATION": "Recuperación pendiente de verificar el acceso a medios.",
+            "DEFERRED_PARTIAL_MOUNTS": "Recuperación aplazada: montajes parciales.",
+            "DEFERRED_OAUTH_UNAVAILABLE": "Recuperación aplazada: servicio de autenticación no disponible.",
+            "BLOCKED_NATIVE_WRITERS": "Recuperación aplazada: escritores de almacenamiento sin verificar.",
+            "DEFERRED_WRITER_BUSY": "Recuperación aplazada: almacenamiento ocupado.",
+            "BLOCKED_CANDIDATE": "Recuperación aplazada: configuración alternativa sin verificar.",
+        }
+        log_utils.state("legacy-recovery", messages.get(status, "Recuperación de almacenamiento pendiente de revisión."),
+                        "INFO" if status == "RECOVERY_COMPLETED" else "WARNING", module="RCLONE")
+    except Exception:
+        log_utils.state("legacy-recovery", "Recuperación de almacenamiento pendiente de revisión.", "WARNING", module="RCLONE")
+    finally:
+        _LIBRARY_LOCK.release()
+
+
+def _catalog_online_idle():
+
+    try:
+
+        return (
+            utils.is_online()
+            and _catalog_apply_idle()
+            and _mounts_ready()
+            and _catalog_apply_idle()
+        )
+
+    except Exception:
+
+        return False
+
+
+def _client_catalog_ready():
+
+    try:
+
+        if core_catalog.bootstrap_needed():
+
+            log_utils.state(
+                "catalog-library-gate",
+                "Biblioteca aplazada: recuperación del catálogo local pendiente.",
+                module="CATALOG"
+            )
+
+            return False
+
+        log_utils.clear_state("catalog-library-gate")
+
+        return True
+
+    except Exception:
+
+        log_utils.state(
+            "catalog-library-gate",
+            "Biblioteca aplazada: catálogo local sin verificar.",
+            "WARNING",
+            module="CATALOG"
+        )
+
+        return False
+
+
+def _sync_client_catalog():
+    """Called under the existing library lock."""
+
+    if not _catalog_online_idle():
+        return False
+
+    if (
+        core_catalog.bootstrap_needed()
+        and not core_catalog.bootstrap_pending()
+    ):
+
+        # A first recovery must remain additive.
+        return core_catalog.sync_catalog_https(
+            bootstrap=True,
+            can_apply=_catalog_apply_idle
+        )
+
+    # Ordinary reconciliation remains mount-gated.
+    return core_catalog.sync_catalog_https(
+        bootstrap=False,
+        can_apply=_catalog_online_idle
+    )
+
+
+def _catalog_bootstrap_worker(monitor, *, reconcile=False):
+
+    try:
+
+        if (
+            monitor.abortRequested()
+            or device_utils.get_device_role() != "CLIENT"
+            or not utils.is_client()
+        ):
+            return
+
+        if not _LIBRARY_LOCK.acquire(blocking=False):
+            return
+
+        try:
+
+            if (
+                monitor.abortRequested()
+                or not core_catalog.bootstrap_needed()
+                or not _catalog_apply_idle()
+                or not utils.is_online()
+            ):
+                return
+
+            if (
+                reconcile
+                and core_catalog.bootstrap_pending()
+                and _catalog_online_idle()
+            ):
+
+                core_catalog.sync_catalog_https(
+                    bootstrap=False,
+                    can_apply=_catalog_online_idle
+                )
+
+            else:
+
+                core_catalog.sync_catalog_https(
+                    bootstrap=True,
+                    can_apply=_catalog_apply_idle
+                )
+
+        finally:
+
+            _LIBRARY_LOCK.release()
+
+    except Exception:
+
+        log_utils.exception(
+            "Recuperación del catálogo local aplazada.",
+            module="CATALOG"
+        )
+
+
+
 def _startup_maintenance_wrapper(monitor):
     global _last_update_ts
 
@@ -1014,7 +1240,18 @@ def _startup_maintenance_wrapper(monitor):
             return
         try:
             if client:
-                core_catalog.sync_catalog_https()
+
+                _sync_client_catalog()
+
+                if monitor.abortRequested():
+                    return
+
+                if (
+                    not _client_catalog_ready()
+                    or not _mounts_ready()
+                ):
+                    return
+
             if monitor.abortRequested():
                 return
             if prefs["clean_enabled"] and not _run_library_clean(monitor, client, prefs):
@@ -1093,10 +1330,16 @@ def _periodic_update_worker():
                 log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
                 applied = False
                 try:
-                    applied = bool(core_catalog.sync_catalog_https())
+                    applied = bool(_sync_client_catalog())
                 except Exception:
                     log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
                     applied = False
+
+                if (
+                    not _client_catalog_ready()
+                    or not _mounts_ready()
+                ):
+                    return
 
                 if not applied:
                     verify = _client_verify_db_vs_fs()
@@ -1152,8 +1395,21 @@ def _periodic_clean_worker():
                             "WARNING", module="LIBRARY")
             return
         client = utils.is_client()
-        if client and not _clean_pending and _library_available():
-            core_catalog.sync_catalog_https()
+        if client:
+
+            if (
+                not _clean_pending
+                or core_catalog.bootstrap_needed()
+            ) and _library_available():
+
+                _sync_client_catalog()
+
+            if (
+                not _client_catalog_ready()
+                or not _mounts_ready()
+            ):
+                return
+
         _run_library_clean(monitor, client, prefs)
     except Exception:
         _task_mark_failure("clean", "Falló el mantenimiento de biblioteca", traceback.format_exc())
@@ -1190,6 +1446,8 @@ def run_service():
     if len(sys.argv) > 1 and sys.argv[1] == "viewlog":
         view_log()
         sys.exit()
+
+    log_utils.start_service_log()
 
     role = utils.get_device_role()
     role_label = {"MASTER": "MASTER", "CLIENT": "CLIENTE"}.get(role, "rol no disponible")
@@ -1284,6 +1542,12 @@ def _run_service(monitor, role, alerts, workers):
         pvr_periodic.start()
 
     if not monitor.abortRequested():
+        _catalog_bootstrap_worker(monitor)
+
+    if not monitor.abortRequested():
+        _legacy_recovery_worker(monitor)
+
+    if not monitor.abortRequested():
         _rclone_normalization_worker()
 
     for storage_attempt in range(30):
@@ -1368,6 +1632,18 @@ def _run_service(monitor, role, alerts, workers):
 
 
     workers_periodic = [
+
+        StoppableWorker("periodic_legacy_recovery", lambda: _legacy_recovery_worker(monitor), monitor, interval=CHECK_TICK_SECS),
+
+        StoppableWorker(
+            "periodic_catalog_bootstrap",
+            lambda: _catalog_bootstrap_worker(
+                monitor, reconcile=True
+            ),
+            monitor,
+            interval=CATALOG_RECOVERY_INTERVAL
+        ),
+
         StoppableWorker(
             "periodic_rclone_normalization",
             _rclone_normalization_worker,
