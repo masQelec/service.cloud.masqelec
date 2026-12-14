@@ -156,3 +156,30 @@ clientes y piloto físico conjunto. Rollback de esta entrega: no importar
 el documento o revertir únicamente sus cambios documentales; no afecta
 a ningún artefacto ni configuración de dispositivo. Sin despliegue,
 producción ni cambios del consumidor.
+
+
+## C07-A3 / B2 y revisión de permisos — 2026-12-15
+
+Según informe Codex, HEAD local 574362aded776712a260607c40bb440180637af0:
+PASS físico de arranque Type=notify, rclone 1.52.2, FUSE lector slot 3 y
+rollback; dos FUSE multimedia y cuatro binds preservados. Las identidades
+de las tres cuentas y parámetros crypt fueron cotejados en C07-A2.
+Respaldo local cifrado y restauración PASS; copia externa pendiente.
+Subida sintética rechazada con unauthenticated, causa no acreditada.
+SHA-256 de lectura física de objeto existente y renovación OAuth pendientes.
+Al cierre, slot 3 retirado y arranque permanente deshabilitado. Catálogos:
+borrador y fixtures fijados en 5320f19, pendientes de acuerdo con EmuELEC.
+
+Corrección explícita del operador: Ubuntu es único escritor de OneDrive
+Gaming; MASTER y CLIENTES solo leen. No exigir escritura remota en MASTER.
+La generación de metadatos permanece en MASTER; entrega autenticada a
+Ubuntu para validación, firma y publicación automática es la propuesta
+de integración. No distribuir credenciales administrativas a lectores.
+Verificar permisos reales además del flag read-only. No confundir rechazo
+de escritura con prueba concluyente del alcance OAuth.
+
+Arquitectura actualizada en 04b309dc1afc7931a70efe66d138c9818e2437b3.
+Próxima prueba: objeto sintético escrito desde Ubuntu, lectura y SHA-256
+desde MASTER con autorización física separada, segregación de credenciales,
+renovación natural y rollback slot 3. No repetir intento de subida MASTER.
+No modificar producción ni candidatos congelados.
