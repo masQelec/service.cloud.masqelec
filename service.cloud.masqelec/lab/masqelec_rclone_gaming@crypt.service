@@ -1,0 +1,34 @@
+[Unit]
+Description=Cloud masQelec Gaming crypt (C07-A3 supervised pilot)
+After=local-fs.target
+RequiresMountsFor=/storage
+ConditionPathIsDirectory=/storage/.mnt/cloud/3
+ConditionPathIsMountPoint=!/storage/.mnt/cloud/3
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60
+TimeoutStopSec=30
+User=root
+WorkingDirectory=/storage/.kodi/addons/service.cloud.masqelec
+UMask=0077
+Restart=no
+KillSignal=SIGINT
+LimitCORE=0
+NoNewPrivileges=yes
+# The installed Cloud provides quiesce but lacks the C07 lab mount worker.
+# Exec preserves the main PID, NOTIFY_SOCKET, and the lifetime OAuth lock.
+ExecStart=/usr/bin/python3 -EBs -c 'import configparser, contextlib, fcntl, os; \
+    from lib import quiesce; \
+    stack = contextlib.ExitStack(); \
+    lease = stack.enter_context(quiesce._lock("gaming-native", fcntl.LOCK_EX | fcntl.LOCK_NB, quiesce.ROOT)); \
+    parser = configparser.ConfigParser(interpolation=None); \
+    with_keys = stack.enter_context(os.fdopen(os.open("/storage/.config/rclone/isolated-mounts/account3.crypt.conf", os.O_RDONLY | os.O_NOFOLLOW))); \
+    parser.read_file(with_keys); \
+    keys = parser["gaming_crypt"]; \
+    environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "NOTIFY_SOCKET": os.environ["NOTIFY_SOCKET"], "RCLONE_CONFIG_GAMING_CRYPT_PASSWORD": keys["password"], "RCLONE_CONFIG_GAMING_CRYPT_PASSWORD2": keys["password2"]}; \
+    with_keys.close(); \
+    os.set_inheritable(lease, True); \
+    rclone = "/storage/.config/rclone/rclone"; \
+    os.execve(rclone, [rclone, "mount", "gaming_crypt:", "/storage/.mnt/cloud/3", "--config", "/storage/.config/rclone/isolated-mounts/account3.conf", "--read-only", "--log-level", "ERROR"], environment)'

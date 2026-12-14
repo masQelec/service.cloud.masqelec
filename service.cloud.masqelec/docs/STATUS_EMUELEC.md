@@ -206,3 +206,22 @@ cubren manifiesto, firma, ZIP por plataforma, cambios editoriales,
 recursos y media. Pendiente acordar el intercambio con EmuELEC antes de
 publicarlo o implementarlo. Sin cambios en gaming-v1. Se reutilizan las
 144 pruebas C05-C/C07-A y se ejecutaron 11 pruebas dirigidas nuevas.
+
+## C07-A3 / C07-B2 · Validación MASTER y entrega del borrador
+
+**C07-A3 PARTIAL físico.** En el MASTER autorizado se acreditaron Cloud en
+ejecución y custodia cifrada con restauración exacta. La instancia de
+prueba del slot 3 alcanzó readiness Type=notify, FUSE read-only de
+`gaming_crypt:` y lock nativo del escritor. La cuota respondió. La
+escritura sintética falló con `unauthenticated`; la lectura de contenido
+y SHA-256 siguen BLOCKED y la renovación OAuth natural está pendiente.
+Reversión exclusiva del slot 3 PASS, con multimedia, Kodi, Cloud y
+Tvheadend activos al finalizar. No se habilitó el inicio permanente.
+Ver [activación, resultados y rollback](GAMING_MASTER_ACTIVATION.md).
+
+**C07-B2 PASS de preparación del traspaso.** El
+[handoff para Codex EmuELEC](catalog-v1-draft/EMUELEC_HANDOFF.md) fija
+esquemas y fixtures en `5320f1909903e0f7583dabe3250d2a130ec60e26`.
+Se reutilizan sus 11 pruebas por equivalencia y se ejecutaron 4 pruebas
+dirigidas nuevas del supervisor del slot. El formato sigue sujeto a
+revisión conjunta. Contrato gaming-v1 intacto.
