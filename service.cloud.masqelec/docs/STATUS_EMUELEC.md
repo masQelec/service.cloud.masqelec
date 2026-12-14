@@ -79,15 +79,14 @@ a los participantes cubiertos.
   de laboratorio verificados por hash; no intercambiarlos ni usar una
   restauración completa como sustituto de un rollback de código.
 
-## Siguiente paso
+## Continuidad de C02–C03
 
-Revisión de Cloud y autorización separada para publicar el contrato.
+C03-P publicó el contrato en la rama de desarrollo.
 EmuELEC debe adaptar la puerta de dos FUSE al tipo de fuente,
 usar READY de sesión/boot propios y conservar recuperador y gates PVR.
 Después se propone un piloto coordinado único, sin atribuir de antemano
 a FUSE el DRAINING histórico. CLOUD queda bloqueado hasta verificar
 recursos remotos concretos y las pruebas NG/NE no se han realizado.
-No se iniciaron C04 ni C05.
 
 [Contrato](gaming-v1/README.md) · [Traspaso](gaming-v1/EMUELEC_HANDOFF.md).
 
@@ -111,9 +110,33 @@ Se reutiliza la evidencia no afectada de C02/C03. El fallo 801/800 de
 logs reproducido en la base permanece registrado, sin cambiar la
 expectativa. Sin pruebas físicas. Se preparó el candidato reproducible
 2.3.36.2-lab C03-R. CLOUD_RESOURCE_UNVERIFIED y la causa concreta de R12
-siguen abiertos. La rama puede revisarse localmente; su push requiere
-autorización explícita de Carlos.
+siguen abiertos. C03-P confirmó el push de la rama de desarrollo en
+`c249255ff46fb528651d63a1f5c0b75ae2bf1840`.
 
 [Traspaso](gaming-v1/EMUELEC_HANDOFF.md) ·
 [Prompt del consumidor](gaming-v1/PROMPT_CODEX_EMUELEC.md) ·
 [Preparación NG y rollback](gaming-v1/NG_PILOT_R03.md).
+
+## C04–C05-A · planificador local y preparación del daemon
+
+**PASS de laboratorio para el alcance implementado.** Rama
+`feature/cloud-persistent-daemon`, base C03-P
+`c249255ff46fb528651d63a1f5c0b75ae2bf1840`, implementación local
+`9d5b9f01370b128e706a037ef83035f4b231e77c`. Contrato publicado
+`2ebff0c03f72b4db86480283e52c54ee202aa9da` e implementación v1
+`d8f9273039597c76dc73160ca0a3f8724056dd71` preservados.
+
+Estado versionado y atómico para la planificación, vencimientos, intentos
+interrumpidos, aplazamientos, observaciones y tiempos de recuperación de
+storage. Los reinicios de Kodi conservan los vencimientos y la autoridad
+de sesiones sigue en v1. C05-A preparó las interfaces y el mapa de
+propietarios sin transferir trabajadores. 14 casos nuevos y 121
+regresiones dirigidas PASS. Consulta la [planificación, mapa de
+extracción y rollback](PERSISTENT_SCHEDULER.md).
+
+Los fallos adicionales de la ejecución ampliada también aparecen en su
+base. La validación entre Kodi/daemon en NG, la prueba EmuELEC conjunta,
+`CLOUD_RESOURCE_UNVERIFIED` y la causa del DRAINING histórico siguen
+pendientes. El candidato C03-R permanece intacto. Siguiente paso:
+revisar la rama local y acordar una única ventana para validar reinicio
+de Kodi, gaming LOCAL/USB y retorno manteniendo el dueño actual.
