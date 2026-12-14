@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "version",
+    "mode",
+    "result"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "boot_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "session_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "mode": {
+      "enum": [
+        "NORMAL",
+        "DRAINING",
+        "GAMING",
+        null
+      ]
+    },
+    "result": {
+      "enum": [
+        "OK",
+        "DRAINING",
+        "READY",
+        "BLOCKED",
+        "CONFIRMED",
+        "CANCELLED",
+        "RELEASED",
+        "ERROR"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "LOCAL",
+          "USB",
+          "CLOUD"
+        ]
+      }
+    },
+    "deadline_seconds": {
+      "type": "integer"
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,48}$"
+      }
+    },
+    "blockers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "worker",
+          "phase",
+          "classification",
+          "age_ms",
+          "reason",
+          "cancel",
+          "state",
+          "children"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "worker": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "classification": {
+            "enum": [
+              "DEFER",
+              "COOPERATIVE_CANCEL",
+              "CRITICAL_BLOCKER"
+            ]
+          },
+          "age_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "integer"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "cancel": {
+            "enum": [
+              "not_requested",
+              "requested"
+            ]
+          },
+          "state": {
+            "enum": [
+              "active",
+              "caller_timeout"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

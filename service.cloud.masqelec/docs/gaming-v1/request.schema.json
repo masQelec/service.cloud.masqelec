@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "operation",
+    "boot_id"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "operation": {
+      "enum": [
+        "capabilities",
+        "status",
+        "prepare_gaming",
+        "confirm_gaming",
+        "cancel",
+        "release",
+        "reconcile"
+      ]
+    },
+    "boot_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "session_id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "source": {
+      "enum": [
+        "LOCAL",
+        "USB",
+        "CLOUD"
+      ]
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,48}$"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "enum": [
+              "status",
+              "prepare_gaming",
+              "confirm_gaming",
+              "cancel",
+              "release",
+              "reconcile"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "prepare_gaming"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "source",
+          "resources"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "source"
+              ]
+            },
+            {
+              "required": [
+                "resources"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "const": "CLOUD"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "resources": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "resources": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "capabilities"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "session_id"
+          ]
+        }
+      }
+    }
+  ]
+}
