@@ -90,3 +90,30 @@ recursos remotos concretos y las pruebas NG/NE no se han realizado.
 No se iniciaron C04 ni C05.
 
 [Contrato](gaming-v1/README.md) · [Traspaso](gaming-v1/EMUELEC_HANDOFF.md).
+
+## C03-R · consolidación incremental
+
+**PARTIAL**, listo para revisión de contrato y piloto futuro condicionado.
+Contrato v1 definitivo LAB `2ebff0c03f72b4db86480283e52c54ee202aa9da`.
+Implementación `d8f9273039597c76dc73160ca0a3f8724056dd71`.
+Se mantienen el wire format y las operaciones v1. El estado GAMING se
+reconcilia solo con una nueva InvocationID de Kodi y cgroups gaming
+vacíos. Se cubrió la caída del controlador, la retirada interrumpida,
+y la identidad de sesión/boot con mocks. Las sondas FUSE nuevas se
+omiten sin ruta; una sonda no cancelable ya admitida puede bloquear
+indefinidamente con FUSE_CHILD_STILL_ACTIVE. Cancelar permite desistir
+sin cerrar Kodi y el lease solo se libera con la salida real. El
+staging de firmware y las transferencias rclone de Cloud ampliaron la
+traza y herencia del lease. Los fences existentes de OAuth permanecen.
+
+Se ejecutaron 6 pruebas nuevas y 61 regresiones afectadas, todas PASS.
+Se reutiliza la evidencia no afectada de C02/C03. El fallo 801/800 de
+logs reproducido en la base permanece registrado, sin cambiar la
+expectativa. Sin pruebas físicas. Se preparó el candidato reproducible
+2.3.36.2-lab C03-R. CLOUD_RESOURCE_UNVERIFIED y la causa concreta de R12
+siguen abiertos. La rama puede revisarse localmente; su push requiere
+autorización explícita de Carlos.
+
+[Traspaso](gaming-v1/EMUELEC_HANDOFF.md) ·
+[Prompt del consumidor](gaming-v1/PROMPT_CODEX_EMUELEC.md) ·
+[Preparación NG y rollback](gaming-v1/NG_PILOT_R03.md).
