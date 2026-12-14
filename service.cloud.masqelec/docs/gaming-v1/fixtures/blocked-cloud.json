@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "boot_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "session_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "mode": "NORMAL",
+  "result": "BLOCKED",
+  "blockers": [],
+  "reason": "CLOUD_RESOURCE_UNVERIFIED",
+  "resources": [
+    "game-data"
+  ]
+}

@@ -130,6 +130,50 @@
           }
         }
       }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "link",
+        "route",
+        "internet",
+        "dns",
+        "config_https",
+        "onedrive_https",
+        "oauth",
+        "presence",
+        "mount_health"
+      ],
+      "properties": {
+        "link": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string"
+        },
+        "internet": {
+          "type": "string"
+        },
+        "dns": {
+          "type": "string"
+        },
+        "config_https": {
+          "type": "string"
+        },
+        "onedrive_https": {
+          "type": "string"
+        },
+        "oauth": {
+          "type": "string"
+        },
+        "presence": {
+          "type": "string"
+        },
+        "mount_health": {
+          "type": "string"
+        }
+      }
     }
   }
 }

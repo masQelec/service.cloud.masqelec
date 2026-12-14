@@ -46,3 +46,10 @@ Integración propuesta: ejecutar desde el directorio del addon
 `python3 -B -m lib.gaming`, con un documento conforme al esquema
 por stdin. Un error de proceso, respuesta inválida, versión desconocida
 o falta de estado verificable requiere fallo seguro.
+
+Status puede incluir una observación opcional del almacenamiento. Enlace
+físico, ruta IP, Internet al origen de configuración, DNS, HTTPS de
+configuración, OneDrive, OAuth, presencia y salud son dimensiones distintas.
+La ausencia o caducidad de observaciones devuelve UNKNOWN donde proceda.
+PRESENT solo acredita topología en mountinfo y conserva salud UNVERIFIED.
+Una observación aislada de OAuth nunca autoriza la fuente CLOUD.
