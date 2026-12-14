@@ -16,14 +16,22 @@ de usuarios ordinarios. Un proceso root malicioso está fuera de esta frontera.
   LOCAL y USB no dependen de Internet, OAuth o FUSE. CLOUD exige declarar
   recursos; mientras no exista un verificador autorizado se responde
   CLOUD_RESOURCE_UNVERIFIED por los recursos requeridos y no se abre sesión.
-- confirm_gaming revalida el mismo READY y pasa a GAMING. EmuELEC confirma
-  antes de parar Kodi y mantiene sus propios gates de grabaciones, cgroup,
-  reproducción, firmware e integridad. READY solo acredita el gate Cloud.
-- cancel libera un prepare sin confirmar. release y reconcile de una
-  sesión confirmada requieren prueba local de que Kodi volvió y de que
-  las unidades aprobadas de supervisor/runtime están inactivas. Si esa
-  prueba es incierta, se conserva la exclusión. Nunca expira una sesión
-  confirmada. reconcile no inicia ni detiene servicios.
+- confirm_gaming revalida el mismo READY, captura la instancia viva de
+  Kodi y pasa a GAMING. EmuELEC confirma antes de parar Kodi y mantiene
+  sus gates de grabaciones, cgroup, reproducción, firmware e integridad.
+  READY solo acredita el gate Cloud. KODI_INSTANCE_UNVERIFIED obliga a
+  permanecer en Kodi.
+- cancel libera un prepare sin confirmar. Después de confirmar, release
+  y reconcile requieren que systemd muestre una instancia nueva de Kodi
+  con MainPID estable, proceso kodi.bin dentro de su cgroup, y las dos
+  unidades de juego soportadas sin procesos ni trabajos en curso. Son
+  kodi.service, masqelec-retro-supervisor.service y
+  masqelec-retro-frontend.service bajo system.slice. RECOVERY_UNVERIFIED
+  conserva la exclusión si Kodi es la misma instancia, hay actividad,
+  no se puede probar su vuelta o una sesión histórica carece de identidad.
+  No expira una sesión confirmada. reconcile verifica estado; no inicia
+  ni detiene servicios. El supervisor serializa el arranque y el retorno.
+  [Identidad de ejecución systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 - NORMAL/DRAINING/GAMING son modos; DRAINING/READY/BLOCKED son respuestas
   a una sesión. El objetivo de 15 s se mide desde prepare. Al superarlo
   con trabajo pendiente se devuelve BLOCKED; una inspección posterior
@@ -53,3 +61,19 @@ configuración, OneDrive, OAuth, presencia y salud son dimensiones distintas.
 La ausencia o caducidad de observaciones devuelve UNKNOWN donde proceda.
 PRESENT solo acredita topología en mountinfo y conserva salud UNVERIFIED.
 Una observación aislada de OAuth nunca autoriza la fuente CLOUD.
+
+La admisión de una sonda FUSE de observación requiere ruta y ausencia
+de señal explícita de enlace físico caído. Esto no prueba salud remota.
+Un descendiente ya admitido conserva el flock hasta salir. Tras 15 s,
+si el hijo sigue bloqueado, BLOCKED con FUSE_CHILD_STILL_ACTIVE conserva
+la sesión y muestra su PID y estado de cancelación. Cancelar permite
+desistir mientras Kodi sigue activo, sin abrir la puerta a otro juego
+que todavía encuentre el mismo lease.
+
+La revisión C03-R conserva el formato y las operaciones v1. Añade
+rechazo de claves JSON duplicadas, las razones KODI_INSTANCE_UNVERIFIED
+y RETIREMENT_PENDING, y endurece la prueba de recuperación. Si el
+controlador muere a mitad de retirar una sesión, solo cancel/release/
+reconcile apropiados pueden completar esa retirada. Los clientes
+deben tratar razones desconocidas o ausencia de una respuesta válida
+como fallo seguro.

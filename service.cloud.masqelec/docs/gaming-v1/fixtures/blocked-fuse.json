@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "boot_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "session_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  "mode": "DRAINING",
+  "result": "BLOCKED",
+  "reason": "FUSE_CHILD_STILL_ACTIVE",
+  "blockers": [{
+    "id": "probe-fixture",
+    "worker": "fuse_probe",
+    "phase": "fuse_read",
+    "classification": "COOPERATIVE_CANCEL",
+    "age_ms": 16000,
+    "reason": "FUSE_CHILD_STILL_ACTIVE",
+    "cancel": "requested",
+    "state": "caller_timeout",
+    "children": [1000]
+  }]
+}
