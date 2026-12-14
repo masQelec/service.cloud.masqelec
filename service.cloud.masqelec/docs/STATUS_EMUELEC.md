@@ -117,3 +117,42 @@ autorización explícita de Carlos.
 [Traspaso](gaming-v1/EMUELEC_HANDOFF.md) ·
 [Prompt del consumidor](gaming-v1/PROMPT_CODEX_EMUELEC.md) ·
 [Preparación NG y rollback](gaming-v1/NG_PILOT_R03.md).
+
+
+## C03-P, C04/C05 y C07 · actualización documental
+
+2026-12-14. C03-P PASS remoto verificado: feature/emuelec-coordination
+publicada en c249255ff46fb528651d63a1f5c0b75ae2bf1840. Las referencias
+anteriores a push pendiente son históricas. Contrato v1
+2ebff0c03f72b4db86480283e52c54ee202aa9da e implementación
+d8f9273039597c76dc73160ca0a3f8724056dd71 permanecen fijados para el piloto.
+No modificar su candidato ni iniciar una ventana sin coordinación.
+
+C04-C05A y C05-B PASS LAB según informes del operador, no verificación
+independiente de commits locales. Rama feature/cloud-persistent-daemon,
+HEAD C05-B c16d5767b613dba5d86b67ace17692c9e7d9b47f. Daemon mínimo:
+planificación, conectividad, observación y reintentos de precondiciones.
+Recuperación efectiva de montajes, OAuth y transferencias aún pendientes
+de migración. C05-B comunicó 12 pruebas nuevas y 34 regresiones PASS;
+persisten fallos heredados registrados. Unidad candidata sin validación
+física NG/NE. No se repiten pruebas para esta entrega documental.
+
+C07 diseño acordado: [Cloud Gaming — almacenamiento y catálogos](CLOUD_GAMING_ARCHITECTURE.md),
+commit documental 83533ccb861b05871a07d3063df98e9afc0ca5e1.
+Cuenta de laboratorio OneDrive Personal 5 GiB autenticada y vacía según
+informe del operador; cuenta definitiva 5 TB futura. Tercer montaje
+opcional, privacidad del contenido con nombres visibles y claves
+independientes; MASTER autoridad de gestión, acceso de CLIENTES pendiente
+de diseño seguro. Scraping centralizado MASTER, ZIP por plataforma,
+manifiesto, recursos gráficos incrementales, caché local y cero escaneos
+remotos durante navegación. Formato de intercambio aún no acordado.
+
+Próximo paso: importar únicamente la documentación en la rama local
+C05-C/C07-A, preservar WIP, adaptar almacenamiento y propiedad del daemon;
+coordinar el formato C07-B con EmuELEC. No cambiar contrato v1 publicado.
+Bloqueos: CLOUD_RESOURCE_UNVERIFIED, FUSE_CHILD_STILL_ACTIVE, causa
+específica R12, verificación de identidad Gaming, acceso seguro de
+clientes y piloto físico conjunto. Rollback de esta entrega: no importar
+el documento o revertir únicamente sus cambios documentales; no afecta
+a ningún artefacto ni configuración de dispositivo. Sin despliegue,
+producción ni cambios del consumidor.
