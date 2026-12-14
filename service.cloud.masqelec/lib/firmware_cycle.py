@@ -111,6 +111,7 @@ class FirmwareCycle:
         self.abort_requested = abort_requested
         self.clock = clock
 
+        self.discovery_schedule = None
         self.next_discovery = 0.0
         self.next_install = 0.0
 
@@ -331,6 +332,25 @@ class FirmwareCycle:
 
         identity, addon_version = context
 
+        if self.discovery_schedule is None:
+            return self.discover_release(identity, addon_version)
+
+        observed = []
+
+        def check():
+            result = self.discover_release(identity, addon_version)
+            observed.append(result)
+            return result.status in (version.UP_TO_DATE, prepare.PREPARED_REUSED,
+                                     prepare.PREPARED_DOWNLOADED)
+
+        self.discovery_schedule(
+            "firmware_discovery", policy.CHECK_INTERVAL_SECONDS,
+            (identity.version, identity.build, identity.build_id, addon_version), check,
+            retry_min=REMOTE_RETRY_SECONDS,
+        )
+        return observed[0] if observed else CycleResult(DEFERRED_INTERVAL)
+
+    def discover_release(self, identity, addon_version):
         # Establecer primero el intervalo de error.
         # Una excepcion no debe provocar un bucle
         # continuo de descargas.
@@ -386,7 +406,7 @@ class FirmwareCycle:
                 + policy.CHECK_INTERVAL_SECONDS
             )
 
-        elif result.status not in (
+        elif self.discovery_schedule is None and result.status not in (
             prepare.DEFERRED_ABORT,
             prepare.DEFERRED_CANDIDATE_CAPACITY,
         ):

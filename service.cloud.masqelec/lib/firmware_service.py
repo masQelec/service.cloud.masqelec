@@ -24,6 +24,7 @@ class FirmwareService:
         library_lock,
         pvr_lock,
         logger,
+        discovery_schedule=None,
     ):
 
         if not (
@@ -40,6 +41,7 @@ class FirmwareService:
         self.library_lock = library_lock
         self.pvr_lock = pvr_lock
         self.logger = logger
+        self.discovery_schedule = discovery_schedule
 
         self.last_result = None
         self.lock_busy_since = None
@@ -58,11 +60,14 @@ class FirmwareService:
                 "FIRMWARE_RUNTIME_DISABLED"
             )
 
-        return coordinator.build_production_cycle(
+        cycle = coordinator.build_production_cycle(
             self.monitor,
             library_lock=self.library_lock,
             pvr_lock=self.pvr_lock,
         )
+        if self.discovery_schedule is not None:
+            cycle.discovery_schedule = self.discovery_schedule
+        return cycle
 
     def tick(self):
 
@@ -127,6 +132,7 @@ def create_firmware_worker(
     pvr_lock,
     logger,
     worker_factory,
+    discovery_schedule=None,
 ):
 
     if not policy.production_enabled():
@@ -148,6 +154,7 @@ def create_firmware_worker(
         library_lock=library_lock,
         pvr_lock=pvr_lock,
         logger=logger,
+        discovery_schedule=discovery_schedule,
     )
 
     return worker_factory(

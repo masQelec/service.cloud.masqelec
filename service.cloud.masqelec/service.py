@@ -12,6 +12,7 @@ Tareas periódicas:
 Parada limpia: xbmc.Monitor.waitForAbort()
 """
 import os
+from pathlib import Path
 import errno
 import sys
 import threading
@@ -41,12 +42,12 @@ except cloud_routes.CloudVersionError as exc:
     early_log.emit(event.message, event.level, module=event.module, journal=False)
     raise SystemExit(1)
 
+from lib import persistent_scheduler
 from lib import log_utils
 from lib import jsonrpc_utils
 from lib import rclone_utils
-from lib.cloud_storage import prepare_cloud_storage, start_cloud_storage
+from lib.cloud_storage import storage_layout_gate, prepare_cloud_storage, start_cloud_storage
 from lib import firmware_service, pvr_monitor
-from lib.update_library import update_library
 from lib.update_pvr import update_pvr
 from lib.jsonrpc_utils import get_library_stats, get_installed_addons_filtered, format_addons_for_log
 from lib.fix_settings import fix_skin_home_menu_visibility_and_reload
@@ -83,16 +84,12 @@ LIST_TIMEOUT = 2.0  # segundos
 LOG_FILE = log_utils.LOG_FILE
 
 # ---- Estado global de planificación ----
-_last_update_ts   = 0.0
-_last_clean_ts    = 0.0
-_next_clean_check = 0.0
+_schedule = None
 _clean_pending    = False
 _clean_probe_context = None
 _clean_storage_failures = 0
 _clean_sample_start = {"movies": 0, "episodes": 0}
-_last_pvrcheck_ts = None
 _last_pvr_convergence = None
-_last_pvr_attempt_ts = None
 _PVR_RETRY_SECS = 300
 _last_iptv_limit_attempt_ts = None
 _pvr_startup_finished_ts = None
@@ -498,8 +495,8 @@ def _check_clean_storage(sample, monitor):
     return result
 
 
-def _run_library_clean(monitor, client, prefs):
-    global _last_clean_ts, _next_clean_check, _clean_pending, _clean_storage_failures
+def _run_library_clean(monitor, client):
+    global _clean_pending, _clean_storage_failures
 
     if client and (
         not _client_catalog_ready()
@@ -543,15 +540,12 @@ def _run_library_clean(monitor, client, prefs):
 
     if not (_clean_pending or missing):
         log_utils.state("clean", "Limpieza omitida: no se detectaron entradas sobrantes.", module="LIBRARY")
-        _next_clean_check = time.monotonic() + _hours_to_secs(prefs["clean_period_hours"])
         return True
 
     _clean_pending = True
     log_utils.state("clean", "Limpieza pendiente por entradas sobrantes.", module="LIBRARY")
     result = clean_library_silent()
     if result == "completed":
-        _last_clean_ts = time.time()
-        _next_clean_check = time.monotonic() + _hours_to_secs(prefs["clean_period_hours"])
         _clean_pending = False
         log_utils.clear_state("clean")
         _task_mark_success("clean")
@@ -623,18 +617,6 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
     return True
 
 # --- NUEVO: Verificación DB vs FS (solo clientes) ---
-def _client_verify_db_vs_fs() -> dict:
-    try:
-        res = core_catalog.verify_catalog_db_vs_fs()
-        tot = (res or {}).get("total") or {}
-        missing = int(tot.get("missing", 0) or 0)
-        extra   = int(tot.get("extra", 0) or 0)
-        log_utils.state("catalog-db-fs", f"Catálogo DB/FS: {missing} ausentes y {extra} adicionales.", module="CATALOG")
-        return res
-    except Exception:
-        log_utils.exception("Falló la comprobación DB/FS del catálogo.", module="CATALOG")
-        return {"total": {"missing": 0, "extra": 0}}
-
 # ---------- Subida de log post-workers ----------
 def _upload_log():
     snapshot = None
@@ -659,6 +641,7 @@ def _upload_log():
         if ok:
             log("Informe enviado correctamente.", module="REPORT")
             log_utils.resolved("REPORT", "subida")
+        return ok is True
     except Exception:
         log_utils.exception("No se pudo enviar el informe de arranque.",
                             module="REPORT", incident="subida")
@@ -733,7 +716,7 @@ def _rclone_normalization_worker():
         return result
 
     if result == "NORMALIZATION_ARCHIVED":
-
+        _save_checkpoint("mount_normalization", result)
         log_utils.state(
             "rclone-normalization",
             "Normalización de montajes completada.",
@@ -762,7 +745,7 @@ def _rclone_normalization_worker():
     return result
 
 
-def _retry_storage_startup(monitor):
+def _retry_storage_startup(monitor, checkpoint=None):
     """Run at most one recovery attempt, leaving failures pending."""
     if monitor.abortRequested():
         return "ABORTED"
@@ -784,7 +767,10 @@ def _retry_storage_startup(monitor):
         fenced = _serialized_storage_worker(commit)
         return observed[0] if observed else storage_retry.Result(fenced)
 
-    return _storage_startup.tick(storage_retry.link_available(), initialize)
+    link = storage_retry.link_available()
+    if checkpoint is None:
+        return _storage_startup.tick(link, initialize)
+    return _storage_startup.tick(link, initialize, checkpoint=checkpoint)
 
 
 def _rclone_v2_autostart_worker():
@@ -876,37 +862,9 @@ def _fix_settings_wrapper():
         log_utils.exception("No se pudieron aplicar los ajustes opcionales.", level="WARNING", module="SYSTEM")
 
 
-def _update_library_wrapper():
-    global _last_update_ts
-    try:
-        if utils.is_client():
-            log(
-                "Escaneo inicial delegado al mantenimiento coordinado.",
-                "DEBUG",
-                module="LIBRARY"
-            )
-            return
-
-        prefs = _load_library_prefs()
-        if prefs["update_enabled"] and prefs["update_on_start"]:
-            log("Iniciando la actualización de la biblioteca.", module="LIBRARY")
-            if _LIBRARY_LOCK.acquire(blocking=False):
-                try:
-                    update_library()
-                    _last_update_ts = time.time()
-                finally:
-                    _LIBRARY_LOCK.release()
-            else:
-                log("Omitiendo update_library al inicio: ya hay una operación de biblioteca en curso.", "DEBUG", module="LIBRARY")
-        else:
-            log("Actualización de biblioteca al inicio desactivada por ajustes", module="LIBRARY")
-    except Exception:
-        log_utils.exception("Falló la actualización inicial de la biblioteca.", module="LIBRARY")
-
 def _run_pvr_cycle(*, limit_only=False):
 
-    global _last_pvrcheck_ts, _last_pvr_convergence
-    global _last_pvr_attempt_ts, _last_iptv_limit_attempt_ts
+    global _last_pvr_convergence, _last_iptv_limit_attempt_ts
 
     if not _PVR_LOCK.acquire(blocking=False):
         return
@@ -925,7 +883,6 @@ def _run_pvr_cycle(*, limit_only=False):
             return
 
         attempted = True
-        _last_pvr_attempt_ts = time.monotonic()
         result = update_pvr()
         steps = result.get("steps", {})
         if "convergence" in steps or "playlist" in steps:
@@ -935,9 +892,8 @@ def _run_pvr_cycle(*, limit_only=False):
 
         if status == "OK":
 
-            _last_pvrcheck_ts = time.monotonic()
-
             _task_mark_success("pvr")
+            return True
 
         elif status != "DEFERRED":
 
@@ -960,8 +916,6 @@ def _run_pvr_cycle(*, limit_only=False):
 
         if attempted:
             _last_iptv_limit_attempt_ts = time.monotonic()
-            if not limit_only:
-                _last_pvr_attempt_ts = _last_iptv_limit_attempt_ts
 
         _PVR_LOCK.release()
 
@@ -972,7 +926,13 @@ def _update_pvr_wrapper():
 
     try:
 
-        _run_pvr_cycle(limit_only=not _get_bool_setting("update_pvr", True))
+        prefs = _load_pvr_prefs()
+        if not _get_bool_setting("update_pvr", True):
+            if prefs["update_enabled"] and prefs["update_period_hours"] > 0:
+                _scheduled_pvr(prefs)
+            _run_pvr_cycle(limit_only=True)
+        else:
+            _scheduled_pvr(prefs)
 
     finally:
 
@@ -1036,6 +996,8 @@ def _legacy_recovery_worker(monitor):
         status = recovery.tick(idle=_catalog_apply_idle)
         if status in ("DISABLED", "NOT_CLIENT", "NOT_LEGACY", "LEGACY_HEALTHY", "DEFERRED_COOLDOWN", "NO_PENDING"):
             return
+        if status == "RECOVERY_COMPLETED":
+            _save_checkpoint("legacy_mount_recovery", status)
         messages = {
             "RECOVERY_COMPLETED": "Almacenamiento anterior recuperado y verificado.",
             "NO_CONFIRMED_AUTH_FAILURE": "No se detectó un fallo de autenticación recuperable.",
@@ -1101,27 +1063,16 @@ def _client_catalog_ready():
         return False
 
 
-def _sync_client_catalog():
+def _sync_client_catalog(report_success=None):
     """Called under the existing library lock."""
-
     if not _catalog_online_idle():
         return False
 
-    if (
-        core_catalog.bootstrap_needed()
-        and not core_catalog.bootstrap_pending()
-    ):
-
-        # A first recovery must remain additive.
-        return core_catalog.sync_catalog_https(
-            bootstrap=True,
-            can_apply=_catalog_apply_idle
-        )
-
-    # Ordinary reconciliation remains mount-gated.
+    bootstrap = core_catalog.bootstrap_needed() and not core_catalog.bootstrap_pending()
     return core_catalog.sync_catalog_https(
-        bootstrap=False,
-        can_apply=_catalog_online_idle
+        bootstrap=bootstrap,
+        can_apply=_catalog_apply_idle if bootstrap else _catalog_online_idle,
+        report_success=report_success,
     )
 
 
@@ -1149,23 +1100,18 @@ def _catalog_bootstrap_worker(monitor, *, reconcile=False):
             ):
                 return
 
-            if (
-                reconcile
-                and core_catalog.bootstrap_pending()
-                and _catalog_online_idle()
-            ):
-
+            def bootstrap():
+                verified = []
+                normal = reconcile and core_catalog.bootstrap_pending() and _catalog_online_idle()
                 core_catalog.sync_catalog_https(
-                    bootstrap=False,
-                    can_apply=_catalog_online_idle
+                    bootstrap=not normal,
+                    can_apply=_catalog_online_idle if normal else _catalog_apply_idle,
+                    report_success=verified.append,
                 )
+                return bool(verified) and not core_catalog.bootstrap_needed()
 
-            else:
-
-                core_catalog.sync_catalog_https(
-                    bootstrap=True,
-                    can_apply=_catalog_apply_idle
-                )
+            # An actual recovery marker always wins over a prior successful run.
+            _plan("catalog_bootstrap", 0, "CLIENT", bootstrap, cooldown=0)
 
         finally:
 
@@ -1180,199 +1126,195 @@ def _catalog_bootstrap_worker(monitor, *, reconcile=False):
 
 
 
-def _startup_maintenance_wrapper(monitor):
-    global _last_update_ts
-
+def _plan(name, interval, config, action, **policy):
+    if _schedule is None:
+        return "SUCCESS" if action() is True else "PENDING"
     try:
-        if monitor.abortRequested() or not utils.is_online() or not _mounts_ready():
-            log_utils.state("library-startup", "Mantenimiento inicial aplazado: red o almacenamiento no disponible.",
-                            "WARNING", module="LIBRARY")
-            return
-
-        prefs = _load_library_prefs()
-        client = utils.is_client()
-        if not _LIBRARY_LOCK.acquire(blocking=False):
-            return
-        try:
-            if client:
-
-                _sync_client_catalog()
-
-                if monitor.abortRequested():
-                    return
-
-                if (
-                    not _client_catalog_ready()
-                    or not _mounts_ready()
-                ):
-                    return
-
-            if monitor.abortRequested():
-                return
-            if prefs["clean_enabled"] and not _run_library_clean(monitor, client, prefs):
-                return
-            if monitor.abortRequested():
-                return
-            if prefs["update_enabled"] and prefs["update_on_start"]:
-                if update_library_silent():
-                    _last_update_ts = time.time()
-                    log("Escaneo de biblioteca completado.", module="LIBRARY")
-                else:
-                    log_utils.state("scan", "Escaneo inicial sin finalización confirmada.", module="LIBRARY")
-            else:
-                _last_update_ts = time.time()
-            if not monitor.abortRequested() and not client:
-                core_catalog.generate_catalog()
-                if not monitor.abortRequested():
-                    utils.load_catalog_github()
-        finally:
-            _LIBRARY_LOCK.release()
-    except Exception:
-        log_utils.exception("Falló el mantenimiento inicial de biblioteca.", module="LIBRARY")
+        return _schedule.run(name, interval, config, action, **policy)
+    except persistent_scheduler.StateError:
+        log_utils.state("scheduler-state", "Estado de planificación no disponible.", "WARNING", module="CLOUD")
+        return "PENDING"
 
 
-# ---------- Workers periódicos ----------
-def _periodic_pvr_worker():
-
-    if _pvr_startup_finished_ts is None:
-        return
-
-    prefs = _load_pvr_prefs()
-    period = _hours_to_secs(prefs["update_period_hours"])
-    now = time.monotonic()
-    maintenance_due = (
-        prefs["update_enabled"] and period > 0
-        and (_last_pvr_attempt_ts is not None or now - _pvr_startup_finished_ts >= period)
-        and (_last_pvr_attempt_ts is None or now - _last_pvr_attempt_ts >= _PVR_RETRY_SECS)
-        and (_last_pvrcheck_ts is None or now - _last_pvrcheck_ts >= period)
-    )
-    _run_pvr_cycle(limit_only=not maintenance_due)
+def _library_accessible(monitor, task):
+    if monitor.abortRequested() or not utils.is_online() or not _mounts_ready():
+        log_utils.state(task, "Mantenimiento aplazado: red o almacenamiento no disponible.",
+                        "WARNING", module="LIBRARY")
+        return False
+    return True
 
 
-def _periodic_update_worker():
-    global _last_update_ts
+def _scheduled_client_sync(monitor, prefs):
+    update = _hours_to_secs(prefs["update_period_hours"]) if prefs["update_enabled"] else 0
+    clean = _hours_to_secs(prefs["clean_period_hours"]) if prefs["clean_enabled"] else 0
+    period = min((value for value in (clean, update) if value > 0), default=0)
+
+    def sync():
+        if not _library_accessible(monitor, "catalog-sync"):
+            return persistent_scheduler.Deferred("storage_or_link_unavailable")
+        verified = []
+        _sync_client_catalog(verified.append)
+        if not verified:
+            return persistent_scheduler.Deferred("sync_unconfirmed")
+        return not verified[0] or _save_checkpoint("catalog_scan_pending", True)
+
+    return _plan("catalog_sync", period, prefs, sync, once_per_boot=period == 0, cooldown=0)
+
+
+def _scheduled_clean(monitor):
     prefs = _load_library_prefs()
-    if not prefs["update_enabled"] or (prefs["clean_enabled"] and _clean_pending):
-        return
-
-    period_secs = _hours_to_secs(prefs["update_period_hours"])
-    if period_secs <= 0:
-        return
-
-    now = time.time()
-    if (now - _last_update_ts) < period_secs:
-        return
-
-    if not utils.is_online():
-        log_utils.state("scan", "Escaneo aplazado: sin conexión.", "WARNING", module="LIBRARY")
-        return
-    if not utils.kodi_is_idle():
-        log_utils.state("scan", "Escaneo aplazado: Kodi ocupado.", "INFO", module="LIBRARY")
-        return
-    if not _mounts_ready():
-        log_utils.state("scan", "Escaneo aplazado: montajes no disponibles.", "WARNING", module="LIBRARY")
-        return
-
-    if _task_is_in_cooldown("update"):
-        log_utils.state("scan", "Escaneo aplazado: pausa tras fallos.", "WARNING", module="LIBRARY")
-        return
-
-    if _LIBRARY_LOCK.acquire(blocking=False):
-        log_utils.clear_state("scan")
-        success = True
-        try:
-            if utils.is_client():
-                log("Comprobación de catálogo remoto.", "DEBUG", module="CATALOG")
-                applied = False
-                try:
-                    applied = bool(_sync_client_catalog())
-                except Exception:
-                    log_utils.exception("Falló la sincronización del catálogo.", module="CATALOG")
-                    applied = False
-
-                if (
-                    not _client_catalog_ready()
-                    or not _mounts_ready()
-                ):
-                    return
-
-                if not applied:
-                    verify = _client_verify_db_vs_fs()
-                    tot = (verify or {}).get("total") or {}
-                    missing = int(tot.get("missing", 0) or 0)
-                    extra   = int(tot.get("extra", 0) or 0)
-
-                    if (missing > 0) or (extra > 0):
-                        log_utils.write_log("Cliente: DB↔FS desfasado (sin cambios remotos) → Scan", "INFO", module="LIBRARY")
-                        log("Solicitando el escaneo periódico de biblioteca.", module="LIBRARY")
-                        if update_library_silent():
-                            _last_update_ts = time.time()
-                            log("Escaneo de biblioteca finalizado.", module="LIBRARY")
-                    else:
-                        log_utils.write_log("Cliente: catálogo al día y DB↔FS OK → se omite Scan", "INFO", module="LIBRARY")
-                    return
-
-                log_utils.write_log("Cliente: catálogo actualizado → se ejecuta Scan", "INFO", module="LIBRARY")
-                log("Solicitando el escaneo periódico de biblioteca.", module="LIBRARY")
-                if update_library_silent():
-                    _last_update_ts = time.time()
-                    log("Escaneo de biblioteca finalizado.", module="LIBRARY")
-
-            else:
-                log("Solicitando el escaneo periódico de biblioteca.", module="LIBRARY")
-                if update_library_silent():
-                    _last_update_ts = time.time()
-                    log("Escaneo de biblioteca finalizado.", module="LIBRARY")
-                log("Preparando publicación del catálogo.", module="CATALOG")
-                core_catalog.generate_catalog()
-                utils.load_catalog_github()
-
-        except Exception:
-            success = False
-            _task_mark_failure("update", "Error en UpdateLibrary periódico", traceback.format_exc())
-        finally:
-            if success:
-                _task_mark_success("update")
-            _LIBRARY_LOCK.release()
-    else:
-        log_utils.state("scan", "Escaneo aplazado: otra tarea en curso.", "INFO", module="LIBRARY")
-
-def _periodic_clean_worker():
-    prefs = _load_library_prefs()
-    if not prefs["clean_enabled"] or prefs["clean_period_hours"] <= 0:
-        return
-    if time.monotonic() < _next_clean_check or not _LIBRARY_LOCK.acquire(blocking=False):
-        return
+    if not prefs["clean_enabled"] or not _LIBRARY_LOCK.acquire(blocking=False):
+        return "BUSY" if prefs["clean_enabled"] else "NOT_DUE"
     try:
-        monitor = xbmc.Monitor()
-        if monitor.abortRequested() or not utils.is_online() or not _mounts_ready():
-            log_utils.state("clean", "Limpieza aplazada: red o montajes no disponibles.",
-                            "WARNING", module="LIBRARY")
-            return
         client = utils.is_client()
-        if client:
 
-            if (
-                not _clean_pending
-                or core_catalog.bootstrap_needed()
-            ) and _library_available():
+        def clean():
+            if not _library_accessible(monitor, "clean"):
+                return persistent_scheduler.Deferred("storage_or_link_unavailable")
+            if client and not _client_catalog_ready():
+                return persistent_scheduler.Deferred("catalog_unverified")
+            return _run_library_clean(monitor, client)
 
-                _sync_client_catalog()
-
-            if (
-                not _client_catalog_ready()
-                or not _mounts_ready()
-            ):
-                return
-
-        _run_library_clean(monitor, client, prefs)
-    except Exception:
-        _task_mark_failure("clean", "Falló el mantenimiento de biblioteca", traceback.format_exc())
+        period = _hours_to_secs(prefs["clean_period_hours"])
+        return _plan("library_clean", period, (client, prefs["clean_period_hours"]),
+                     clean, once_per_boot=period == 0)
     finally:
         _LIBRARY_LOCK.release()
 
 
-# ------------- MAIN SERVICE -------------
+def _scheduled_library(monitor, *, startup=False):
+    prefs = _load_library_prefs()
+    period = _hours_to_secs(prefs["update_period_hours"])
+    scan_enabled = (prefs["update_enabled"] and (prefs["update_on_start"] or period > 0)
+                    and (not startup or prefs["update_on_start"]))
+    if (prefs["clean_enabled"] and _clean_pending) or not _LIBRARY_LOCK.acquire(blocking=False):
+        return
+    try:
+        client = utils.is_client()
+        config = (client, prefs["update_on_start"], prefs["update_period_hours"])
+
+        def scan():
+            if (not _library_accessible(monitor, "scan") or not _library_available()
+                    or _task_is_in_cooldown("update")):
+                return persistent_scheduler.Deferred("library_unavailable")
+            if client:
+                if (not _client_catalog_ready() or not _mounts_ready()
+                        or monitor.abortRequested()):
+                    return False
+                delta = core_catalog.verify_catalog_db_vs_fs(strict=True)["total"]
+                queued = _schedule is not None and _schedule.checkpoint(
+                    "catalog_scan_pending", independent=True).get("value") is True
+                if queued or delta["missing"] or delta["extra"]:
+                    if not update_library_silent():
+                        return False
+                    return _save_checkpoint("catalog_scan_pending", False)
+                return True
+            return update_library_silent()
+
+        if scan_enabled:
+            status = _plan("library_scan", period, config, scan, once_per_boot=period == 0,
+                           initial_delay=period if not prefs["update_on_start"] else 0)
+            if status in ("BUSY", "PENDING"):
+                return
+        if not client:
+            def publish():
+                if not _library_accessible(monitor, "catalog-publish") or not _library_available():
+                    return persistent_scheduler.Deferred("library_unavailable")
+                core_catalog.generate_catalog()
+                if monitor.abortRequested():
+                    return False
+                return utils.load_catalog_github()
+
+            _plan("catalog_publish", period if prefs["update_enabled"] else 0, config, publish,
+                  once_per_boot=not prefs["update_enabled"] or period == 0)
+    finally:
+        _LIBRARY_LOCK.release()
+
+
+def _startup_maintenance_wrapper(monitor, *, startup=True):
+    if monitor.abortRequested():
+        return
+    if utils.is_client():
+        if not _LIBRARY_LOCK.acquire(blocking=False):
+            return
+        try:
+            synced = _scheduled_client_sync(monitor, _load_library_prefs())
+        finally:
+            _LIBRARY_LOCK.release()
+        if synced not in ("SUCCESS", "NOT_DUE") or monitor.abortRequested():
+            return
+    clean = _scheduled_clean(monitor)
+    if not monitor.abortRequested() and (clean in ("SUCCESS", "NOT_DUE") or not startup):
+        _scheduled_library(monitor, startup=startup)
+
+
+def _scheduled_pvr(prefs, *, pending_only=False):
+    startup = _get_bool_setting("update_pvr", True)
+    period = _hours_to_secs(prefs["update_period_hours"]) if prefs["update_enabled"] else 0
+    return _plan("pvr_maintenance", period, (prefs, startup), _run_pvr_cycle,
+                 once_per_boot=period == 0, initial_delay=0 if startup else period,
+                 retry_min=_PVR_RETRY_SECS, pending_only=pending_only)
+
+
+def _periodic_pvr_worker():
+    if _pvr_startup_finished_ts is None:
+        return
+    prefs = _load_pvr_prefs()
+    periodic = prefs["update_enabled"] and prefs["update_period_hours"] > 0
+    if periodic or _get_bool_setting("update_pvr", True):
+        if _scheduled_pvr(prefs, pending_only=not periodic) == "SUCCESS":
+            return
+    _run_pvr_cycle(limit_only=True)
+
+
+def _periodic_library_worker():
+    _startup_maintenance_wrapper(xbmc.Monitor(), startup=False)
+
+
+def _save_checkpoint(name, value):
+    if _schedule is not None:
+        try:
+            _schedule.checkpoint(name, value)
+        except persistent_scheduler.StateError:
+            log_utils.state("scheduler-state", "Estado de planificación no disponible.",
+                            "WARNING", module="CLOUD")
+            return False
+    return True
+
+
+def _storage_schedule_tick(monitor):
+    def save(value):
+        _save_checkpoint("storage_retry", value)
+
+    _retry_storage_startup(monitor, save)
+
+
+def _observe_schedule():
+    # The same v1 observations remain separately available to gaming.
+    if _schedule is not None:
+        observation = storage_observation.read(quiesce.ROOT)
+        _save_checkpoint("storage_observation", observation)
+        if observation["presence"] in ("ABSENT", "PARTIAL"):
+            _storage_startup.require_recovery()
+        _save_checkpoint("configuration", persistent_scheduler.fingerprint(
+            device_utils.get_device_role(), _load_library_prefs(), _load_pvr_prefs(),
+            _get_bool_setting("update_pvr", True),
+        ))
+        session = quiesce.read_state(quiesce.ROOT, "session-v1")
+        if (session and session.get("mode") == "NORMAL" and session.get("confirmed_at") is not None
+                and session.get("boot_id") == _schedule.boot):
+            _save_checkpoint("last_gaming_return", persistent_scheduler.fingerprint(session["id"]))
+
+
+def _scheduled_report():
+    def report():
+        if not storage_retry.link_available():
+            return persistent_scheduler.Deferred("no_route")
+        return _upload_log()
+
+    _plan("startup_report", 0, "report-v1", report, once_per_boot=True)
+
+
 def _refresh_report_identity(emit=False):
     identity = device_utils.log_network_inventory(
         utils.get_net_info(), utils.get_zerotier_ids(require_unique=True), emit=emit,
@@ -1396,6 +1338,7 @@ def _stop_workers(workers):
 
 
 def run_service():
+    global _schedule
     monitor = xbmc.Monitor()
 
     if len(sys.argv) > 1 and sys.argv[1] == "viewlog":
@@ -1412,6 +1355,36 @@ def run_service():
     except (OSError, ValueError):
         system = "plataforma o firmware no disponible"
     version = utils.addon.getAddonInfo("version")
+    boot = "UNKNOWN"
+    process = str(os.getpid())
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        process = f"{os.getpid()}:{quiesce.process_identity(os.getpid())}"
+        profile = Path(log_utils.PROFILE_PATH)
+        profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _schedule = persistent_scheduler.Schedule(
+            profile / "scheduler-v1", boot, process, version,
+            report=lambda: log("Estado de planificación inválido. Se recuperarán los pendientes.",
+                               "WARNING", module="CLOUD"),
+        )
+        saved = _schedule.checkpoint("storage_retry", independent=True)
+        if saved:
+            same_boot = saved.get("boot") == boot
+            _storage_startup.restore(saved, same_boot=same_boot,
+                                     age=_schedule.elapsed(saved, across_boot=True))
+            if same_boot and isinstance(saved.get("value"), dict) and saved["value"].get("pending") is False:
+                try:
+                    gate = storage_layout_gate()
+                except OSError:
+                    gate = None
+                if gate in ("EXTERNAL_ACTIVE", "PRESERVED_LIVE"):
+                    _storage_startup.pending = False
+                    _storage_startup.last = gate
+        log(f"Inicio del planificador: {_schedule.start}.", module="CLOUD")
+    except (OSError, ValueError, persistent_scheduler.StateError):
+        log("Persistencia del planificador no disponible. Planificación temporal en memoria.",
+            "WARNING", module="CLOUD")
+        _schedule = persistent_scheduler.Schedule(None, boot, process, version)
     identity = f"{role_label} · {system} · Cloud {version}"
     quiesce.run(lambda: _refresh_report_identity(emit=True), monitor.abortRequested)
     alerts = telegram_utils.ErrorAlerts(identity, dispatch=quiesce.run)
@@ -1509,7 +1482,7 @@ def _run_service(monitor, role, alerts, workers):
 
     if not monitor.abortRequested():
         storage_worker = StoppableWorker(
-            "periodic_storage_startup_retry", lambda: _retry_storage_startup(monitor),
+            "periodic_storage_startup_retry", lambda: _storage_schedule_tick(monitor),
             monitor, interval=5,
         )
         workers.append(storage_worker)
@@ -1524,7 +1497,6 @@ def _run_service(monitor, role, alerts, workers):
 
     oneshot_sequence = [
         ("fix_settings_once",   _fix_settings_wrapper),
-        ("library_update_once", _update_library_wrapper),
         ("startup_maintenance", lambda: _startup_maintenance_wrapper(monitor)),
     ]
 
@@ -1601,8 +1573,8 @@ def _run_service(monitor, role, alerts, workers):
             monitor,
             interval=CHECK_TICK_SECS
         ),
-        StoppableWorker("periodic_clean_tick", _periodic_clean_worker, monitor, interval=CHECK_TICK_SECS),
-        StoppableWorker("periodic_update_tick", _periodic_update_worker, monitor, interval=CHECK_TICK_SECS),
+        StoppableWorker("periodic_library_tick", _periodic_library_worker, monitor, interval=CHECK_TICK_SECS),
+        StoppableWorker("periodic_scheduler_observation", _observe_schedule, monitor, interval=300),
         StoppableWorker(
             "periodic_rclone_v2_cutover",
             lambda: _serialized_storage_worker(
@@ -1641,6 +1613,7 @@ def _run_service(monitor, role, alerts, workers):
                 pvr_lock=_PVR_LOCK,
                 logger=log_utils.logger("FIRMWARE"),
                 worker_factory=StoppableWorker,
+                discovery_schedule=_plan,
             )
         )
 
@@ -1684,7 +1657,12 @@ def _run_service(monitor, role, alerts, workers):
             log(f"Fases de arranque finalizadas en {time.monotonic() - started:.1f} s.",
                 module="CLOUD")
             try:
-                quiesce.run(_upload_log, monitor.abortRequested)
+                quiesce.run(_scheduled_report, monitor.abortRequested)
+                report_worker = StoppableWorker(
+                    "periodic_startup_report", _scheduled_report, monitor, interval=300,
+                )
+                workers.append(report_worker)
+                report_worker.start()
             except Exception:
                 log_utils.exception("No se pudo iniciar la transferencia del informe.", module="REPORT")
 

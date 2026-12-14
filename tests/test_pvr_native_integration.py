@@ -614,20 +614,25 @@ class WorkerTests(unittest.TestCase):
             "update_period_hours": 12,
         }
 
+        from lib.persistent_scheduler import Schedule
+
+        self.schedule = Schedule(None, "boot", "kodi", "1", clock=lambda: self.clock)
+
         self.ns = load_functions(
             "service.py",
             {
                 "_run_pvr_cycle",
                 "_update_pvr_wrapper",
                 "_periodic_pvr_worker",
+                "_scheduled_pvr",
+                "_plan",
             },
             {
                 "time": SimpleNamespace(
                     monotonic=lambda: self.clock
                 ),
                 "_PVR_LOCK": threading.Lock(),
-                "_last_pvrcheck_ts": None,
-                "_last_pvr_attempt_ts": None,
+                "_schedule": self.schedule,
                 "_last_iptv_limit_attempt_ts": None,
                 "_pvr_startup_finished_ts": None,
                 "_PVR_RETRY_SECS": 300,
@@ -709,10 +714,6 @@ class WorkerTests(unittest.TestCase):
 
         self.failure.assert_called_once()
         self.success.assert_not_called()
-
-        self.assertIsNone(
-            self.ns["_last_pvrcheck_ts"]
-        )
 
         self.clock += 300
 

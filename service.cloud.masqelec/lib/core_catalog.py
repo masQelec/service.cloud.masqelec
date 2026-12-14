@@ -1099,12 +1099,13 @@ def _bootstrap_apply_allowed(can_apply):
         return False
 
 
-def sync_catalog_https(*, bootstrap=False, can_apply=None) -> bool:
+def sync_catalog_https(*, bootstrap=False, can_apply=None, report_success=None) -> bool:
     """
     Sincroniza catálogo desde RAW_BASE si remoto es más nuevo.
     Devuelve:
       - True  => se aplicaron cambios en disco (copias y/o borrados) y se guardó version local
-      - False => no se aplicó nada (al día / error / lock / remoto inválido)
+      - False => no se aplicó nada (al día / error / lock / remoto inválido).
+    report_success recibe applied_any solo cuando se verifica el resultado.
     """
     # Circuit breaker (evita bucles cuando el remoto está caído o corrupto)
     if not utils.cb_should_run("catalog"):
@@ -1174,6 +1175,9 @@ def sync_catalog_https(*, bootstrap=False, can_apply=None) -> bool:
                 return False
 
         elif not _is_remote_newer(remote_ver, local_ver):
+            if (report_success is not None and _parse_utc(remote_ver) is not None
+                    and _version_hash(remote_ver)):
+                report_success(False)
             log_utils.write_log('Catálogo al día.', module="CATALOG")
             log_utils.write_log(
                 f"Catálogo al día. local_utc={_parse_utc(local_ver)} remoto_utc={_parse_utc(remote_ver)}",
@@ -1485,6 +1489,8 @@ def sync_catalog_https(*, bootstrap=False, can_apply=None) -> bool:
 
         utils.cb_note_success("catalog")
         utils.metrics_note("catalog", True, time.time() - start_ts, {"applied": int(changed), "deleted": int(deleted)})
+        if report_success is not None:
+            report_success(applied_any)
         return applied_any
 
     except (OSError, ValueError, UnicodeError):

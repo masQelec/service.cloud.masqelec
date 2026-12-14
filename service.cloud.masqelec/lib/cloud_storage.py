@@ -263,7 +263,8 @@ def _ensure_services_active(services):
 # ==============================
 # CLOUD STORAGE
 # ==============================
-def _legacy_gate():
+def storage_layout_gate():
+    """Read live topology and existing recovery guards without opening FUSE."""
     feature = getattr(constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)
     if rclone_two_mount_boot_guard.recovery_required(feature_allowed=feature):
         return "RECOVERY_REQUIRED"
@@ -292,7 +293,7 @@ def _legacy_gate():
 
 def prepare_cloud_storage():
     try:
-        gate = _legacy_gate()
+        gate = storage_layout_gate()
         if gate:
             return storage_retry.Result(gate), None
         python = sys.executable
@@ -325,7 +326,7 @@ def prepare_cloud_storage():
 
 
 def start_cloud_storage(staged):
-    gate = _legacy_gate()
+    gate = storage_layout_gate()
     if gate:
         return storage_retry.Result(gate)
     # Caller holds the common writer fence and supplies immutable prepared bytes.

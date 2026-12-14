@@ -18,62 +18,8 @@ def _function(name):
                 and node.name == name)
 
 
-def _calls(node):
-    return [
-        n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id
-        for n in ast.walk(node)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, (ast.Attribute, ast.Name))
-    ]
-
-
-class StartupMaintenanceDevelopTests(unittest.TestCase):
-    def test_startup_restores_scan_and_keeps_catalog(self):
-        fn = _function("_startup_maintenance_wrapper")
-        names = _calls(fn)
-        self.assertIn("update_library_silent", names)
-        self.assertIn("generate_catalog", names)
-        self.assertIn("load_catalog_github", names)
-
-    def test_startup_scan_respects_preferences_and_lock(self):
-        import ast
-
-        fn = _function("_startup_maintenance_wrapper")
-
-        guarded = [
-            node for node in ast.walk(fn)
-            if isinstance(node, ast.If)
-            and "update_library_silent" in _calls(node)
-            and "prefs" in ast.unparse(node.test)
-            and "update_enabled" in ast.unparse(node.test)
-            and "update_on_start" in ast.unparse(node.test)
-        ]
-        self.assertTrue(
-            guarded,
-            "El Scan inicial debe respetar ambas preferencias"
-        )
-
-        names = _calls(fn)
-        self.assertIn("acquire", names)
-        self.assertIn("release", names)
-
-    def test_periodic_scan_still_active(self):
-        fn = _function("_periodic_update_worker")
-        self.assertIn("update_library_silent", _calls(fn))
-
-    def test_startup_defers_periodic_scan(self):
-        fn = _function("_startup_maintenance_wrapper")
-        assignments = [
-            n for n in ast.walk(fn)
-            if isinstance(n, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "_last_update_ts"
-                    for t in n.targets)
-        ]
-        self.assertTrue(assignments, "No se difiere el primer Scan periódico")
-
-
 class StartupShutdownTests(unittest.TestCase):
-    def run_maintenance(self, phase=None, client=False):
+    def run_maintenance(self, phase=None, client=False, **settings):
         monitor = Mock()
         monitor.abortRequested.return_value = False
 
@@ -84,17 +30,24 @@ class StartupShutdownTests(unittest.TestCase):
         catalog = Mock()
         catalog.bootstrap_needed.return_value = False
         catalog.bootstrap_pending.return_value = False
-        publish = Mock()
+        publish = Mock(return_value=True)
         clean = Mock(return_value=True)
         scan = Mock(return_value=True)
         verify = Mock()
         lock = Lock()
         phases = {"sync": catalog.sync_catalog_https, "clean": clean,
                   "scan": scan, "generate": catalog.generate_catalog}
-        catalog.sync_catalog_https.return_value = False
-        verify.return_value = {"total": {"extra": 1}}
+        def sync(*, report_success, **kwargs):
+            report_success(False)
+            return False
+
+        catalog.sync_catalog_https.side_effect = sync
+        verify.return_value = {"total": {"extra": 1, "missing": 0}}
+        catalog.verify_catalog_db_vs_fs = verify
         if phase:
             phases[phase].side_effect = abort
+
+        from lib import persistent_scheduler
 
         namespace = {
             "utils": SimpleNamespace(is_online=lambda: True, is_client=lambda: client,
@@ -106,9 +59,15 @@ class StartupShutdownTests(unittest.TestCase):
             "rclone_two_mount_kodi_idle": SimpleNamespace(is_playback_idle=lambda _: True),
             "_mounts_ready": lambda: True,
             "_load_library_prefs": lambda: {
-                "clean_enabled": True, "update_enabled": True, "update_on_start": True,
+                **dict(clean_enabled=True, update_enabled=True, update_on_start=True,
+                       clean_period_hours=12, update_period_hours=6), **settings,
             },
-            "_client_verify_db_vs_fs": verify,
+            "_schedule": None,
+            "_clean_pending": False,
+            "_library_available": lambda: True,
+            "_task_is_in_cooldown": lambda _: False,
+            "_hours_to_secs": lambda h: h * 3600,
+            "persistent_scheduler": persistent_scheduler,
             "_LIBRARY_LOCK": lock,
             "_run_library_clean": clean,
             "update_library_silent": scan,
@@ -118,6 +77,7 @@ class StartupShutdownTests(unittest.TestCase):
         }
         code = compile(ast.Module(body=[_function(name) for name in (
             "_startup_maintenance_wrapper", "_catalog_apply_idle", "_catalog_online_idle",
+            "_plan", "_library_accessible", "_scheduled_clean", "_scheduled_client_sync", "_save_checkpoint", "_scheduled_library",
             "_client_catalog_ready", "_sync_client_catalog")],
                                   type_ignores=[]), str(_SERVICE), "exec")
         exec(code, namespace)
@@ -164,6 +124,14 @@ class StartupShutdownTests(unittest.TestCase):
         scan.assert_called_once()
         catalog.generate_catalog.assert_not_called()
         publish.assert_not_called()
+
+    def test_startup_preferences_disable_scan_without_disabling_catalog(self):
+        for setting in ("update_enabled", "update_on_start"):
+            with self.subTest(setting=setting):
+                catalog, publish, clean, scan, _ = self.run_maintenance(**{setting: False})
+                scan.assert_not_called()
+                catalog.generate_catalog.assert_called_once()
+                publish.assert_called_once()
 
 
 if __name__ == "__main__":

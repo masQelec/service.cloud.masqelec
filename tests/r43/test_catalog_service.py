@@ -21,7 +21,10 @@ selected = {
     "_client_catalog_ready",
     "_sync_client_catalog",
     "_catalog_bootstrap_worker",
-    "_update_library_wrapper",
+    "_plan",
+    "_library_accessible",
+    "_scheduled_library",
+    "_scheduled_clean", "_scheduled_client_sync", "_save_checkpoint",
     "_startup_maintenance_wrapper",
 }
 
@@ -59,15 +62,23 @@ class ServiceIntegrationTests(unittest.TestCase):
 
         self.lock = threading.Lock()
 
+        def sync(*, report_success, **kwargs):
+            if report_success:
+                report_success(True)
+            return True
+
         self.catalog = SimpleNamespace(
             bootstrap_needed=lambda: self.needed,
             bootstrap_pending=lambda: self.pending,
-            sync_catalog_https=Mock(return_value=True)
+            sync_catalog_https=Mock(side_effect=sync),
+            verify_catalog_db_vs_fs=Mock(return_value={"total": {"extra": 0, "missing": 1}}),
+            generate_catalog=Mock()
         )
 
         self.utils = SimpleNamespace(
             is_client=lambda: self.role == "CLIENT",
-            is_online=lambda: self.online
+            is_online=lambda: self.online,
+            load_catalog_github=Mock(return_value=True)
         )
 
         self.logger = SimpleNamespace(
@@ -75,6 +86,8 @@ class ServiceIntegrationTests(unittest.TestCase):
             clear_state=Mock(),
             exception=Mock()
         )
+
+        from lib import persistent_scheduler
 
         self.ns = {
             "xbmc": SimpleNamespace(
@@ -97,14 +110,20 @@ class ServiceIntegrationTests(unittest.TestCase):
             "_mounts_ready": lambda: self.mounted,
             "log_utils": self.logger,
             "log": Mock(),
-            "update_library": Mock(),
+            "_schedule": None,
+            "_clean_pending": False,
+            "_library_available": lambda: True,
+            "_task_is_in_cooldown": lambda _: False,
+            "_hours_to_secs": lambda hours: hours * 3600,
+            "persistent_scheduler": persistent_scheduler,
             "update_library_silent": Mock(return_value=True),
             "_run_library_clean": Mock(return_value=True),
-            "_last_update_ts": 0.0,
             "_load_library_prefs": lambda: {
                 "clean_enabled": True,
                 "update_enabled": True,
-                "update_on_start": True
+                "update_on_start": True,
+                "clean_period_hours": 12,
+                "update_period_hours": 6,
             },
             "time": __import__("time")
         }
@@ -311,19 +330,11 @@ class ServiceIntegrationTests(unittest.TestCase):
 
         self.logger.exception.assert_called_once()
 
-    def test_client_duplicate_scan_removed(self):
-
-        self.ns["_update_library_wrapper"]()
-
-        self.ns["update_library"].assert_not_called()
-
-    def test_master_original_scan_preserved(self):
-
+    def test_master_startup_performs_one_confirmed_scan(self):
         self.role = "MASTER"
-
-        self.ns["_update_library_wrapper"]()
-
-        self.ns["update_library"].assert_called_once()
+        self.mounted = True
+        self.ns["_startup_maintenance_wrapper"](self.monitor)
+        self.ns["update_library_silent"].assert_called_once()
 
     def test_pending_catalog_blocks_startup_clean_and_scan(self):
 

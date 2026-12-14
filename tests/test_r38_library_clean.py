@@ -68,7 +68,7 @@ class LibraryCleanTests(unittest.TestCase):
         env = load("_run_library_clean", _library_available=lambda: True,
                    _client_catalog_ready=lambda: ready, _mounts_ready=lambda: mounted,
                    _task_is_in_cooldown=lambda _: False, _sample_master_library=lambda: ["fixture"],
-                   _check_clean_storage=lambda *x: probe, _clean_pending=False, _last_clean_ts=0,
+                   _check_clean_storage=lambda *x: probe, _clean_pending=False,
                    errno=errno, _clean_probe_context=(2, 'lectura del montaje', errno.EIO),
                    _clean_storage_failures=0,
                    core_catalog=SimpleNamespace(
@@ -76,7 +76,7 @@ class LibraryCleanTests(unittest.TestCase):
                    clean_library_silent=clean, log_utils=Mock(),
                    time=SimpleNamespace(time=lambda: 100, monotonic=lambda: 20), _hours_to_secs=lambda h: h*3600,
                    _task_mark_failure=Mock(), _task_mark_success=mark)
-        outcome = env["_run_library_clean"](Monitor(), client, {"clean_period_hours": 12})
+        outcome = env["_run_library_clean"](Monitor(), client)
         return outcome, clean, mark, env
 
     def test_client_catalog_and_mount_gates(self):
@@ -106,14 +106,12 @@ class LibraryCleanTests(unittest.TestCase):
             self.assertTrue(outcome)
             clean.assert_not_called()
             mark.assert_not_called()
-            self.assertEqual(env["_last_clean_ts"], 0)
 
     def test_unavailable_mount_preserves_pending_data(self):
         outcome, clean, mark, env = self.scenario("completed", probe=None, extra=1)
         self.assertFalse(outcome)
         clean.assert_not_called()
         mark.assert_not_called()
-        self.assertEqual(env["_last_clean_ts"], 0)
 
     def test_unconfirmed_cleanup_blocks_followup_and_preserves_pending(self):
         for status in ("unknown", "failed", "cancelled", "retry", "unavailable"):
@@ -122,7 +120,6 @@ class LibraryCleanTests(unittest.TestCase):
             clean.assert_called_once()
             mark.assert_not_called()
             self.assertTrue(env["_clean_pending"])
-            self.assertEqual(env["_last_clean_ts"], 0)
 
     def test_confirmed_cleanup_advances_success_only(self):
         for client in (False, True):
@@ -131,4 +128,3 @@ class LibraryCleanTests(unittest.TestCase):
             clean.assert_called_once()
             mark.assert_called_once_with("clean")
             self.assertFalse(env["_clean_pending"])
-            self.assertEqual(env["_last_clean_ts"], 100)
