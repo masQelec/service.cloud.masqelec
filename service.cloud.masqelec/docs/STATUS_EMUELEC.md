@@ -183,3 +183,33 @@ Próxima prueba: objeto sintético escrito desde Ubuntu, lectura y SHA-256
 desde MASTER con autorización física separada, segregación de credenciales,
 renovación natural y rollback slot 3. No repetir intento de subida MASTER.
 No modificar producción ni candidatos congelados.
+
+
+## C07-B — corrección de distribución (2026-12-15)
+
+Arquitectura revisada por el operador: OneDrive Gaming contiene ROMs,
+BIOS y ports; Ubuntu único escritor de OneDrive. MASTER genera scraping,
+gamelist, metadatos y media localmente y Cloud publica paquetes de
+catálogos en masQelec/cloud.masqelec. CLIENTES sincronizan desde GitHub,
+no OneDrive. La propuesta anterior de que Ubuntu recogiera y publicara
+metadatos en OneDrive queda sustituida; no implementar ese transporte.
+
+Referencia canónica: CLOUD_GAMING_ARCHITECTURE.md,
+commit 216a701ae6ffaa0577e02797b4e97c814c10b5b9.
+Se comprobó core_catalog.py en rama 21: catalog.zip, catalog.version,
+UTC y SHA-256. Reutilización dirigida del sistema existente, conservando
+aislamiento de multimedia. Rutas Gaming, adaptación de EmulationStation,
+publicador autorizado, distribución de media y presupuesto pendientes.
+
+Al abrir EmulationStation: escaneo LOCAL/USB y lectura de catálogo
+CLOUD local. Nunca escanear ni comprobar cada ROM remota en CLIENTES.
+MASTER reconcilia inventario de forma incremental y acotada; se propone
+inventario de cambios generado en Ubuntu. OneDrive se consulta para
+descarga de recursos concretos con ruta conocida y reconciliación
+administrativa necesaria, no para sincronización de catálogo ni navegación.
+La métrica es tráfico real; rclone puede consultar metadatos de rutas.
+
+Actualizar borrador de C07-B con EmuELEC antes de implementar. Validación
+C07-A4 no cambia: escritura Ubuntu, lectura MASTER, integridad,
+credenciales lectoras, renovación natural y rollback. Sin despliegue,
+pruebas físicas nuevas ni cambios de código o de cloud.masqelec.
