@@ -213,3 +213,20 @@ Actualizar borrador de C07-B con EmuELEC antes de implementar. Validación
 C07-A4 no cambia: escritura Ubuntu, lectura MASTER, integridad,
 credenciales lectoras, renovación natural y rollback. Sin despliegue,
 pruebas físicas nuevas ni cambios de código o de cloud.masqelec.
+
+
+## C07-B — exclusión de vídeos de presentación (2026-12-15)
+
+Decisión del operador: eliminar los vídeos de presentación de
+EmulationStation del alcance de Cloud Gaming. Sin scraping, paquetes,
+publicación, descargas, URLs de streaming, montajes ni caché de vídeos.
+Mantener gamelist, carátulas, capturas, logos y demás imágenes estáticas
+autorizadas, distribuidas por GitHub y consumidas localmente.
+Coordinar la desactivación de previews y temas con EmuELEC. No eliminar
+archivos personales ni afectar vídeos propios de juegos o Kodi.
+
+La decisión sustituye las propuestas de vídeos opcionales o bajo
+demanda. Arquitectura actualizada en
+ff9c26500acd324f3b265dc701eed990a262a7e7.
+No desarrollar infraestructura de vídeo. Sin cambios funcionales,
+pruebas físicas ni modificaciones en producción.
