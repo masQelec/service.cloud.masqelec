@@ -1,0 +1,6 @@
+{
+  "schema": "masqelec-catalog/1-draft",
+  "key_id": "synthetic-publisher",
+  "algorithm": "Ed25519",
+  "signature": "t1a6vu7fw+ze2H3MaivPL4Mj7Kud4KuCMaqAvWUrqRJ8DGBHqB7/yc1XGjtfpuC6Z1THjSwcRPyB6PFy2FuzCQ=="
+}

@@ -183,3 +183,26 @@ el arranque supervisado en MASTER, la transferencia real de propietarios,
 la entrega CLIENT y la prueba física NG/NE. LOCAL y USB conservan su
 funcionamiento sin montajes. `CLOUD_RESOURCE_UNVERIFIED` sigue vigente.
 Consultar [diseño, propietarios, pruebas y rollback](GAMING_STORAGE_LAB.md).
+
+## C07-A2 / C07-B1 · Preflight y borrador de catálogos
+
+Importación dirigida de la [arquitectura C07](CLOUD_GAMING_ARCHITECTURE.md)
+en `83533ccb861b05871a07d3063df98e9afc0ca5e1`. Del
+[estado documental remoto](https://github.com/masQelec/service.cloud.masqelec/blob/c4acf9ce58e1524db84abd57166177704009d54b/service.cloud.masqelec/docs/STATUS_EMUELEC.md)
+se incorporan el diseño editorial, el traspaso de responsabilidades
+Cloud/EmuELEC y las condiciones del piloto. Se conservan las evidencias
+locales C04–C07-A y la referencia C03-R publicada.
+
+**C07-A2 PASS de preflight de almacenamiento, PARTIAL de runtime.**
+El MASTER autorizado confirmó tres identidades distintas, parámetros
+crypt compatibles, dos FUSE y cuatro binds conservados y slot 3 libre.
+rclone 1.52.2 anuncia Type=notify. Kodi reconoce y mantiene habilitado
+Cloud 2.3.36.1. El trabajador en ejecución no se acreditó. Tvheadend estaba en reposo durante el sondeo.
+La [activación y el rollback exclusivos del slot 3](GAMING_MASTER_PREFLIGHT.md)
+quedan preparados. No se repitió OAuth ni se transfirieron los archivos.
+
+**C07-B1 PASS LAB del borrador**. [Esquemas y fixtures](catalog-v1-draft/README.md)
+cubren manifiesto, firma, ZIP por plataforma, cambios editoriales,
+recursos y media. Pendiente acordar el intercambio con EmuELEC antes de
+publicarlo o implementarlo. Sin cambios en gaming-v1. Se reutilizan las
+144 pruebas C05-C/C07-A y se ejecutaron 11 pruebas dirigidas nuevas.

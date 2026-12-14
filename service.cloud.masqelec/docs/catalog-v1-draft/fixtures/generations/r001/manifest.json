@@ -1,0 +1,27 @@
+{
+  "schema": "masqelec-catalog/1-draft",
+  "library_id": "11111111-2222-4333-8444-555555555555",
+  "revision": 1,
+  "updated_at": "2026-12-14T20:01:00Z",
+  "key_id": "synthetic-publisher",
+  "systems": {
+    "psx": {
+      "state": "active",
+      "revision": 1,
+      "package": {
+        "path": "catalogs/psx/psx_20261214_r001.zip",
+        "bytes": 1108,
+        "sha256": "40747d8fa83a777228d82c9eacc87b120fcd8b4fa76606a861b1bd5982314a7e"
+      }
+    },
+    "nes": {
+      "state": "active",
+      "revision": 1,
+      "package": {
+        "path": "catalogs/nes/nes_20261214_r001.zip",
+        "bytes": 1294,
+        "sha256": "0be87b580fb8aa461116516c63b025d22e2026ce3a841cb08dbb2af4493c297c"
+      }
+    }
+  }
+}
