@@ -140,3 +140,25 @@ base. La validación entre Kodi/daemon en NG, la prueba EmuELEC conjunta,
 pendientes. El candidato C03-R permanece intacto. Siguiente paso:
 revisar la rama local y acordar una única ventana para validar reinicio
 de Kodi, gaming LOCAL/USB y retorno manteniendo el dueño actual.
+
+## C05-B · Backend Cloud independiente
+
+**PASS LAB** para el backend headless, su selector y la separación de
+propiedad. Implementación `926863a6fd00bb80a29a273692a484b540c1d087`
+en `feature/cloud-persistent-daemon`. Se mantienen la referencia C03-P
+`c249255ff46fb528651d63a1f5c0b75ae2bf1840`, el contrato v1 publicado y
+el ZIP C03-R del piloto.
+
+El daemon asume planificación headless, conectividad, observación de
+montajes y reintentos de precondiciones. Kodi conserva su frontend,
+sus mutaciones y la propiedad OAuth. El backend usa IPC Unix de lectura
+y el controlador v1 mantiene la autoridad de sesiones y recuperación.
+Modo addon sigue siendo el predeterminado. El backend seleccionado no
+se sustituye automáticamente en caso de caída.
+
+46 pruebas dirigidas PASS. Ver [propietarios, unidad candidata, medición
+LAB y rollback](CLOUD_DAEMON_LAB.md). Activación real y validación física
+NG/NE pendientes. `CLOUD_RESOURCE_UNVERIFIED` y el bloqueo por una
+sonda FUSE no cancelable permanecen vigentes. Antes de probar este
+backend en NG sigue pendiente acreditar el consumidor v1 y cerrar el
+piloto conjunto con C03-R.

@@ -63,7 +63,11 @@ presente sigue sin acreditar salud.
   existentes siguen siendo decisivos. El mantenimiento programado no
   oculta un catálogo perdido ni una recuperación de montaje pendiente.
 
-## C05-A · Límites y propietarios
+## C05-A · Límites y propietarios de partida
+
+La [migración C05-B en laboratorio](CLOUD_DAEMON_LAB.md) actualiza
+el propietario efectivo de los trabajadores headless. Esta tabla conserva
+el mapa previo a la migración.
 
 El planificador, las observaciones existentes de conectividad/montajes,
 el cálculo de reintentos y el coordinador gaming v1 cargan sin Kodi.
