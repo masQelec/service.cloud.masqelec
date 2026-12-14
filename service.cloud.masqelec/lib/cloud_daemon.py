@@ -1,0 +1,230 @@
+"""C05-B headless worker. The v1 controller owns gaming and recovery."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import struct
+import time
+import json
+import xml.etree.ElementTree as ET
+
+from . import backend_owner, gaming, persistent_scheduler, quiesce, storage_observation
+
+SOCKET = "backend-v1.sock"
+INTERVAL = 5
+MAX_REQUEST = 48
+CAPABILITIES = {"version": 1, "operations": ["capabilities", "status"]}
+
+
+def operating_mode(root, boot):
+    try:
+        session = quiesce.read_state(root, gaming.SESSION)
+        if session and session.get("mode") != "NORMAL":
+            if session.get("boot_id") == boot and session.get("mode") == "GAMING":
+                return "GAMING"
+            return "DRAINING"
+        return "DRAINING" if quiesce.closed(root) else "NORMAL"
+    except (OSError, ValueError, KeyError):
+        return "DRAINING"
+
+
+def record_gaming_return(schedule, root):
+    try:
+        session = quiesce.read_state(root, gaming.SESSION)
+        if (session and session.get("mode") == "NORMAL" and session.get("confirmed_at") is not None
+                and session.get("boot_id") == schedule.boot and gaming.uuid_text(session.get("id"))):
+            schedule.checkpoint("last_gaming_return", persistent_scheduler.fingerprint(session["id"]))
+    except (OSError, ValueError):
+        # Advisory only. Invalid state still keeps the v1 admission gate closed.
+        return
+
+
+def proc_metrics(proc=Path("/proc/self")):
+    with (proc / "stat").open() as stream:
+        fields = stream.read().rsplit(")", 1)[1].split()
+    with (proc / "status").open() as stream:
+        status = dict(line.split(":", 1) for line in stream if ":" in line)
+    for name in ("smaps_rollup", "smaps"):
+        try:
+            with (proc / name).open() as stream:
+                pss = sum(int(line.split()[1]) for line in stream if line.startswith("Pss:"))
+            break
+        except FileNotFoundError:
+            pss = None
+    with (proc / "io").open() as stream:
+        io = dict(line.split(":") for line in stream)
+    children = sum(len(file.read_text().split()) for file in (proc / "task").glob("*/children"))
+    return {"cpu_seconds": (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
+            "pss_kib": pss, "rss_kib": int(status["VmRSS"].split()[0]),
+            "read_bytes": int(io["read_bytes"]), "write_bytes": int(io["write_bytes"]),
+            "voluntary_wakeups": int(status["voluntary_ctxt_switches"]),
+            "processes": 1 + children}
+
+
+def peer_uid(connection):
+    _, uid, _ = struct.unpack("iII", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid
+
+
+def receive_line(connection, limit, timeout=0.25):
+    """Read one frame with a total deadline even if the peer drips bytes."""
+    deadline = time.monotonic() + timeout
+    chunks = bytearray()
+    while b"\n" not in chunks and len(chunks) < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        connection.settimeout(remaining)
+        chunk = connection.recv(limit - len(chunks))
+        if not chunk:
+            break
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+@contextmanager
+def listener(root):
+    path = root / SOCKET
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(before.st_mode) or before.st_uid != os.geteuid():
+            raise ValueError("Unsafe Cloud backend socket")
+        path.unlink()
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        try:
+            path.chmod(0o600)
+            server.listen(4)
+            yield server
+        finally:
+            path.unlink(missing_ok=True)
+
+
+class Daemon:
+    def __init__(self, path, root, boot, version, *, observe=storage_observation.read, log=lambda message: print(message, flush=True)):
+        self.root = root
+        self.boot = boot
+        self.observe = observe
+        self.log = log
+        self.path = path
+        self.version = version
+        self.stopping = False
+        self.schedule = None
+        self.observation = {}
+        self.last = None
+        self.ticks = 0
+
+    def snapshot(self):
+        offline = None
+        if self.observation.get("route") == "UNAVAILABLE":
+            offline = True
+        elif self.observation.get("internet") == "REACHABLE_TO_CONFIG_ORIGIN":
+            offline = False
+        return {"version": 1, "mode": operating_mode(self.root, self.boot),
+                "offline": offline,
+                "storage": self.observation, "ticks": self.ticks}
+
+    def tick(self):
+        self.observation = self.observe(self.root)
+        status = self.snapshot()
+        self.ticks += 1
+        self.schedule.checkpoint("storage_observation", self.observation)
+        record_gaming_return(self.schedule, self.root)
+        if status["mode"] == "NORMAL":
+            # Only re-evaluate whether lightweight prerequisites recovered.
+            # Actual mount/token recovery and every network transfer stay in Kodi.
+            def ready():
+                if self.observation["route"] == "UNAVAILABLE":
+                    return persistent_scheduler.Deferred("no_route")
+                if self.observation["presence"] != "PRESENT":
+                    return persistent_scheduler.Deferred("mount_not_observed")
+                return True
+
+            # A route change makes the new observation immediately eligible.
+            readiness = (self.observation["route"], self.observation["presence"])
+            self.schedule.run("offline_readiness", 300, readiness, ready, cooldown=0)
+        summary = (status["mode"], status["offline"], self.observation["presence"])
+        if summary != self.last:
+            self.log(f"cloud-backend mode={summary[0]} offline={summary[1]} mounts={summary[2]}")
+            self.last = summary
+
+    def respond(self, connection):
+        if peer_uid(connection) != os.geteuid():
+            return
+        request = receive_line(connection, MAX_REQUEST)
+        connection.settimeout(0.25)
+        if request == b"capabilities\n":
+            response = CAPABILITIES
+        elif request == b"status\n":
+            response = self.snapshot()
+        else:
+            response = {"error": "INVALID_REQUEST"}
+        connection.sendall(json.dumps(response, separators=(",", ":")).encode() + b"\n")
+
+    def serve(self):
+        with backend_owner.daemon(self.path, self.root):
+            process = f"{os.getpid()}:{quiesce.process_identity(os.getpid())}"
+            self.schedule = persistent_scheduler.Schedule(self.path, self.boot, process, self.version, owner="daemon")
+            with listener(self.root) as server:
+                self.log(f"cloud-backend start={self.schedule.start}")
+                due = 0
+                while not self.stopping:
+                    now = time.monotonic()
+                    if now >= due:
+                        self.tick()
+                        due = time.monotonic() + INTERVAL
+                    try:
+                        server.settimeout(max(0.001, due - time.monotonic()))
+                        connection, _ = server.accept()
+                    except TimeoutError:
+                        continue
+                    with connection:
+                        try:
+                            self.respond(connection)
+                        except (ConnectionError, TimeoutError):
+                            pass
+                self.log(f"cloud-backend stop ticks={self.ticks}")
+
+
+def status(root=quiesce.ROOT):
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(0.25)
+            client.connect(str(root / SOCKET))
+            if peer_uid(client) != os.geteuid():
+                return None
+            client.sendall(b"status\n")
+            response = receive_line(client, 8192)
+            result = json.loads(response) if response.endswith(b"\n") else None
+        if isinstance(result, dict) and result.get("version") == 1 and isinstance(result.get("storage"), dict):
+            return result
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", required=True, type=Path)
+    parser.add_argument("--runtime", default=quiesce.ROOT, type=Path)
+    parser.add_argument("--select", choices=(backend_owner.ADDON, backend_owner.DAEMON))
+    args = parser.parse_args()
+    path = backend_owner.schedule_path(args.profile)
+    if args.select:
+        backend_owner.select(path, args.select, args.runtime)
+        return
+    version = ET.parse(Path(__file__).resolve().parents[1] / "addon.xml").getroot().attrib["version"]
+    worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: setattr(worker, "stopping", True))
+    worker.serve()
+
+
+if __name__ == "__main__":
+    main()

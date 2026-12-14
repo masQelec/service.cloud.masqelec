@@ -50,6 +50,9 @@ class Schedule:
             self.path.mkdir(mode=0o700, exist_ok=True)
             _private_dir(self.path)
         with self.edit() as state:
+            if owner is None:
+                self.start = "frontend_attached"
+                return
             previous = state.get("owner", {})
             if previous.get("boot") != boot_id:
                 self.start = "boot"

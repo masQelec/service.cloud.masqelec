@@ -1,0 +1,25 @@
+[Unit]
+Description=Cloud masQelec headless backend (C05-B laboratory candidate)
+After=local-fs.target
+RequiresMountsFor=/storage
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/storage/.kodi/addons/service.cloud.masqelec
+ExecStart=/usr/bin/python3 -EBs -m lib.cloud_daemon --profile /storage/.kodi/userdata/addon_data/service.cloud.masqelec
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+RuntimeDirectory=masqelec-cloud-quiesce
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+ReadWritePaths=/storage/.kodi/userdata/addon_data/service.cloud.masqelec/scheduler-v1 /run/masqelec-cloud-quiesce

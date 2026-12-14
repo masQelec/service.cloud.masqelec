@@ -42,7 +42,7 @@ except cloud_routes.CloudVersionError as exc:
     early_log.emit(event.message, event.level, module=event.module, journal=False)
     raise SystemExit(1)
 
-from lib import persistent_scheduler
+from lib import backend_owner, cloud_daemon, persistent_scheduler
 from lib import log_utils
 from lib import jsonrpc_utils
 from lib import rclone_utils
@@ -85,6 +85,8 @@ LOG_FILE = log_utils.LOG_FILE
 
 # ---- Estado global de planificación ----
 _schedule = None
+_backend = backend_owner.ADDON
+_backend_mount_recheck = None
 _clean_pending    = False
 _clean_probe_context = None
 _clean_storage_failures = 0
@@ -745,7 +747,7 @@ def _rclone_normalization_worker():
     return result
 
 
-def _retry_storage_startup(monitor, checkpoint=None):
+def _retry_storage_startup(monitor, checkpoint=None, *, observed_route=None):
     """Run at most one recovery attempt, leaving failures pending."""
     if monitor.abortRequested():
         return "ABORTED"
@@ -767,7 +769,7 @@ def _retry_storage_startup(monitor, checkpoint=None):
         fenced = _serialized_storage_worker(commit)
         return observed[0] if observed else storage_retry.Result(fenced)
 
-    link = storage_retry.link_available()
+    link = storage_retry.link_available() if observed_route is None else observed_route
     if checkpoint is None:
         return _storage_startup.tick(link, initialize)
     return _storage_startup.tick(link, initialize, checkpoint=checkpoint)
@@ -1283,27 +1285,45 @@ def _save_checkpoint(name, value):
 
 
 def _storage_schedule_tick(monitor):
+    global _backend_mount_recheck
+
     def save(value):
         _save_checkpoint("storage_retry", value)
 
-    _retry_storage_startup(monitor, save)
+    if _backend == backend_owner.ADDON:
+        _retry_storage_startup(monitor, save)
+        return
+    observed = cloud_daemon.status()
+    if observed is None:
+        return
+    storage = observed["storage"]
+    if storage.get("route") not in ("AVAILABLE", "UNAVAILABLE"):
+        return
+    presence = storage.get("presence")
+    if presence == "PRESENT":
+        _backend_mount_recheck = None
+    if presence in ("ABSENT", "PARTIAL"):
+        now = time.monotonic()
+        if _backend_mount_recheck is None or now >= _backend_mount_recheck:
+            _storage_startup.require_recovery()
+            _backend_mount_recheck = now + 300
+    _retry_storage_startup(monitor, save, observed_route=storage["route"] == "AVAILABLE")
 
 
 def _observe_schedule():
-    # The same v1 observations remain separately available to gaming.
-    if _schedule is not None:
-        observation = storage_observation.read(quiesce.ROOT)
-        _save_checkpoint("storage_observation", observation)
-        if observation["presence"] in ("ABSENT", "PARTIAL"):
-            _storage_startup.require_recovery()
-        _save_checkpoint("configuration", persistent_scheduler.fingerprint(
-            device_utils.get_device_role(), _load_library_prefs(), _load_pvr_prefs(),
-            _get_bool_setting("update_pvr", True),
-        ))
-        session = quiesce.read_state(quiesce.ROOT, "session-v1")
-        if (session and session.get("mode") == "NORMAL" and session.get("confirmed_at") is not None
-                and session.get("boot_id") == _schedule.boot):
-            _save_checkpoint("last_gaming_return", persistent_scheduler.fingerprint(session["id"]))
+    if _schedule is None:
+        return
+    _save_checkpoint("configuration", persistent_scheduler.fingerprint(
+        device_utils.get_device_role(), _load_library_prefs(), _load_pvr_prefs(),
+        _get_bool_setting("update_pvr", True),
+    ))
+    if _backend != backend_owner.ADDON:
+        return
+    observation = storage_observation.read(quiesce.ROOT)
+    _save_checkpoint("storage_observation", observation)
+    if observation["presence"] in ("ABSENT", "PARTIAL"):
+        _storage_startup.require_recovery()
+    cloud_daemon.record_gaming_return(_schedule, quiesce.ROOT)
 
 
 def _scheduled_report():
@@ -1337,8 +1357,10 @@ def _stop_workers(workers):
         log("Trabajadores de Cloud finalizados.", module="CLOUD")
 
 
-def run_service():
-    global _schedule
+def run_service(path=None, owner=backend_owner.ADDON):
+    global _schedule, _backend, _backend_mount_recheck
+    _backend = owner
+    _backend_mount_recheck = None
     monitor = xbmc.Monitor()
 
     if len(sys.argv) > 1 and sys.argv[1] == "viewlog":
@@ -1360,10 +1382,8 @@ def run_service():
     try:
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         process = f"{os.getpid()}:{quiesce.process_identity(os.getpid())}"
-        profile = Path(log_utils.PROFILE_PATH)
-        profile.mkdir(mode=0o700, parents=True, exist_ok=True)
         _schedule = persistent_scheduler.Schedule(
-            profile / "scheduler-v1", boot, process, version,
+            path, boot, process, version, owner="kodi" if owner == backend_owner.ADDON else None,
             report=lambda: log("Estado de planificación inválido. Se recuperarán los pendientes.",
                                "WARNING", module="CLOUD"),
         )
@@ -1382,6 +1402,8 @@ def run_service():
                     _storage_startup.last = gate
         log(f"Inicio del planificador: {_schedule.start}.", module="CLOUD")
     except (OSError, ValueError, persistent_scheduler.StateError):
+        if owner == backend_owner.DAEMON:
+            raise
         log("Persistencia del planificador no disponible. Planificación temporal en memoria.",
             "WARNING", module="CLOUD")
         _schedule = persistent_scheduler.Schedule(None, boot, process, version)
@@ -1676,6 +1698,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "viewlog":
         run_service()
     else:
-        with quiesce.service():
-            run_service()
+        path = backend_owner.schedule_path(log_utils.PROFILE_PATH)
+        with backend_owner.addon(path) as owner:
+            run_service(path, owner)
 
