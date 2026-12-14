@@ -155,3 +155,13 @@ Los CLIENTES legacy requieren la estructura canónica de seis secciones. La pol�
 - `service.py` tiene workers y logs; `reliability_utils.py` persiste cooldown/métricas en `addon_data`. Evitar que los logs contengan credenciales.
 
 Consultar [SECURITY_AUDIT.md](SECURITY_AUDIT.md) para amenazas, hallazgos y evidencia, y [CLIENT_ROLLOUT.md](CLIENT_ROLLOUT.md) antes de cambios que afecten equipos.
+
+
+## Cuenta Gaming opcional (C05-C / C07-A)
+
+La [cuenta Gaming](../service.cloud.masqelec/docs/GAMING_STORAGE_LAB.md)
+tiene un slot independiente de los dos montajes multimedia y queda fuera de
+MQC2. La arquitectura local de laboratorio permite cifrar contenidos con
+rclone crypt, mantener nombres legibles y conservar OAuth y claves por
+separado. La activación en MASTER y el acceso CLIENT requieren validación
+posterior. El contrato v1 continúa bloqueando recursos CLOUD sin verificar.

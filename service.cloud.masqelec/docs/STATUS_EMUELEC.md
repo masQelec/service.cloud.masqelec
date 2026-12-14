@@ -162,3 +162,24 @@ NG/NE pendientes. `CLOUD_RESOURCE_UNVERIFIED` y el bloqueo por una
 sonda FUSE no cancelable permanecen vigentes. Antes de probar este
 backend en NG sigue pendiente acreditar el consumidor v1 y cerrar el
 piloto conjunto con C03-R.
+
+## C05-C / C07-A · Cuenta Gaming opcional
+
+**PASS LAB** para el layout de dos/tres cuentas, el adaptador aislado
+de recuperación y la prueba criptográfica local con contenido sintético.
+**PARTIAL** para la integración MASTER real. Implementación
+`685c658e32d3657fcf1803dfcdb075afbdaa44b0` en
+`feature/cloud-gaming-storage`, desde C05-B
+`c16d5767b613dba5d86b67ace17692c9e7d9b47f`.
+
+Cuenta Gaming verificada por lectura, 5 GiB y 0 B usados. Candidato
+privado Ubuntu preparado con wrapper crypt y claves independientes. El
+perfil autenticado anterior, MQC2, los cuatro binds y las dos cuentas
+multimedia se conservaron. 17 pruebas nuevas y 127 regresiones PASS.
+Se conserva el contrato v1 y los candidatos C03-R/C05-B.
+
+Quedan pendientes el cotejo directo de los archivos multimedia reales,
+el arranque supervisado en MASTER, la transferencia real de propietarios,
+la entrega CLIENT y la prueba física NG/NE. LOCAL y USB conservan su
+funcionamiento sin montajes. `CLOUD_RESOURCE_UNVERIFIED` sigue vigente.
+Consultar [diseño, propietarios, pruebas y rollback](GAMING_STORAGE_LAB.md).

@@ -2,6 +2,10 @@
 
 ## Alcance implementado
 
+El [avance C05-C y C07-A](GAMING_STORAGE_LAB.md) amplía este mapa con
+un adaptador sintético de recuperación y un tercer slot opcional. En
+dispositivos, los dueños descritos aquí todavía no se han transferido.
+
 El módulo `lib.cloud_daemon` mantiene un proceso headless con parada por
 SIGTERM/SIGINT. Reutiliza `Schedule` y `scheduler-v1/state.json`. En modo
 daemon, el frontend conserva sus tareas Kodi y se adjunta al mismo
