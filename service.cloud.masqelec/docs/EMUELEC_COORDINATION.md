@@ -1,6 +1,6 @@
 # Cloud masQelec ↔ EmuELEC — coordinación de desarrollo
 
-Fecha: 2026-12-14. Estado: PROPUESTA / NO IMPLEMENTADO.
+Fecha: 2026-12-14. C02/C03 implementados parcialmente en laboratorio. El contenido original describe el diseño inicial; el contrato vigente de laboratorio es [Gaming v1](gaming-v1/README.md).
 Rama Cloud: `feature/emuelec-coordination`, creada desde `21` (addon.xml 2.3.36).
 Responsable del contrato: proyecto Cloud masQelec. Consumidor: proyecto EmuELEC-Addon.
 Continuidad EmuELEC: https://github.com/masQelec/EmuELEC-Addon/blob/docs/continuity-2026-12-14/docs/CONTINUITY_2026-12-14.md
@@ -87,6 +87,22 @@ Cloud es fuente de verdad del contrato: cambios se documentan primero, bump vers
 
 Para piloto, acordar una única ventana y propietario: Cloud prepara build/rollback y verifica estado; EmuELEC consume el contrato y ejecuta sesión, con recuperación independiente. Registrar ambos SHA, versiones, firmware, arquitectura, hashes de artefactos, resultados y rollback. Ningún agente instala/reinicia/actualiza el equipo durante prueba del otro. No publicar releases hasta aprobar compatibilidad mutua y autorización.
 
-## 9. Estado inicial
+## 9. Estado inicial histórico
 
 Solo documentación. Rama de coordinación creada; no se ha implementado daemon, API ni corrección. La causa real de DRAINING continúa pendiente. Mantener perfiles y pruebas EmuELEC anteriores; no bloquear desarrollo local/USB por la migración completa. No se han ejecutado pruebas nuevas.
+
+## 10. C02/C03 de laboratorio
+
+Se incorporó el gate acreditado del piloto 2.3.36.1 y se añadió
+un controlador v1 local independiente de Kodi. LOCAL/USB pueden
+obtener READY con cero FUSE en laboratorio. CLOUD se bloquea por
+recurso solicitado mientras no haya un verificador autorizado.
+El consumidor debe conservar sus comprobaciones de PVR, firmware,
+supervisor y cgroups. La puerta histórica de dos FUSE se aplica
+solo a fuentes que los requieran cuando se actualice EmuELEC.
+
+El planificador legacy usa pendiente explícito, fetch con plazo fuera
+del fence escritor y reintentos con backoff. Los montajes en uso no
+se reinician durante esa recuperación. El estado, límites, pruebas,
+rollback y traspaso están en [STATUS_EMUELEC.md](STATUS_EMUELEC.md).
+C04, C05, firmware, producción e integración física quedan fuera de esta entrega.

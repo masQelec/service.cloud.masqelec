@@ -1,19 +1,92 @@
 # Estado de coordinación Cloud / EmuELEC
 
-Actualizado: 2026-12-14.
-Estado: DOCUMENTACIÓN INICIAL / IMPLEMENTACIÓN PENDIENTE.
+2026-12-14 · **C02–C03 PARTIAL · laboratorio**.
+Base 21 Cloud 2.3.36, 42f20048dd7731e04d3fc3ff14c8851e098616e9.
+Overlay de referencia 2.3.36.1, 6ebd7e3fdabd1286ffcd853ccd9a4fcf18aba226.
+La causa específica del incidente físico R12 sigue sin demostrarse.
 
-- Base Cloud: rama 21, addon 2.3.36.
-- Rama: feature/emuelec-coordination.
-- Contrato canónico: [EMUELEC_COORDINATION.md](EMUELEC_COORDINATION.md).
-- Commit inicial del contrato: 36610e17f014cb4854295989c1cde38d0e35aaab.
-- Versión de protocolo: v0 BORRADOR. Sin API implementada ni fixtures publicados.
-- Commit de implementación: pendiente.
-- Capacidades acreditadas del nuevo contrato: ninguna.
-- Tests LAB/FÍSICO del nuevo contrato: no ejecutados.
-- Bloqueo: último DRAINING sin causa identificada; arranque sin Internet por confirmar.
-- Próximo: C01 inventario y diagnóstico, C02 offline y C03 pausa selectiva acotada; luego extracción progresiva del daemon.
-- Consumidor: https://github.com/masQelec/EmuELEC-Addon/blob/docs/continuity-2026-12-14/docs/CONTINUITY_2026-12-14.md
-- No hay autorización implícita de despliegue o publicación de release.
+| Referencia | SHA |
+|---|---|
+| Contrato v0 histórico | 36610e17f014cb4854295989c1cde38d0e35aaab |
+| Contrato v1 inicial | 673587c973b9b811b36fdaf11b756d6b760cdb31 |
+| Contrato v1 y fixtures consolidados | e9b1a1c7e90c56c1dfdd2dcf87c9eb96ec62664e |
+| Implementación C02/C03 | 2f1878af323565b6576bf98af3c3f1993fe39ddf |
 
-Actualizar al cerrar cada fase: fecha, commit exacto del contrato y de implementación, versión compatible, estado de fixtures, pruebas y evidencia, bloqueos, rollback, próximo paso y requisitos del consumidor. No incluir secretos ni logs privados. Coordinar piloto físico exclusivo y registrar ambos SHA. Los avances de laboratorio no equivalen a integración física.
+## C02 · Offline y recuperación
+
+PASS local del worker único, pendiente conservado tras fallo, enlace ausente
+sin transferencia, reaceleración al regresar una ruta, jitter y backoff, y
+Retry-After de 429/503 que prevalece sobre una reconexión. La preparación
+HTTP corre con plazo de proceso fuera del fence escritor. Se revalidan
+guards legacy/v2 y escritores antes de aplicar. Los montajes vivos
+completos se preservan; si son parciales, se mantiene pendiente sin
+reescribir configuración compartida ni reiniciar FUSE. El controlador
+distingue enlace, ruta, Internet al origen auditado, DNS, HTTPS, OneDrive,
+OAuth y topología/salud. Desconocido o caducado nunca acredita acceso.
+El estado de salud es una observación reciente de lectura, no una
+garantía futura ni un reemplazo de las protecciones de limpieza.
+
+El worker de reconexión se ejecuta en segundo plano después de las
+guardas de arranque existentes. La recuperación de DNS/HTTPS sin cambio
+de ruta se intenta en el próximo plazo de backoff; no se añadió un
+monitor de todos los destinos remotos. La reconciliación automática
+de montajes parciales con consumidores, y su comportamiento físico,
+requieren pruebas posteriores. C02 no reescribe los mantenimientos sin
+relación con este flujo.
+
+## C03 · Drenaje y sesiones
+
+PASS local de admisión por flock, sesión/boot en /run, autenticación UID 0,
+supervivencia de la exclusión a la salida de Kodi, cancel/confirm/release
+idempotentes y recuperación condicionada a Kodi presente y cgroups gaming
+vacíos. El controlador v1 no inicia ni detiene servicios. Una sonda
+FUSE usa un proceso lector aislado y un turno único heredado. Si el caller
+agota su plazo, solicita cancelar solo ese proceso, conserva el lease
+hasta su salida y no puede crear una segunda sonda. Los registros privados
+muestran trabajador/hilo/fase, lease, edad, cancelación y PIDs registrados
+sin argv. Se registran los procesos de sondas y descargas auditadas; el
+inventario no afirma cobertura universal de hijos o entradas ajenas.
+
+Los trabajos Cloud aplazables se difieren. Fases críticas activas y
+trabajos asíncronos Kodi cuya finalización no puede probarse bloquean la
+preparación. Los 15 segundos son un objetivo: superar el plazo devuelve
+BLOCKED cuando existe actividad. La terminación incierta puede requerir
+recuperación del proceso Kodi antes de volver a probar; no se retira la
+protección por vencer el tiempo. Tvheadend, SSH, BlueZ, grabaciones y las
+unidades FUSE quedan bajo las guardas ya existentes. No certificar aún
+interoperabilidad con el supervisor real ni flujos privilegiados ajenos
+a los participantes cubiertos.
+
+## Validación y rollback
+
+- 183 pruebas dirigidas, 182 PASS y 1 FAIL también reproducido en
+  42f20048 sin cambios (conteo de líneas de log 801/800). Incluyen las
+  53 pruebas históricas de quiesce/fences/normalización/alertas, todas
+  ejecutadas nuevamente por impacto de las dependencias.
+- 111 pruebas de firmware PASS con el modo de laboratorio seleccionado
+  solo dentro del proceso de pruebas, sin cambiar el flag del checkout.
+  Con la política predeterminada de desarrollo, las mismas 20 aserciones
+  y 68 errores de setup ocurren también en la base. No se cuenta ese
+  preflight de configuración como una batería de aceptación.
+- 8 fixtures validados con JSON Schema 2020-12. Contrato v0 histórico
+  sigue siendo propuesta. v0 del overlay es una CLI diferente y no toma
+  control de sesiones v1.
+- ZIP local reproducible 2.3.36.2-lab; XML de laboratorio difiere solo
+  en la versión respecto de la fuente. No se instaló. Preservar el
+  paquete realmente instalado y su configuración/journal; recuperar
+  la sesión y comprobar Kodi, Tvheadend y los montajes antes de revertir.
+  Backups históricos 2.3.36 de firmware, 2.3.35 de perfil y 2.3.36.1
+  de laboratorio verificados por hash; no intercambiarlos ni usar una
+  restauración completa como sustituto de un rollback de código.
+
+## Siguiente paso
+
+Revisión de Cloud y autorización separada para publicar el contrato.
+EmuELEC debe adaptar la puerta de dos FUSE al tipo de fuente,
+usar READY de sesión/boot propios y conservar recuperador y gates PVR.
+Después se propone un piloto coordinado único, sin atribuir de antemano
+a FUSE el DRAINING histórico. CLOUD queda bloqueado hasta verificar
+recursos remotos concretos y las pruebas NG/NE no se han realizado.
+No se iniciaron C04 ni C05.
+
+[Contrato](gaming-v1/README.md) · [Traspaso](gaming-v1/EMUELEC_HANDOFF.md).
