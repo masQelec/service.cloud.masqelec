@@ -4,6 +4,10 @@ cloud_storage.py — Descarga/descifrado atómico de rclone.conf + verificación
 """
 
 import os
+import base64
+import json
+from pathlib import Path
+import sys
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -22,8 +26,9 @@ from lib import utils
 from lib import constants
 from lib import rclone_conf_merge
 from lib import rclone_two_mount_rollout
-from lib import rclone_two_mount_boot_guard
+from lib import rclone_two_mount_boot_guard, rclone_two_mount_health
 from lib import coreelec_systemd_dir
+from lib import quiesce, storage_fetch, storage_retry
 
 # ==============================
 # Config red
@@ -186,6 +191,7 @@ def _systemctl_is_active(unit: str) -> bool:
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=5,
         )
         return True
     except subprocess.CalledProcessError:
@@ -198,14 +204,7 @@ def _systemctl_enable_now(unit: str):
     if rc != 0:
         log_utils.write_log(f"systemctl enable --now falló para {unit}: {err or out}", "WARNING", module="RCLONE")
 
-def _systemctl_try_restart(unit: str):
-    if not _has_systemctl():
-        return
-    rc, out, err = utils.run_cmd(["systemctl", "try-restart", _unit_name(unit)], timeout=10)
-    if rc != 0:
-        log_utils.write_log(f"systemctl try-restart falló para {unit}: {err or out}", "WARNING", module="RCLONE")
-
-def handle_service_file(service_name: str, base_url: str, systemd_dir: str) -> bool:
+def handle_service_file(service_name: str, base_url: str, systemd_dir: str, *, staged=None) -> bool:
     """
     Descarga y compara un archivo de servicio.
     Devuelve True si el fichero CAMBIÓ (requiere daemon-reload y aplicar con try-restart).
@@ -218,13 +217,13 @@ def handle_service_file(service_name: str, base_url: str, systemd_dir: str) -> b
     changed = False
 
     try:
-        ok = download_to_file(url, tmp_path)
-        if not ok:
-            log_utils.write_log(f"No se pudo descargar '{service_unit}'. Saltando.", "WARNING", module="RCLONE")
-            return False
-
-        with open(tmp_path, "rb") as tf:
-            remote_content = tf.read().replace(b"\r\n", b"\n")
+        if staged is None:
+            ok = download_to_file(url, tmp_path)
+            if not ok:
+                return False
+            with open(tmp_path, "rb") as tf:
+                staged = tf.read()
+        remote_content = staged.replace(b"\r\n", b"\n")
 
         if os.path.exists(dest):
             with open(dest, "rb") as lf:
@@ -264,45 +263,80 @@ def _ensure_services_active(services):
 # ==============================
 # CLOUD STORAGE
 # ==============================
-def start_cloud_storage():
-    # Un corte iniciado pero interrumpido NO puede volver a activar legacy
-    # aunque el marcador de modo esté ausente o dañado tras el reinicio.
-    if rclone_two_mount_boot_guard.recovery_required(
-            feature_allowed=getattr(
-                constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)):
-        log_utils.write_log(
-            "rclone: transición interrumpida/inconsistente; "
-            "bloqueado actualizador legacy hasta recuperación operativa",
-            "ERROR", module="RCLONE")
-        return
-    # El actualizador legacy puede reiniciar rclone al cambiar unidades.
-    # Nunca aplicarlo sobre un CLIENTE marcado como two-fuse activo; la
-    # migración necesita su propio protocolo de versión y rollback.
-    mount_mode = rclone_two_mount_rollout.mode(
-        getattr(constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)
-    )
-    if mount_mode == "unsafe":
-        log_utils.write_log(
-            "rclone: marcador de arquitectura no autorizado/inválido; "
-            "bloqueada actualización de mounts legacy", "ERROR",
-                                                         module="RCLONE",
-        )
-        return
-    if mount_mode == "active":
-        log_utils.write_log(
-            "rclone: dos montajes activos; sincronizador legacy en pausa. "
-            "Ninguna unidad se sobrescribe ni reinicia.", "INFO",
-                                                          module="RCLONE",
-        )
-        return
-    # Modos legacy y prepared continúan con el código anterior SIN
-    # modificar rutas ni sustituir cuatro unidades prematuramente.
-    if not utils.cb_should_run("cloud_storage"):
-        if utils.cb_should_log_cooldown("cloud_storage"):
-            log_utils.write_log("cloud_storage en cooldown; se omite.", "INFO", module="RCLONE")
-        return
+def _legacy_gate():
+    feature = getattr(constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)
+    if rclone_two_mount_boot_guard.recovery_required(feature_allowed=feature):
+        return "RECOVERY_REQUIRED"
+    mode = rclone_two_mount_rollout.mode(feature)
+    if mode == "unsafe":
+        return "UNSAFE_LAYOUT"
+    # This gate consults the kernel mount table, not a path on FUSE.
+    with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+        info = mounts.read(1024 * 1024 + 1)
+    if len(info) > 1024 * 1024:
+        return "MOUNT_TABLE_UNVERIFIED"
+    if mode == "active":
+        return ("EXTERNAL_ACTIVE" if rclone_two_mount_health.check_two_fuse_four_bind(info)
+                else "EXTERNAL_MOUNTS_PENDING")
+    live = set()
+    for line in info.splitlines():
+        fields, _, filesystem = line.partition(" - ")
+        row = fields.split()
+        if filesystem.startswith("fuse.rclone ") and len(row) >= 5 and row[4].startswith("/storage/.mnt/"):
+            live.add(row[4])
+    legacy = {f"/storage/.mnt/{kind}/{account}" for kind in ("tvshows", "videos") for account in (1, 2)}
+    if live:
+        return "PRESERVED_LIVE" if legacy <= live else "PARTIAL_MOUNTS_PRESERVED"
+    return None
 
-    enc_tmp = os.path.join(tmp_dir, ".rclone.conf.crypt.tmp")
+
+def prepare_cloud_storage():
+    try:
+        gate = _legacy_gate()
+        if gate:
+            return storage_retry.Result(gate), None
+        python = sys.executable
+        if not os.path.basename(python).startswith("python"):
+            python = "/usr/bin/python3"
+        quiesce.update_trace(phase="storage_fetch", classification="COOPERATIVE_CANCEL")
+        # No writer fence during remote preparation. A short-lived worker
+        # adds a hard wall-clock limit even if name resolution is stalled.
+        args = [python, "-I", str(Path(storage_fetch.__file__).resolve())]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, **quiesce.child_options()) as child:
+            quiesce.child_started(child)
+            try:
+                output, _ = child.communicate(json.dumps({"base": constants.CLOUD_RAW_BASE}).encode(), timeout=12)
+            except subprocess.TimeoutExpired:
+                quiesce.update_trace(state="caller_timeout", cancel="requested")
+                child.kill()
+                child.communicate()
+                return storage_retry.Result("HTTPS_DEADLINE"), None
+            finally:
+                quiesce.child_finished(child)
+        if child.returncode:
+            return storage_retry.Result("FETCH_WORKER_FAILED"), None
+        reply = json.loads(output)
+        result = storage_retry.Result(reply["code"], reply.get("retry_after", 0))
+        staged = {name: base64.b64decode(value, validate=True) for name, value in reply.get("files", {}).items()}
+        return result, staged if result.code == "FETCHED" else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return storage_retry.Result("STORAGE_PRECHECK_FAILED"), None
+
+
+def start_cloud_storage(staged):
+    gate = _legacy_gate()
+    if gate:
+        return storage_retry.Result(gate)
+    # Caller holds the common writer fence and supplies immutable prepared bytes.
+    for name in storage_fetch.NAMES[1:-1]:
+        unit = name.split("/")[-1]
+        status = subprocess.run(["systemctl", "show", "-p", "ActiveState", "--value", unit],
+                                capture_output=True, text=True, timeout=5)
+        if status.stdout.strip() not in ("inactive", "failed") or status.returncode not in (0, 1):
+            return storage_retry.Result("LEGACY_WRITER_UNVERIFIED")
+    quiesce.update_trace(phase="storage_commit", classification="CRITICAL_BLOCKER")
+    enc_tmp = None
     dec_tmp = None
 
     try:
@@ -313,15 +347,13 @@ def start_cloud_storage():
 
         rclone_conf_path = "/storage/.config/rclone/rclone.conf"
         rclone_dir = os.path.dirname(rclone_conf_path)
-        enc_url = f"{constants.CLOUD_RAW_BASE}/rclone/rclone.conf.crypt"
-
-        if not download_to_file(enc_url, enc_tmp):
-            log_utils.write_log("No se pudo descargar rclone.conf.crypt.", "WARNING", module="RCLONE")
-            return
+        with tempfile.NamedTemporaryFile(prefix=".masqelec-encrypted.", dir=tmp_dir, delete=False) as encrypted:
+            enc_tmp = encrypted.name
+            encrypted.write(staged["rclone/rclone.conf.crypt"])
 
         if not decrypt_file_to_file(enc_tmp, key, dec_tmp):
             log_utils.write_log("Falló el desencriptado de rclone.conf.", "ERROR", module="RCLONE")
-            return
+            return storage_retry.Result("CONFIG_INVALID")
 
         with open(dec_tmp, "rb") as f:
             remote_raw = f.read()
@@ -404,7 +436,7 @@ def start_cloud_storage():
                 "hasta resolver la diferencia de identidad.", "WARNING",
                                                               module="RCLONE",
             )
-            return
+            return storage_retry.Result("IDENTITY_MISMATCH")
 
         # ==========================
         # Units systemd desde remoto
@@ -422,33 +454,33 @@ def start_cloud_storage():
 
         base_units_url = f"{constants.CLOUD_RAW_BASE}/system.d/"
 
-        changed_units = []
         for svc in services:
-            if handle_service_file(svc, base_units_url, systemd_dir):
-                changed_units.append(_unit_name(svc))
+            unit = staged.get("system.d/" + svc)
+            if unit is not None:
+                handle_service_file(svc, base_units_url, systemd_dir, staged=unit)
 
-        if changed_units and _has_systemctl():
-            log_utils.write_log("Cambios en unidades detectados. Recargando daemon de systemd…", module="RCLONE")
+        if _has_systemctl():
+            # Retry a prior reload failure even if its files were already staged.
+            log_utils.write_log("Verificando unidades de almacenamiento en systemd.", module="RCLONE")
             rc, out, err = utils.run_cmd(["systemctl", "daemon-reload"], timeout=10)
             if rc != 0:
-                log_utils.write_log(f"systemctl daemon-reload falló: {err or out}", "WARNING", module="RCLONE")
+                log_utils.write_log("systemctl daemon-reload falló.", "WARNING", module="RCLONE")
+                return storage_retry.Result("SYSTEMD_RELOAD_FAILED")
 
             # Aplica cambios sólo a las unidades que cambiaron (si están activas)
-            for unit in changed_units:
-                if _systemctl_is_active(unit):
-                    log_utils.write_log(f"Unidad '{unit}' cambió y está activa: aplicando try-restart…", module="RCLONE")
-                    _systemctl_try_restart(unit)
-                else:
-                    log_utils.write_log(f"Unidad '{unit}' cambió pero no está activa.", module="RCLONE")
+            # Leave any active service running; apply new unit content at its
+            # normal next start rather than disrupting a live mount.
 
         # Asegurar servicios activos
-        _ensure_services_active(services)
+        _ensure_services_active([svc for svc in services if "system.d/" + svc in staged])
 
-        utils.cb_note_success("cloud_storage")
+        if not all(_systemctl_is_active(unit) for unit in services[:-1]):
+            return storage_retry.Result("STORAGE_UNITS_PENDING")
+        return storage_retry.Result("COMPLETE")
 
-    except Exception as e:
-        utils.cb_note_failure("cloud_storage", threshold=3, cooldown_sec=3600)
-        log_utils.exception("Falló la preparación del almacenamiento.", module="RCLONE")
+    except Exception:
+        log_utils.write_log("Falló la preparación del almacenamiento.", "WARNING", module="RCLONE")
+        return storage_retry.Result("STORAGE_APPLY_FAILED")
     finally:
         _cleanup_path(enc_tmp)
         _cleanup_path(dec_tmp)

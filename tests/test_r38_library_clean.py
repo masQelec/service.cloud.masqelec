@@ -1,14 +1,13 @@
 import ast
 import json
 import errno
-import os
 import tempfile
-import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
+
+from lib import fuse_probe
 
 SOURCE = Path(__file__).resolve().parents[1] / "service.cloud.masqelec/service.py"
 
@@ -44,12 +43,15 @@ class LibraryCleanTests(unittest.TestCase):
         accepted = Mock(return_value="OK")
         monitor = Mock(started=False, result=None)
         monitor.abortRequested.return_value = False
+        pending = Mock()
         env = load("clean_library_silent", _LibraryCleanMonitor=lambda: monitor,
+                   quiesce=SimpleNamespace(kodi_job=Mock(return_value=pending)),
                    _library_available=lambda: True, log_utils=Mock(), log=Mock(),
                    jsonrpc_utils=SimpleNamespace(jsonrpc_call=accepted),
                    time=SimpleNamespace(monotonic=Mock(side_effect=(0, 7))))
         self.assertEqual(env["clean_library_silent"](), "unknown")
         accepted.assert_called_once_with("VideoLibrary.Clean", {"showdialogs": False})
+        pending.unlink.assert_not_called()
 
     def test_automatic_cleanup_does_not_submit_during_playback(self):
         rpc = Mock()
@@ -85,21 +87,18 @@ class LibraryCleanTests(unittest.TestCase):
             mark.assert_not_called()
 
     def test_storage_probe_distinguishes_removed_folder_from_offline_root(self):
-        class WaitMonitor:
-            def waitForAbort(self, seconds):
-                time.sleep(seconds)
-                return False
-
         with tempfile.TemporaryDirectory() as directory:
             mount = Path(directory) / "mount"
             mount.mkdir()
-            env = load("_check_clean_storage", os=os, threading=threading, time=time,
+            root = Path(directory) / "gate"
+            env = load("_check_clean_storage",
                        REQUIRED_RCLONE_MOUNTS=[("fixture", str(mount))],
-                       _clean_probe=None, LIST_TIMEOUT=2)
+                       fuse_probe=SimpleNamespace(run=lambda request, timeout: fuse_probe.run(request, timeout, root)),
+                       quiesce=SimpleNamespace(ROOT=root), storage_observation=Mock(), LIST_TIMEOUT=2)
             path = str(mount / "removed" / "season" / "episode.strm")
-            self.assertIs(env["_check_clean_storage"]([path], WaitMonitor()), True)
+            self.assertIs(env["_check_clean_storage"]([path], Monitor()), True)
             mount.rmdir()
-            self.assertIsNone(env["_check_clean_storage"]([path], WaitMonitor()))
+            self.assertIsNone(env["_check_clean_storage"]([path], Monitor()))
 
     def test_no_changes_does_not_schedule_a_full_cleanup(self):
         for client in (False, True):

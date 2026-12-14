@@ -24,6 +24,7 @@ import json
 import signal
 from typing import List, Dict, Tuple, Callable, Optional
 
+from lib import quiesce
 from lib import log_utils
 
 # ---------- Config por defecto ----------
@@ -218,7 +219,7 @@ def _stat_remote(remote: str, remote_path: str, *, timeout=None) -> dict:
         else:
             base = [rclone, "lsjson", target, "--files-only", "--fast-list"] + RCLONE_ARGS_BASE
         cmd = _maybe_wrap_ionice_nice(base)
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT if timeout is None else timeout)
+        proc = quiesce.run_child(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT if timeout is None else timeout)
 
         if proc.returncode == 0 and proc.stdout:
             try:
@@ -637,7 +638,7 @@ def copy_to_tmp_then_move_remote(src_path: str, remote: str, remote_path: str,
             cmd = _maybe_wrap_ionice_nice(base)
             log_utils.write_log(f"{operation}: intento {attempt}/{attempts}.", "DEBUG", module=module)
 
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=deadline)
+            proc = quiesce.run_child(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=deadline)
 
             if proc.returncode == 0:
                 st = (_stat_remote(remote, remote_path) if timeout is None

@@ -8,9 +8,9 @@ Native rclone processes require independent verification.
 
 import os
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
-from lib import rclone_two_mount_journal as journal
+from lib import quiesce, rclone_two_mount_journal as journal
 
 FENCE_PARENT = (
     "/storage/.config/masqelec/rclone-writer-fence"
@@ -46,7 +46,8 @@ def hold(parent=None):
     """
     parent = FENCE_PARENT if parent is None else parent
 
-    with journal.locked(parent):
+    admission = quiesce.operation() if parent == FENCE_PARENT else nullcontext()
+    with admission, journal.locked(parent):
 
         lease = Lease()
 

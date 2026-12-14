@@ -205,7 +205,7 @@ class StartupStageTests(unittest.TestCase):
         self.assertIn("rclone_two_mount_startup_stage.stage_on_startup", text)
         phase = text[text.index("def _phase1_cloud_storage_blocking"):
                      text.index("# ---------- WRAPPERS ONE-SHOT")]
-        self.assertLess(phase.index("start_cloud_storage()"),
+        self.assertLess(phase.index("start_cloud_storage(staged)"),
                         phase.index("stage_on_startup("))
 
 

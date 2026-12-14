@@ -99,7 +99,7 @@ def non_auth_summary(states):
 
 def tick(rpc_call, *, authorized=False, now=None,
          read_sources=None, transport=None, key=None, known=None,
-         probe=None, role=None):
+         probe=None, role=None, observe=None):
     """One bounded v2 CLIENT check. Returns status only, no OAuth bytes.
 
     Auth failures are account-scoped. Do not recover on rate limit, network
@@ -135,6 +135,8 @@ def tick(rpc_call, *, authorized=False, now=None,
             if state != "auth":
                 non_auth_states.append(state)
                 continue
+            if observe is not None:
+                observe("OAUTH_AUTH_FAILURE")
             actual_known = known if known is not None else media_samples.discover()
             if not actual_known:
                 return "BLOCKED_MEDIA"
@@ -152,7 +154,10 @@ def tick(rpc_call, *, authorized=False, now=None,
                 key=secret, rpc_call=rpc_call,
                 media_check=lambda i: _media_check(i, actual_known),
                 authorized=True)
-        return non_auth_summary(non_auth_states)
+        status = non_auth_summary(non_auth_states)
+        if observe is not None:
+            observe(status)
+        return status
     except (OSError, ValueError, TypeError, RuntimeError, KeyError,
             UnicodeError, OverflowError):
         return "BLOCKED_WORKER_ERROR"

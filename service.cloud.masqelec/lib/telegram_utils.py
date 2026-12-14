@@ -259,8 +259,9 @@ class _Delivery:
 class ErrorAlerts:
     """One bounded sender. Only its worker touches the checkpoint or network."""
 
-    def __init__(self, context):
+    def __init__(self, context, dispatch=None):
         self.context = context
+        self._dispatch = dispatch
         self._path = os.path.join(log_utils.PROFILE_PATH, "telegram-alerts.json")
         self._waiting = collections.deque()
         self._active = None
@@ -490,7 +491,10 @@ class ErrorAlerts:
                     self._condition.wait(None if due is None else due - now)
                     continue
                 delivery = self._active
-            self._attempt(delivery, persistent)
+            if self._dispatch is None:
+                self._attempt(delivery, persistent)
+            else:
+                self._dispatch(lambda: self._attempt(delivery, persistent), lambda: self._stop)
 
     def _attempt(self, delivery, persistent):
         snapshot = None

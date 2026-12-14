@@ -11,10 +11,11 @@ import os
 import stat
 import tempfile
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from lib import quiesce
 from lib import firmware_policy as policy
 from lib import firmware_package as package
 
@@ -370,7 +371,20 @@ class FirmwareWorkspace:
 
     @contextmanager
     def locked(self):
+        if self.laboratory:
+            with self._workspace_lock():
+                yield self
+            return
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(quiesce.operation(worker="firmware_workspace", classification="CRITICAL_BLOCKER"))
+            except BlockingIOError:
+                raise FirmwareLockBusy("FIRMWARE_LOCK_BUSY") from None
+            with self._workspace_lock(), quiesce.phase("firmware_workspace", "CRITICAL_BLOCKER"):
+                yield self
 
+    @contextmanager
+    def _workspace_lock(self):
         require(
             self._lock_fd is None,
             "FIRMWARE_ALREADY_LOCKED",

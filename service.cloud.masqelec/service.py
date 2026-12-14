@@ -2,7 +2,7 @@
 """
 service.py — Flujo por fases + control de hilos (Kodi 20/21 Omega compatible)
 
-Fase 1 (bloqueante y SIEMPRE): start_cloud_storage()
+Fase 1: reconciliación de almacenamiento en trabajador independiente.
 Fase 2 (secuencial): mantenimiento inicial de biblioteca y configuracion
 Tareas periódicas:
   - Firmware: gestion exclusiva del director Cloud.
@@ -26,7 +26,7 @@ import urllib.request
 import urllib.parse
 
 # Resolver cloud antes de importar consumidores.
-from lib import constants
+from lib import constants, fuse_probe, quiesce, storage_observation, storage_retry
 from lib import cloud_version_routes as cloud_routes
 try:
     cloud_routes.initialize_runtime_route(
@@ -44,7 +44,7 @@ except cloud_routes.CloudVersionError as exc:
 from lib import log_utils
 from lib import jsonrpc_utils
 from lib import rclone_utils
-from lib.cloud_storage import start_cloud_storage
+from lib.cloud_storage import prepare_cloud_storage, start_cloud_storage
 from lib import firmware_service, pvr_monitor
 from lib.update_library import update_library
 from lib.update_pvr import update_pvr
@@ -87,7 +87,6 @@ _last_update_ts   = 0.0
 _last_clean_ts    = 0.0
 _next_clean_check = 0.0
 _clean_pending    = False
-_clean_probe      = None
 _clean_probe_context = None
 _clean_storage_failures = 0
 _clean_sample_start = {"movies": 0, "episodes": 0}
@@ -196,7 +195,8 @@ class StoppableWorker(threading.Thread):
             while not self._stop_requested.is_set() and not self._monitor.abortRequested():
                 try:
                     try:
-                        self._target_fn()
+                        quiesce.run(self._target_fn, lambda: self._stop_requested.is_set()
+                                     or self._monitor.abortRequested(), worker=self.name)
                     finally:
                         self.first_tick_done.set()
                 except Exception:
@@ -289,23 +289,8 @@ def _load_library_prefs() -> dict:
     }
 
 def _safe_listdir(path: str, timeout: float = LIST_TIMEOUT):
-    """
-    Ejecuta os.listdir(path) en un hilo para evitar bloqueos.
-    Si pasa del timeout, devuelve None.
-    """
-    result = {"items": None}
+    return fuse_probe.run({"action": "list", "path": path}, timeout)
 
-    def runner():
-        try:
-            result["items"] = os.listdir(path)
-        except Exception:
-            result["items"] = None
-
-    t = threading.Thread(target=runner, daemon=True)
-    t.start()
-    t.join(timeout)
-
-    return result["items"]
 
 def _unescape_mount(s: str) -> str:
     """
@@ -420,6 +405,7 @@ class _LibraryCleanMonitor(xbmc.Monitor):
     def __init__(self):
         super().__init__()
         self.started = False
+        self.finished = False
         self.result = None
 
     def onNotification(self, sender, method, data):
@@ -432,8 +418,10 @@ class _LibraryCleanMonitor(xbmc.Monitor):
                 self.result = json.loads(data).get("status")
             except (TypeError, ValueError, AttributeError):
                 self.result = "unknown"
-        elif self.started and method == "VideoLibrary.OnCleanFinished" and self.result is None:
-            self.result = "unknown"
+        elif self.started and method == "VideoLibrary.OnCleanFinished":
+            self.finished = True
+            if self.result is None:
+                self.result = "unknown"
 
 
 def _library_available():
@@ -453,6 +441,7 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         return "deferred"
 
     started = time.monotonic()
+    pending = quiesce.kodi_job("clean")
     try:
         if jsonrpc_utils.jsonrpc_call("VideoLibrary.Clean", {"showdialogs": False}) != "OK":
             return "failed"
@@ -469,9 +458,12 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
         return "unknown"
 
     log("Limpieza iniciada.", module="LIBRARY")
-    while mon.result is None and time.monotonic() - started < timeout_total:
+    while not mon.finished and time.monotonic() - started < timeout_total:
         if mon.waitForAbort(.25):
             return "deferred"
+    if not mon.finished or xbmc.getCondVisibility("Library.IsCleaningVideo"):
+        return "unknown"
+    pending.unlink(missing_ok=True)
     if mon.result == "completed":
         log(f"Limpieza finalizada en {time.monotonic() - started:.1f} s.", module="LIBRARY")
     return mon.result or "unknown"
@@ -491,63 +483,19 @@ def _sample_master_library():
 
 
 def _check_clean_storage(sample, monitor):
-    # A stalled FUSE request can outlive the wait. Keep at most one probe alive.
-    global _clean_probe, _clean_probe_context
-    if _clean_probe is not None and _clean_probe.is_alive():
+    global _clean_probe_context
+    if monitor.abortRequested():
         return None
     roots = tuple(target for _, target in REQUIRED_RCLONE_MOUNTS)
-    context = ["", "", None]
-    _clean_probe_context = context
-    result = []
-    cancelled = threading.Event()
-
-    def probe():
-        try:
-            for index, root in enumerate(roots, 1):
-                if cancelled.is_set():
-                    return
-                context[:2] = index, "lectura del montaje"
-                with os.scandir(root) as items:
-                    next(items, None)
-            missing = False
-            for path in sample:
-                if cancelled.is_set():
-                    return
-                path = os.path.normpath(path)
-                root = next((target for target in roots if path.startswith(target + "/")), None)
-                if root is None:
-                    continue
-                context[:2] = roots.index(root) + 1, "comprobación de una entrada"
-                try:
-                    os.stat(path)
-                except FileNotFoundError:
-                    # Only a successful listing inside the mount proves absence.
-                    child = path
-                    while child != root and not cancelled.is_set():
-                        parent = os.path.dirname(child)
-                        context[1] = "lectura de la carpeta contenedora"
-                        try:
-                            with os.scandir(parent) as items:
-                                missing |= not any(item.name == os.path.basename(child) for item in items)
-                            break
-                        except FileNotFoundError:
-                            if parent == root:
-                                raise
-                            child = parent
-            result.append(missing)
-        except OSError as error:
-            context[2] = error.errno
-
-    _clean_probe = threading.Thread(target=probe, daemon=True, name="library_mount_probe")
-    _clean_probe.start()
+    _clean_probe_context = ("", "sonda aislada", None)
+    result = fuse_probe.run({"action": "clean", "roots": roots, "sample": sample}, LIST_TIMEOUT)
     try:
-        deadline = time.monotonic() + LIST_TIMEOUT
-        while _clean_probe.is_alive() and time.monotonic() < deadline:
-            if monitor.waitForAbort(.1):
-                return None
-        return result[0] if result and not _clean_probe.is_alive() else None
-    finally:
-        cancelled.set()
+        storage_observation.report(quiesce.ROOT, "mount-health-v1", {
+            "mount_health": "READABLE_AT_PROBE" if isinstance(result, bool) else "UNVERIFIED",
+        }, max_age=60)
+    except (OSError, ValueError):
+        pass
+    return result
 
 
 def _run_library_clean(monitor, client, prefs):
@@ -632,6 +580,7 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         "params": {"showdialogs": True}
     }
 
+    pending = quiesce.kodi_job("scan")
     try:
         raw = xbmc.executeJSONRPC(json.dumps(payload))
         resp = json.loads(raw) if raw else {}
@@ -640,6 +589,7 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         return False
 
     if isinstance(resp, dict) and resp.get("error"):
+        pending.unlink(missing_ok=True)
         log("Kodi rechazó la solicitud de escaneo.", "ERROR", module="LIBRARY")
         return False
 
@@ -669,6 +619,7 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         log(f"No se confirmó el final del escaneo en {timeout_total} s.", module="LIBRARY")
         return False
 
+    pending.unlink(missing_ok=True)
     return True
 
 # --- NUEVO: Verificación DB vs FS (solo clientes) ---
@@ -764,7 +715,7 @@ def _serialized_storage_worker(operation, *, recovery=False):
 
 
 
-_storage_startup_pending = True
+_storage_startup = storage_retry.Retry()
 
 
 
@@ -812,25 +763,28 @@ def _rclone_normalization_worker():
 
 
 def _retry_storage_startup(monitor):
-    """Retry a startup phase deferred by the storage fence."""
-
-    global _storage_startup_pending
-
-    if not _storage_startup_pending:
-        return "ALREADY_EXECUTED"
-
+    """Run at most one recovery attempt, leaving failures pending."""
     if monitor.abortRequested():
         return "ABORTED"
 
     def initialize():
-        global _storage_startup_pending
+        result, staged = prepare_cloud_storage()
+        if result.code in ("FETCHED", "DNS_UNAVAILABLE", "HTTPS_UNAVAILABLE", "HTTPS_DEADLINE",
+                           "HTTP_429", "HTTP_503", "HTTPS_REJECTED", "INVALID_REMOTE_DATA"):
+            storage_observation.report(quiesce.ROOT, "config-network-v1", storage_observation.transport(result))
+        if monitor.abortRequested():
+            return storage_retry.Result("ABORTED")
+        if result.code not in ("FETCHED", "EXTERNAL_ACTIVE", "PRESERVED_LIVE"):
+            return result
+        observed = []
 
-        # Update the flag while the common fence is still held.
-        if _storage_startup_pending:
-            _phase1_cloud_storage_blocking(monitor)
-            _storage_startup_pending = False
+        def commit():
+            observed.append(_phase1_cloud_storage_blocking(monitor, staged))
 
-    return _serialized_storage_worker(initialize)
+        fenced = _serialized_storage_worker(commit)
+        return observed[0] if observed else storage_retry.Result(fenced)
+
+    return _storage_startup.tick(storage_retry.link_available(), initialize)
 
 
 def _rclone_v2_autostart_worker():
@@ -883,35 +837,36 @@ def _rclone_v2_oauth_worker():
                 and getattr(constants,
                             "RCLONE_TWO_MOUNT_CLIENT_RECOVERY_ENABLED",
                             False) is True):
+            def observe(result):
+                observation = storage_observation.oauth(result)
+                if observation is not None:
+                    try:
+                        storage_observation.report(quiesce.ROOT, "oauth-network-v1", observation)
+                    except (OSError, ValueError):
+                        pass
+
             result = rclone_two_mount_client_worker.tick(
-                xbmc.executeJSONRPC, authorized=True, role=role)
+                xbmc.executeJSONRPC, authorized=True, role=role, observe=observe)
             log_utils.mount_status("rclone-oauth-cliente", "Credenciales del cliente", result)
     except Exception:
         log_utils.mount_status("rclone-oauth", "Credenciales de almacenamiento", "BLOCKED_WORKER_ERROR")
 
 
 # ------------- FASES -------------
-def _phase1_cloud_storage_blocking(monitor: xbmc.Monitor):
-    log("Preparando almacenamiento Cloud.", module="RCLONE")
-    try:
-        start_cloud_storage()
-    except Exception:
-        log_utils.exception("No se pudo completar la fase de almacenamiento.", module="RCLONE")
-    # Staging local de 2 FUSE + 4 bind: sólo cuando la bandera específica
-    # esté autorizada. La habilitacion depende de los flags de release.
+def _phase1_cloud_storage_blocking(monitor: xbmc.Monitor, staged):
+    if monitor.abortRequested():
+        return storage_retry.Result("ABORTED")
+    result = (start_cloud_storage(staged) if staged is not None
+              else storage_retry.Result("PRESERVED_LIVE"))
     if getattr(constants, "RCLONE_TWO_MOUNT_STAGING_ENABLED", False) is True:
         try:
-            stage_result = rclone_two_mount_startup_stage.stage_on_startup(
-                staging_enabled=True)
-            # Sólo marcadores cerrados, nunca rutas, excepciones o credenciales.
-            if stage_result not in ("disabled",):
+            stage_result = rclone_two_mount_startup_stage.stage_on_startup(staging_enabled=True)
+            if stage_result != "disabled":
                 log_utils.mount_status("rclone-preparación", "Preparación de montajes", stage_result)
         except Exception:
-            # La fase de staging NO debe interrumpir el servicio legado.
             log_utils.mount_status("rclone-preparación", "Preparación de montajes", "BLOCKED_LOCAL_ERROR")
-    log("Fase de almacenamiento finalizada.", module="RCLONE")
-    if monitor.abortRequested():
-        raise SystemExit
+            return storage_retry.Result("STAGING_PENDING")
+    return result
 
 # ---------- WRAPPERS ONE-SHOT (FASE 2) ----------
 def _fix_settings_wrapper():
@@ -1458,8 +1413,8 @@ def run_service():
         system = "plataforma o firmware no disponible"
     version = utils.addon.getAddonInfo("version")
     identity = f"{role_label} · {system} · Cloud {version}"
-    _refresh_report_identity(emit=True)
-    alerts = telegram_utils.ErrorAlerts(identity)
+    quiesce.run(lambda: _refresh_report_identity(emit=True), monitor.abortRequested)
+    alerts = telegram_utils.ErrorAlerts(identity, dispatch=quiesce.run)
     try:
         alerts.start()
         log_utils.set_alert_sink(alerts)
@@ -1542,31 +1497,27 @@ def _run_service(monitor, role, alerts, workers):
         pvr_periodic.start()
 
     if not monitor.abortRequested():
-        _catalog_bootstrap_worker(monitor)
+        quiesce.run(lambda: _catalog_bootstrap_worker(monitor), monitor.abortRequested,
+                    worker="catalog_bootstrap")
 
     if not monitor.abortRequested():
-        _legacy_recovery_worker(monitor)
+        quiesce.run(lambda: _legacy_recovery_worker(monitor), monitor.abortRequested,
+                    worker="legacy_recovery")
 
     if not monitor.abortRequested():
-        _rclone_normalization_worker()
-
-    for storage_attempt in range(30):
-        if monitor.abortRequested():
-            break
-
-        storage_result = _retry_storage_startup(monitor)
-
-        if storage_result != "DEFERRED_WRITER_BUSY":
-            break
-
-        if monitor.waitForAbort(1):
-            break
+        quiesce.run(_rclone_normalization_worker, monitor.abortRequested)
 
     if not monitor.abortRequested():
-        _serialized_storage_worker(
-            _rclone_v2_autostart_worker,
-            recovery=True
+        storage_worker = StoppableWorker(
+            "periodic_storage_startup_retry", lambda: _retry_storage_startup(monitor),
+            monitor, interval=5,
         )
+        workers.append(storage_worker)
+        storage_worker.start()
+
+    if not monitor.abortRequested():
+        quiesce.run(lambda: _serialized_storage_worker(
+            _rclone_v2_autostart_worker, recovery=True), monitor.abortRequested)
 
     while pvr_startup.is_alive() and not monitor.abortRequested():
         monitor.waitForAbort(0.25)
@@ -1647,12 +1598,6 @@ def _run_service(monitor, role, alerts, workers):
         StoppableWorker(
             "periodic_rclone_normalization",
             _rclone_normalization_worker,
-            monitor,
-            interval=CHECK_TICK_SECS
-        ),
-        StoppableWorker(
-            "periodic_storage_startup_retry",
-            lambda: _retry_storage_startup(monitor),
             monitor,
             interval=CHECK_TICK_SECS
         ),
@@ -1739,7 +1684,7 @@ def _run_service(monitor, role, alerts, workers):
             log(f"Fases de arranque finalizadas en {time.monotonic() - started:.1f} s.",
                 module="CLOUD")
             try:
-                _upload_log()
+                quiesce.run(_upload_log, monitor.abortRequested)
             except Exception:
                 log_utils.exception("No se pudo iniciar la transferencia del informe.", module="REPORT")
 
@@ -1750,5 +1695,9 @@ def _run_service(monitor, role, alerts, workers):
     log("Cerrando el servicio Cloud.", module="CLOUD")
 
 if __name__ == "__main__":
-    run_service()
+    if len(sys.argv) > 1 and sys.argv[1] == "viewlog":
+        run_service()
+    else:
+        with quiesce.service():
+            run_service()
 

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+from contextlib import nullcontext
 import importlib.util
 import json
 import os
@@ -545,6 +546,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
         # Use the actual cooperative lock in an isolated directory.
         # The test simulates healthy storage, not real device state.
         for patcher in (
+            patch.object(fence.quiesce, "operation", side_effect=nullcontext),
             patch.object(
                 fence, "FENCE_PARENT",
                 str(self.root / "writer-fence")

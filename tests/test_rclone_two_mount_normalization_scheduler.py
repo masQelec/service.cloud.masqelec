@@ -190,10 +190,10 @@ class SchedulerTests(unittest.TestCase):
 
         self.assertLess(
             source.index(
-                "        _rclone_normalization_worker()"
+                "quiesce.run(_rclone_normalization_worker, monitor.abortRequested)"
             ),
             source.index(
-                "    for storage_attempt in range(30):"
+                "        storage_worker = StoppableWorker("
             )
         )
 

@@ -141,16 +141,22 @@ class StartupRetryTests(unittest.TestCase):
         self.monitor = Mock()
         self.monitor.abortRequested.return_value = False
 
-        self.phase = Mock()
-
-        self.serializer = Mock(
-            side_effect=self.execute_operation
-        )
-
+        from lib import storage_retry
+        self.storage_retry = storage_retry
+        self.now = 0
+        self.scheduler = storage_retry.Retry(clock=lambda: self.now, jitter=lambda *args: 1)
+        self.phase = Mock(return_value=storage_retry.Result("COMPLETE"))
+        self.staged = {"fixture": b"data"}
+        self.prepare = Mock(return_value=(storage_retry.Result("FETCHED"), self.staged))
+        self.serializer = Mock(side_effect=self.execute_operation)
         self.ns = {
-            "_storage_startup_pending": True,
+            "_storage_startup": self.scheduler,
             "_phase1_cloud_storage_blocking": self.phase,
             "_serialized_storage_worker": self.serializer,
+            "prepare_cloud_storage": self.prepare,
+            "storage_retry": storage_retry,
+            "quiesce": Mock(),
+            "storage_observation": Mock(),
         }
 
         isolated = ast.Module(
@@ -173,9 +179,8 @@ class StartupRetryTests(unittest.TestCase):
         return "EXECUTED"
 
     def retry(self):
-        return self.ns[
-            "_retry_storage_startup"
-        ](self.monitor)
+        with patch.object(self.storage_retry, "link_available", return_value=True):
+            return self.ns["_retry_storage_startup"](self.monitor)
 
     def test_busy_then_success(self):
         self.serializer.side_effect = (
@@ -188,7 +193,7 @@ class StartupRetryTests(unittest.TestCase):
         )
 
         self.assertTrue(
-            self.ns["_storage_startup_pending"]
+            self.scheduler.pending
         )
 
         self.phase.assert_not_called()
@@ -197,16 +202,13 @@ class StartupRetryTests(unittest.TestCase):
             self.execute_operation
         )
 
-        self.assertEqual(
-            self.retry(), "EXECUTED"
-        )
-
-        self.phase.assert_called_once_with(
-            self.monitor
-        )
+        self.assertEqual(self.retry(), "WAIT_RETRY")
+        self.now += 10
+        self.assertEqual(self.retry(), "COMPLETE")
+        self.phase.assert_called_once_with(self.monitor, self.staged)
 
         self.assertFalse(
-            self.ns["_storage_startup_pending"]
+            self.scheduler.pending
         )
 
         self.assertEqual(
@@ -226,7 +228,7 @@ class StartupRetryTests(unittest.TestCase):
         )
 
         self.assertTrue(
-            self.ns["_storage_startup_pending"]
+            self.scheduler.pending
         )
 
         self.phase.assert_not_called()
@@ -242,15 +244,11 @@ class StartupRetryTests(unittest.TestCase):
         self.phase.assert_not_called()
 
     def test_failure_retains_pending_flag(self):
-        self.phase.side_effect = RuntimeError(
-            "synthetic"
-        )
-
-        with self.assertRaises(RuntimeError):
-            self.retry()
+        self.phase.return_value = self.storage_retry.Result("STORAGE_APPLY_FAILED")
+        self.assertEqual(self.retry(), "STORAGE_APPLY_FAILED")
 
         self.assertTrue(
-            self.ns["_storage_startup_pending"]
+            self.scheduler.pending
         )
 
 

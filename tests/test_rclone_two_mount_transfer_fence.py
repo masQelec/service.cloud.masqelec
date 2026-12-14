@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import importlib.util
 import subprocess
 import tempfile
@@ -39,6 +40,7 @@ class TransferFenceTests(unittest.TestCase):
             spec.loader.exec_module(self.rt)
 
         for patcher in (
+            patch.object(fence.quiesce, "operation", side_effect=nullcontext),
             patch.object(fence, "FENCE_PARENT", self.parent),
             patch.object(
                 fence, "normalization_pending",
