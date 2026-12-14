@@ -131,7 +131,7 @@ class CloudDaemonTests(unittest.TestCase):
                     barrier.wait()
                     try:
                         with role(self.path, self.root) as owner:
-                            entries.append((role.__name__, owner))
+                            entries.append((role.__name__, owner if role is backend_owner.addon else owner.owned()))
                             finished.wait(2)
                     except PermissionError:
                         entries.append((role.__name__, "refused"))
@@ -147,7 +147,7 @@ class CloudDaemonTests(unittest.TestCase):
                 finished.set()
                 for thread in threads:
                     thread.join(2)
-                daemon = None if selected == backend_owner.DAEMON else "refused"
+                daemon = True if selected == backend_owner.DAEMON else "refused"
                 self.assertCountEqual(entries, [("addon", selected), ("daemon", daemon)])
 
     def test_active_lease_kodi_job_and_gaming_block_handoff(self):

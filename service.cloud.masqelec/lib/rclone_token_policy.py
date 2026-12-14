@@ -16,6 +16,12 @@ def sections(raw):
 
 
 OAUTH_BACKENDS = ("drive", "onedrive")
+GAMING_REMOTE = "gaming"
+GAMING_CRYPT_REMOTE = "gaming_crypt"
+GAMING_CRYPT_LAYOUT = {
+    "type": "crypt", "remote": GAMING_REMOTE + ":",
+    "filename_encryption": "off", "directory_name_encryption": "false",
+}
 
 
 def oauth_tokens(raw):
@@ -38,28 +44,57 @@ def oauth_tokens(raw):
 
 
 
-def validate_master_layout(raw):
-    """Exige 2 OneDrive + 2 Drive, pero permite secciones no OAuth.
+def onedrive_ids(config):
+    identities = set()
+    for options in config.values():
+        if options.get("type", "").strip().lower() != "onedrive":
+            continue
+        drive_id = options.get("drive_id", "").strip()
+        if not drive_id or not options.get("drive_type", "").strip():
+            raise ValueError("Identidad OneDrive incompleta")
+        if drive_id in identities:
+            raise ValueError("Identidad OneDrive duplicada")
+        identities.add(drive_id)
+    return identities
 
-    rclone.conf puede incluir alias, crypt y otros remotos adicionales.
-    Deben conservarse, no confundirse con los cuatro remotos OAuth. Un
-    remoto drive/onedrive sin token es un fallo estructural, no un extra.
-    """
+
+def validate_gaming_account(raw, media_ids=()):
+    """Account 3 is a standalone Personal OneDrive, never a virtual remote."""
+    config = sections(raw)
+    wrapper = config.pop(GAMING_CRYPT_REMOTE, None)
+    if set(config) != {GAMING_REMOTE} or (wrapper is not None and wrapper != GAMING_CRYPT_LAYOUT):
+        raise ValueError("Inventario Gaming incompatible")
+    options = config[GAMING_REMOTE]
+    ids = onedrive_ids(config)
+    if (len(ids) != 1 or ids.intersection(media_ids)
+            or options.get("drive_type", "").strip().lower() != "personal"
+            or GAMING_REMOTE not in oauth_tokens(raw)):
+        raise ValueError("Identidad Gaming incompatible")
+    return options["drive_id"]
+
+
+def validate_master_layout(raw, *, allow_gaming=False):
+    """Keep the published four OAuth remotes; opt in to a local Gaming view."""
     config = sections(raw)
     tokens = oauth_tokens(raw)
-    counts = oauth_provider_counts(raw)
-    declared_oauth = {
-        name for name, options in config.items()
-        if options.get("type", "").strip().lower() in OAUTH_BACKENDS
-    }
-    if (len(tokens) != 4 or counts != {"drive": 2, "onedrive": 2} or
-            set(tokens) != declared_oauth):
+    declared = {name for name, options in config.items()
+                if options.get("type", "").strip().lower() in OAUTH_BACKENDS}
+    media = dict(config)
+    gaming = allow_gaming is True and config.get(GAMING_REMOTE, {}).get("type", "").strip().lower() == "onedrive"
+    wrapper = media.pop(GAMING_CRYPT_REMOTE, None)
+    if wrapper is not None and (not gaming or wrapper != GAMING_CRYPT_LAYOUT):
+        raise ValueError("Configuración crypt Gaming incompatible")
+    if gaming:
+        options = media.pop(GAMING_REMOTE)
+        if options.get("drive_type", "").strip().lower() != "personal":
+            raise ValueError("Proveedor Gaming incompatible")
+    if len(tokens) != (5 if gaming else 4) or set(tokens) != declared:
         raise ValueError("Inventario MASTER OAuth incompleto o incompatible")
-    for name in declared_oauth:
-        options = config[name]
-        if options.get("type", "").strip().lower() == "onedrive":
-            if not options.get("drive_id") or not options.get("drive_type"):
-                raise ValueError("Identidad OneDrive incompleta")
+    counts = {kind: sum(opts.get("type", "").strip().lower() == kind for opts in media.values())
+              for kind in OAUTH_BACKENDS}
+    if counts != {"drive": 2, "onedrive": 2}:
+        raise ValueError("Inventario MASTER OAuth incompleto o incompatible")
+    onedrive_ids(config)
     return tuple(sorted(tokens))
 
 

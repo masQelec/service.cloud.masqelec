@@ -106,7 +106,8 @@ def listener(root):
 
 
 class Daemon:
-    def __init__(self, path, root, boot, version, *, observe=storage_observation.read, log=lambda message: print(message, flush=True)):
+    def __init__(self, path, root, boot, version, *, observe=storage_observation.read,
+                 log=lambda message: print(message, flush=True), recovery_factory=None):
         self.root = root
         self.boot = boot
         self.observe = observe
@@ -118,6 +119,8 @@ class Daemon:
         self.observation = {}
         self.last = None
         self.ticks = 0
+        self.recovery_factory = recovery_factory
+        self.recovery = None
 
     def snapshot(self):
         offline = None
@@ -148,6 +151,8 @@ class Daemon:
             # A route change makes the new observation immediately eligible.
             readiness = (self.observation["route"], self.observation["presence"])
             self.schedule.run("offline_readiness", 300, readiness, ready, cooldown=0)
+            if self.recovery is not None:
+                self.recovery.tick(route=self.observation["route"] == "AVAILABLE")
         summary = (status["mode"], status["offline"], self.observation["presence"])
         if summary != self.last:
             self.log(f"cloud-backend mode={summary[0]} offline={summary[1]} mounts={summary[2]}")
@@ -167,9 +172,11 @@ class Daemon:
         connection.sendall(json.dumps(response, separators=(",", ":")).encode() + b"\n")
 
     def serve(self):
-        with backend_owner.daemon(self.path, self.root):
+        with backend_owner.daemon(self.path, self.root) as owner:
             process = f"{os.getpid()}:{quiesce.process_identity(os.getpid())}"
             self.schedule = persistent_scheduler.Schedule(self.path, self.boot, process, self.version, owner="daemon")
+            if self.recovery_factory is not None:
+                self.recovery = self.recovery_factory(self.schedule, owner)
             with listener(self.root) as server:
                 self.log(f"cloud-backend start={self.schedule.start}")
                 due = 0

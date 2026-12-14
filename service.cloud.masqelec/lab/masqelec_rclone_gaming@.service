@@ -1,0 +1,19 @@
+[Unit]
+Description=Cloud masQelec optional Gaming mount (%i, C07-A candidate)
+After=local-fs.target
+RequiresMountsFor=/storage
+ConditionPathIsDirectory=/storage/.mnt/cloud/3
+ConditionPathIsMountPoint=!/storage/.mnt/cloud/3
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60
+User=root
+WorkingDirectory=/storage/.kodi/addons/service.cloud.masqelec
+ExecStart=/usr/bin/python3 -EBs -m lib.gaming_storage --mount=%i
+UMask=0077
+Restart=no
+KillSignal=SIGINT
+LimitCORE=0
+NoNewPrivileges=yes

@@ -24,6 +24,10 @@ ACCOUNT_CONFS = (
     "/storage/.config/rclone/isolated-mounts/account2.conf",
 )
 ACCOUNT_REMOTES = ("users_library_1", "users_library_2")
+# Optional independent slot. The published media tuples remain two accounts.
+GAMING_CONF = "/storage/.config/rclone/isolated-mounts/account3.conf"
+GAMING_ROOT = "/storage/.mnt/cloud/3"
+GAMING_UNIT = "masqelec_rclone_gaming@crypt.service"
 ACCOUNT_UNITS = rollout.NEW_SERVICES
 # Compatibilidad: rutas de Kodi no pueden variar ni un carácter.
 BIND_MAP = (
@@ -78,11 +82,18 @@ def validate_legacy_units(units):
     return True
 
 
-def account_snapshot(raw_conf, account_index):
+def account_snapshot(raw_conf, account_index, *, allow_gaming=False):
     """Un wrapper crypt + exactamente un OAuth OneDrive por cuenta."""
+    if account_index == 2 and allow_gaming is True:
+        policy.validate_master_layout(raw_conf, allow_gaming=True)
+        remote = (policy.GAMING_CRYPT_REMOTE if policy.GAMING_CRYPT_REMOTE in policy.sections(raw_conf)
+                  else policy.GAMING_REMOTE)
+        selected = isolation.select_remote(raw_conf, remote)
+        policy.validate_gaming_account(selected)
+        return selected
     if account_index not in (0, 1):
         raise ValueError("Cuenta no permitida")
-    policy.validate_master_layout(raw_conf)
+    policy.validate_master_layout(raw_conf, allow_gaming=allow_gaming)
     remote = ACCOUNT_REMOTES[account_index]
     sections = policy.sections(raw_conf)
     if sections.get(remote, {}).get("type", "").strip().lower() != "crypt":
@@ -94,7 +105,8 @@ def account_snapshot(raw_conf, account_index):
     if len(underlying) != 1 or len(dependencies) != 2:
         raise ValueError("Cadena crypt/OneDrive no es unívoca")
     underlying_name = next(iter(underlying))
-    if policy.sections(selected)[underlying_name].get("type") != "onedrive":
+    if (policy.sections(selected)[underlying_name].get("type") != "onedrive"
+            or allow_gaming is True and underlying_name == policy.GAMING_REMOTE):
         raise ValueError("El proveedor subyacente no es OneDrive")
     return selected
 

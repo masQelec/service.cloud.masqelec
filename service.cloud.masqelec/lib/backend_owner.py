@@ -3,7 +3,7 @@ from contextlib import contextmanager, ExitStack
 import fcntl
 from pathlib import Path
 
-from . import quiesce
+from . import quiesce, rclone_two_mount_writer_fence as writer_fence
 from .rclone_two_mount_journal import _private_dir
 
 ADDON = "addon"
@@ -53,6 +53,13 @@ def addon(path, root=quiesce.ROOT):
         yield owner
 
 
+class DaemonLease(writer_fence.Lease):
+    def __init__(self, path, root):
+        super().__init__()
+        self.path = Path(path)
+        self.root = Path(root)
+
+
 @contextmanager
 def daemon(path, root=quiesce.ROOT):
     if selected(path) != DAEMON:
@@ -60,4 +67,8 @@ def daemon(path, root=quiesce.ROOT):
     with quiesce._lock("backend", EXCLUSIVE, root):
         if selected(path) != DAEMON:
             raise PermissionError("Cloud daemon mode has not been selected")
-        yield
+        lease = DaemonLease(path, root)
+        try:
+            yield lease
+        finally:
+            lease._release()

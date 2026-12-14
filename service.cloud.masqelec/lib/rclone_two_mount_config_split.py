@@ -3,9 +3,10 @@
 
 This module NEVER calls rclone or GitHub. A transient full view is used for
 compatibility with existing authenticated MQC2 validation; it is not stored.
-Only known OneDrive and their two crypt wrappers are removed from general.
+Only verified OneDrive sections and their media crypt wrappers are removed.
 """
 import os
+import shlex
 import stat
 import tempfile
 
@@ -47,11 +48,11 @@ def _encode(prefix, blocks):
 
 
 def _identities(accounts):
-    if type(accounts) not in (tuple, list) or len(accounts) != 2:
-        raise ValueError("Two private OneDrive sources required")
+    if type(accounts) not in (tuple, list) or len(accounts) not in (2, 3):
+        raise ValueError("Two media sources and at most one Gaming source required")
     from lib import rclone_mount_isolation as isolation
     expected = {}
-    for index, raw in enumerate(accounts):
+    for index, raw in enumerate(accounts[:2]):
         if type(raw) is not bytes:
             raise ValueError("Invalid isolated config")
         sections = policy.sections(raw)
@@ -69,6 +70,16 @@ def _identities(accounts):
             if name in expected:
                 raise ValueError("Overlapping OneDrive accounts")
             expected[name] = sections[name]
+    ids = policy.onedrive_ids(expected)
+    if len(accounts) == 3:
+        gaming = accounts[2]
+        if type(gaming) is not bytes:
+            raise ValueError("Invalid Gaming config")
+        policy.validate_gaming_account(gaming, ids)
+        sections = policy.sections(gaming)
+        if expected.keys() & sections.keys():
+            raise ValueError("Overlapping Gaming remote")
+        expected.update(sections)
     return expected
 
 
@@ -91,6 +102,17 @@ def general_only(raw, accounts):
     remaining = policy.sections(reduced)
     if any(name in remaining for name in isolated):
         raise ValueError("Isolated section left in general config")
+    if len(accounts) == 3:
+        reserved = {policy.GAMING_REMOTE, policy.GAMING_CRYPT_REMOTE}
+        for opts in remaining.values():
+            backend = opts.get("type", "").strip().lower()
+            targets = [opts.get("remote", "")]
+            if backend in ("combine", "union"):
+                targets.extend(shlex.split(opts.get("upstreams", "")))
+            if backend == "combine":
+                targets = [target.split("=", 1)[-1] for target in targets]
+            if any(target.partition(":")[0] in reserved for target in targets):
+                raise ValueError("General config cannot depend on the private Gaming slot")
     if sum(opts.get("type", "").strip().lower() == "drive"
            for opts in remaining.values()) != 2:
         raise ValueError("Expected two Google Drive remotes")
@@ -100,24 +122,27 @@ def general_only(raw, accounts):
     return reduced
 
 
-def full_view(raw, accounts):
+def full_view(raw, accounts, *, include_gaming=False):
     """Validated virtual canonical with current tokens from each active FUSE."""
     general = general_only(raw, accounts)
     prefix, blocks = _blocks(general)
     combined = list(blocks)
-    for account in accounts:
+    for account in (accounts if include_gaming is True else accounts[:2]):
         _, parts = _blocks(account)
         combined.extend(parts)
     result = _encode(prefix, combined)
-    policy.validate_master_layout(result)
+    policy.validate_master_layout(result, allow_gaming=include_gaming)
     if len(result) > 1024 * 1024:
         raise ValueError("Virtual canonical too large")
     # Re-extract the canonical account identity, disallowing cross-account
     # tokens or malformed crypt dependencies.
     for index in (0, 1):
         if not conf.same_non_token_settings(
-                plan.account_snapshot(result, index), accounts[index]):
+                plan.account_snapshot(result, index, allow_gaming=include_gaming), accounts[index]):
             raise ValueError("Account identity mismatch")
+    if include_gaming is True and len(accounts) == 3:
+        if not conf.same_non_token_settings(plan.account_snapshot(result, 2, allow_gaming=True), accounts[2]):
+            raise ValueError("Gaming identity mismatch")
     return result
 
 
