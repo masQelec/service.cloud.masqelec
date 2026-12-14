@@ -10,7 +10,7 @@ import threading
 import tempfile
 
 if __name__ != "__main__":
-    from lib import quiesce
+    from lib import quiesce, storage_observation, storage_retry
 
 MAX_INPUT = 256 * 1024
 MAX_REPLY = 1024 * 1024
@@ -47,8 +47,14 @@ def _reap(child):
     child.wait()
 
 
-def run(request, timeout, root=None):
+def _remote_available():
+    return storage_retry.link_available() and storage_observation.physical_link() != "DOWN"
+
+
+def run(request, timeout, root=None, *, online=None):
     root = quiesce.ROOT if root is None else root
+    if not (_remote_available if online is None else online)():
+        return None
     data = json.dumps(request).encode("utf-8")
     if len(data) > MAX_INPUT:
         return None
@@ -57,7 +63,7 @@ def run(request, timeout, root=None):
         # still retains its descriptor. No second probe can enter that slot.
         root.mkdir(mode=0o700, exist_ok=True)
         with quiesce._lock("fuse-slot", fcntl.LOCK_EX | fcntl.LOCK_NB, root) as slot:
-            with quiesce.operation(root, worker="fuse_probe", classification="COOPERATIVE_CANCEL"):
+            with quiesce.operation(root, worker="fuse_probe", classification="COOPERATIVE_CANCEL", fresh=True):
                 return _spawn(data, timeout, slot)
     except BlockingIOError:
         return None
@@ -66,17 +72,11 @@ def run(request, timeout, root=None):
 def _spawn(data, timeout, slot):
     quiesce.update_trace(phase="fuse_read", classification="COOPERATIVE_CANCEL",
                          reason="LEASE_ACTIVE", state="active", cancel="not_requested")
-    with _child(slot) as result:
-        child, output = result
+    with _child(slot) as (child, output):
         try:
             child.communicate(input=data, timeout=timeout)
         except subprocess.TimeoutExpired:
             quiesce.update_trace(reason="FUSE_CHILD_STILL_ACTIVE", state="caller_timeout", cancel="requested")
-            try:
-                child.kill()  # only this exact disposable read-only child
-            except ProcessLookupError:
-                pass
-            threading.Thread(target=_reap, args=(child,), daemon=True, name="cloud-fuse-reap").start()
             return None
         finally:
             if child.returncode is not None:
@@ -107,8 +107,16 @@ def _child(slot):
         child = subprocess.Popen([python, "-I", str(Path(__file__).resolve())],
                                  stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
                                  pass_fds=(slot, quiesce._owner.fd))
-        quiesce.child_started(child)
-        yield child, output
+        try:
+            quiesce.child_started(child)
+            yield child, output
+        finally:
+            if child.poll() is None:
+                try:
+                    child.kill()  # only this exact disposable read-only child
+                except ProcessLookupError:
+                    pass
+                threading.Thread(target=_reap, args=(child,), daemon=True, name="cloud-fuse-reap").start()
 
 
 def main():

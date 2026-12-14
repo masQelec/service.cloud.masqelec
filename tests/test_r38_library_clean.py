@@ -93,7 +93,7 @@ class LibraryCleanTests(unittest.TestCase):
             root = Path(directory) / "gate"
             env = load("_check_clean_storage",
                        REQUIRED_RCLONE_MOUNTS=[("fixture", str(mount))],
-                       fuse_probe=SimpleNamespace(run=lambda request, timeout: fuse_probe.run(request, timeout, root)),
+                       fuse_probe=SimpleNamespace(run=lambda request, timeout: fuse_probe.run(request, timeout, root, online=lambda: True)),
                        quiesce=SimpleNamespace(ROOT=root), storage_observation=Mock(), LIST_TIMEOUT=2)
             path = str(mount / "removed" / "season" / "episode.strm")
             self.assertIs(env["_check_clean_storage"]([path], Monitor()), True)

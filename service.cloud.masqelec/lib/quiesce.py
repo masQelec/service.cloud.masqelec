@@ -115,12 +115,15 @@ def service(root=ROOT):
 
 
 @contextmanager
-def operation(root=ROOT, *, worker="cloud_worker", classification="DEFER"):
+def operation(root=ROOT, *, worker="cloud_worker", classification="DEFER", fresh=False):
     """Join the active set atomically with respect to the pause request."""
     identity = (root, os.getpid())
-    if getattr(_owner, "identity", None) == identity:
+    previous = getattr(_owner, "trace", None)
+    if getattr(_owner, "identity", None) == identity and not fresh:
         yield
         return
+    previous_identity = getattr(_owner, "identity", None)
+    previous_fd = getattr(_owner, "fd", None)
     with ExitStack() as active:
         with _lock("admission", fcntl.LOCK_EX, root):
             if closed(root):
@@ -139,13 +142,18 @@ def operation(root=ROOT, *, worker="cloud_worker", classification="DEFER"):
             yield
         finally:
             # A subprocess can hold the same OFD after this callback returns.
-            if not record["children"]:
-                (root / name).unlink(missing_ok=True)
-            else:
-                update_trace(parent_done=True)
-            del _owner.trace
-            del _owner.identity
-            del _owner.fd
+            try:
+                if not record["children"]:
+                    (root / name).unlink(missing_ok=True)
+                else:
+                    update_trace(parent_done=True)
+            finally:
+                if previous is None:
+                    del _owner.trace
+                    del _owner.identity
+                    del _owner.fd
+                else:
+                    _owner.identity, _owner.fd, _owner.trace = previous_identity, previous_fd, previous
 
 
 @contextmanager
@@ -189,11 +197,12 @@ def child_options():
 
 
 def child_started(process):
-    update_trace(children=[process.pid], child_identity=process_identity(process.pid))
+    if child_options():
+        update_trace(children=[process.pid], child_identity=process_identity(process.pid))
 
 
 def child_finished(process):
-    if process.returncode is not None:
+    if child_options() and process.poll() is not None:
         update_trace(children=[], child_identity=None)
 
 

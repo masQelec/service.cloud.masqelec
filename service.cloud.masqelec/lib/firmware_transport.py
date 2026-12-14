@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lib import firmware_policy as policy
+from lib import quiesce
 from lib import firmware_github as github
 from lib import firmware_candidates as candidates
 from lib import firmware_manifest as manifest
@@ -346,7 +347,9 @@ class ProcessTransport:
                 shell=False,
                 close_fds=True,
                 umask=0o077,
+                **quiesce.child_options(),
             )
+            quiesce.child_started(process)
 
             while True:
 
@@ -461,6 +464,7 @@ class ProcessTransport:
             if process is not None:
 
                 terminate_process(process)
+                quiesce.child_finished(process)
 
             if failure is not None:
 

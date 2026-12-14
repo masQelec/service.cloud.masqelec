@@ -17,6 +17,8 @@ DEADLINE = 15
 BOOT = Path("/proc/sys/kernel/random/boot_id")
 SESSION = "session-v1"
 UNITS = ("kodi.service", "masqelec-retro-supervisor.service", "masqelec-retro-frontend.service")
+GROUPS = tuple("/system.slice/" + unit for unit in UNITS)
+NO_JOB = ("", "0", "[0 /]")
 
 
 def uuid_text(value):
@@ -50,7 +52,7 @@ def _unit_states():
     for unit in UNITS:
         result = subprocess.run(
             ["/usr/bin/systemctl", "show", "--all", "-p", "LoadState", "-p", "ActiveState",
-             "-p", "MainPID", "-p", "ControlGroup", "-p", "Job", unit], capture_output=True,
+             "-p", "MainPID", "-p", "ControlGroup", "-p", "Job", "-p", "InvocationID", unit], capture_output=True,
             text=True, timeout=1, check=False)
         fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
         if result.returncode and not (result.returncode == 1 and fields.get("LoadState") == "not-found"):
@@ -65,7 +67,12 @@ def _processes(groups, proc=Path("/proc")):
         if not path.name.isdecimal():
             continue
         try:
-            memberships = [row.split(":", 2)[2] for row in (path / "cgroup").read_text().splitlines()]
+            entries = [row.split(":", 2) for row in (path / "cgroup").read_text().splitlines()]
+            # Match systemd's hierarchy on v1 or the unified hierarchy on v2.
+            memberships = [entry for hierarchy, controller, entry in entries
+                           if (hierarchy, controller) == ("0", "") or controller == "name=systemd"]
+            if not memberships:
+                raise ValueError("Missing systemd cgroup membership")
             matched = {group for group in groups
                        if any(entry == group or entry.startswith(group + "/") for entry in memberships)}
             if not matched:
@@ -80,31 +87,52 @@ def _processes(groups, proc=Path("/proc")):
         except (FileNotFoundError, ProcessLookupError):
             continue
         for group in matched:
-            by_group[group].append(exe)
+            by_group[group].append((int(path.name), exe))
     return by_group
 
 
-def recovery_safe(unit_states=_unit_states, processes=_processes):
-    """Prove Kodi returned and no process remains in the supported gaming units."""
+def _kodi_proof(require_idle, unit_states, processes, identity):
     try:
         snapshot = unit_states()
+        if len(snapshot) != len(UNITS):
+            return None
         kodi, *games = snapshot
+        pid = int(kodi["MainPID"])
+        invocation = kodi["InvocationID"]
         if not (kodi["LoadState"] == "loaded" and kodi["ActiveState"] == "active"
-                and int(kodi["MainPID"]) > 1 and kodi["ControlGroup"]
-                and kodi["Job"] in ("", "0")):
-            return False
-        groups = [kodi["ControlGroup"]]
-        for unit, fields in zip(UNITS[1:], games):
-            if (fields["LoadState"] not in ("not-found", "loaded") or
-                    fields["ActiveState"] not in ("inactive", "failed") or
-                    fields.get("MainPID", "0") != "0" or fields.get("Job", "") not in ("", "0")):
-                return False
-            groups.append(fields.get("ControlGroup") or "/system.slice/" + unit)
+                and pid > 1 and kodi["ControlGroup"] == GROUPS[0]
+                and kodi["Job"] in NO_JOB and re.fullmatch(r"[a-f0-9]{32}", invocation)
+                and invocation != "0" * 32):
+            return None
+        before = identity(pid)
+        if before is None:
+            return None
+        groups = GROUPS if require_idle else GROUPS[:1]
+        if require_idle:
+            for group, fields in zip(GROUPS[1:], games):
+                if (fields["LoadState"] not in ("not-found", "loaded") or
+                        fields["ActiveState"] not in ("inactive", "failed") or
+                        fields.get("MainPID", "0") != "0" or fields.get("Job", "") not in NO_JOB
+                        or fields.get("ControlGroup", "") not in ("", group)):
+                    return None
         members = processes(groups)
-        return ("kodi.bin" in members[groups[0]] and not any(members[g] for g in groups[1:])
-                and unit_states() == snapshot)
+        if (pid not in {member for member, _ in members[groups[0]]}
+                or not any(exe == "kodi.bin" for _, exe in members[groups[0]])
+                or any(members[group] for group in groups[1:])
+                or unit_states() != snapshot or identity(pid) != before):
+            return None
+        return invocation
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
-        return False
+        return None
+
+
+def kodi_instance():
+    return _kodi_proof(False, _unit_states, _processes, q.process_identity)
+
+
+def recovery_safe(unit_states=_unit_states, processes=_processes, identity=q.process_identity):
+    """Return the restored Kodi invocation only when gaming cgroups are empty."""
+    return _kodi_proof(True, unit_states, processes, identity)
 
 
 def assess(root, session, clock):
@@ -128,11 +156,14 @@ def assess(root, session, clock):
     critical = any(r["classification"] == "CRITICAL_BLOCKER" for r in records)
     expired = now - session["started"] >= DEADLINE
     return {"result": "BLOCKED" if critical or expired else "DRAINING",
-            "reason": "CRITICAL_WORK" if critical else ("DRAIN_DEADLINE" if expired else "ACTIVE_LEASE"),
+            "reason": ("CRITICAL_WORK" if critical else
+                       ("FUSE_CHILD_STILL_ACTIVE" if expired and any(
+                           record["reason"] == "FUSE_CHILD_STILL_ACTIVE" for record in records) else
+                        ("DRAIN_DEADLINE" if expired else "ACTIVE_LEASE"))),
             "blockers": records}
 
 
-def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_safe):
+def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_safe, instance=kodi_instance):
     validate(req)
     boot_id = boot.read_text().strip()
     op, sid = req["operation"], req.get("session_id")
@@ -146,15 +177,16 @@ def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_saf
     # Read-only external proof must not hold the admission lock. A confirm/release
     # race is fenced by re-reading the session under admission below.
     proof_started = clock() if op in ("release", "reconcile") else None
-    externally_safe = safe() if proof_started is not None else False
+    restored = safe() if proof_started is not None else None
+    original = instance() if op == "confirm_gaming" else None
     try:
         with q._lock("admission", fcntl.LOCK_EX | fcntl.LOCK_NB, root):
-            return dispatch(req, response, root, clock, proof_started if externally_safe else None)
+            return dispatch(req, response, root, clock, proof_started, restored, original)
     except BlockingIOError:
         return {**response, "result": "BLOCKED", "reason": "ADMISSION_BUSY"}
 
 
-def dispatch(req, response, root, clock, proof_started):
+def dispatch(req, response, root, clock, proof_started, restored, original):
     op, sid = req["operation"], req.get("session_id")
     session = q.read_state(root, SESSION)
     active = session is not None and session["mode"] != "NORMAL"
@@ -168,11 +200,14 @@ def dispatch(req, response, root, clock, proof_started):
     retired = q.read_state(root, retired_name)
     if active and session["boot_id"] != response["boot_id"]:
         return {**response, "result": "BLOCKED", "reason": "SESSION_BOOT_UNVERIFIED"}
-    if (retired is not None and not (active and session["id"] == sid
-                                     and op in ("cancel", "release", "reconcile"))):
-        if op in ("cancel", "release", "reconcile"):
+    if retired is not None:
+        if active and session["id"] == sid:
+            if op not in ("cancel", "release", "reconcile"):
+                return {**response, "result": "BLOCKED", "reason": "RETIREMENT_PENDING"}
+        elif op in ("cancel", "release", "reconcile"):
             return {**response, "result": retired["result"]}
-        return {**response, "reason": "SESSION_RETIRED"}
+        else:
+            return {**response, "reason": "SESSION_RETIRED"}
     if active and session["id"] != sid:
         return {**response, "reason": "SESSION_OWNED"}
     if op == "prepare_gaming":
@@ -195,7 +230,8 @@ def dispatch(req, response, root, clock, proof_started):
         return {**response, "reason": "SESSION_UNKNOWN"}
     if op in ("release", "reconcile", "cancel"):
         confirmed = session["mode"] == "GAMING"
-        if confirmed and (op == "cancel" or proof_started is None or proof_started < session["confirmed_at"]):
+        if confirmed and (op == "cancel" or not restored or not session.get("kodi_invocation")
+                          or restored == session["kodi_invocation"] or proof_started < session["confirmed_at"]):
             return {**response, "result": "BLOCKED", "reason": "RECOVERY_UNVERIFIED"}
         if not confirmed and op == "release":
             return {**response, "reason": "SESSION_NOT_CONFIRMED"}
@@ -207,14 +243,24 @@ def dispatch(req, response, root, clock, proof_started):
         return {**response, "result": "CONFIRMED"}
     outcome = assess(root, session, clock)
     if op == "confirm_gaming" and outcome["result"] == "READY":
+        if not original:
+            return {**response, "result": "BLOCKED", "reason": "KODI_INSTANCE_UNVERIFIED"}
         try:
             with q.service(root):
                 return {**response, "result": "BLOCKED", "reason": "CLOUD_SERVICE_UNVERIFIED"}
         except BlockingIOError:
             pass
-        q.write_state(root, SESSION, {**session, "mode": "GAMING", "confirmed_at": clock()})
+        q.write_state(root, SESSION, {**session, "mode": "GAMING", "confirmed_at": clock(),
+                                      "kodi_invocation": original})
         return {**response, "mode": "GAMING", "result": "CONFIRMED"}
     return {**response, **outcome}
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON fields")
+    return fields
 
 
 def main():
@@ -225,7 +271,7 @@ def main():
         payload = sys.stdin.buffer.read(8193)
         if len(payload) > 8192:
             raise ValueError
-        result = command(json.loads(payload))
+        result = command(json.loads(payload, object_pairs_hook=_unique_fields))
     except (ValueError, TypeError):
         result = {"version": 1, "mode": None, "result": "ERROR", "reason": "INVALID_REQUEST_OR_STATE"}
     except (OSError, RuntimeError, KeyError):

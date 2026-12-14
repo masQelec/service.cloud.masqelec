@@ -347,13 +347,15 @@ def copy_selected_remote_files_with_progress(
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    start_new_session=True
+                    start_new_session=True,
+                    **quiesce.child_options(),
                 )
             except Exception as e:
                 log_utils.write_log(f"[rclone copy list] error lanzando rclone: {e}", "ERROR", module="RCLONE")
                 break
 
             try:
+                quiesce.child_started(proc)
                 deadline = time.monotonic() + RCLONE_TIMEOUT
                 last_local = 0
 
@@ -404,6 +406,7 @@ def copy_selected_remote_files_with_progress(
             finally:
                 if proc.poll() is None:
                     _terminate_proc_tree(proc, name="rclone(copyto)")
+                quiesce.child_finished(proc)
 
             if success:
                 break
@@ -482,7 +485,7 @@ def sync_remote_dir(remote: str,
             time.sleep(RCLONE_BACKOFF_BASE * (2 ** (attempt - 2)))
         try:
             log_utils.write_log(f"Sincronización: intento {attempt}/{RCLONE_RETRIES}.", "DEBUG", module="RCLONE")
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT)
+            proc = quiesce.run_child(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT)
             rc = proc.returncode
             out = proc.stdout.decode("utf-8", "ignore")
             err = proc.stderr.decode("utf-8", "ignore")
@@ -545,7 +548,7 @@ def copy_remote_to_tmp_then_move(remote: str, remote_path: str, final_dir: str) 
                 # Paso 1 (remoto -> tmp_dir)
                 log_utils.write_log(f"Descarga: intento {attempt}/{RCLONE_RETRIES}.", "DEBUG", module="RCLONE")
 
-                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT)
+                proc = quiesce.run_child(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=RCLONE_TIMEOUT)
                 if proc.returncode == 0:
                     if os.path.exists(tmp_file) and os.path.getsize(tmp_file) > 0:
                         # Paso 2 (tmp_file -> final_dir)
