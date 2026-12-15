@@ -237,3 +237,104 @@ manifiesto ni otra firma. La generación y el identificador de
 recurso siguen siendo parámetros del verificador local. El IPC
 publicado gaming-v1 conserva sus mensajes.
 [Decisiones R00-G2](../GAMING_PORTS_HANDOFF.md#c08-g--aceptación-de-r00-g2-y-chocolate-doom).
+
+## C12 · Ciclo operativo y traspaso a EmuELEC
+
+C12 continúa en `feature/gamingcloud-integration` desde
+`151d30450b27e4baed1340c45f153d527f305a92`. El entrypoint existente
+`python3 -m lib.cloud_daemon` acepta `--gaming-catalog-config RUTA`
+cuando el backend C05-B está seleccionado. Sin esa opción mantiene su
+comportamiento anterior. El proceso de Kodi conserva su catálogo multimedia.
+Gaming usa dos trabajos del mismo planificador persistente,
+`gaming_catalog_publish` y `gaming_catalog_sync`, con bloqueo por trabajo.
+El socket del daemon sigue atendiendo consultas mientras se ejecutan.
+El registro de admisión Gaming v1 impide comenzar en DRAINING o GAMING.
+Una pausa detiene las siguientes peticiones y difiere el trabajo hasta que
+reabra la admisión. La petición en curso tiene su propio timeout y conserva
+el registro activo hasta terminar. Se mantienen los reintentos y el último
+catálogo válido ante desconexiones o generaciones rechazadas.
+
+El perfil privado del daemon necesita Python con `jsonschema`, los esquemas
+de este directorio y OpenSSL Ed25519. El fichero de configuración local debe
+tener modo 0600 y pertenecer al usuario del daemon. Su directorio debe tener
+modo 0700. Los campos comunes son `role` (`MASTER` o `CLIENT`), `branch`,
+`library_id` y `public_keys` (mapa de ID a fichero PEM público fijado).
+`read_token` es opcional, privado y exclusivo del canal. MASTER añade
+`inbox`, `spool`, `baseline` y uno de `journal_root` o
+`confirmed_export`. Las rutas relativas se resuelven desde la configuración.
+`publish_token` solo se admite para MASTER en `lab/gaming-catalog-v2`.
+El token permanece en el perfil local. La configuración, el uso de
+credenciales y la selección física del backend siguen pendientes.
+
+### Cierre editorial MASTER
+
+1. Ubuntu sigue siendo el único escritor de OneDrive. El publicador consume
+   confirmaciones del journal o una exportación completa desde el cursor de
+   la base, recibida por un canal administrativo de confianza. La exportación
+   es un fichero privado independiente de GitHub y se reemplaza atómicamente.
+   El comando no interroga a OneDrive ni vuelve a escanear la biblioteca.
+
+   ```sh
+   python3 -m lib.gaming_catalog_runtime \
+     --journal-root "$GAMING_JOURNAL_ROOT" --baseline "$GAMING_BASELINE" \
+     --output "$GAMING_CONFIRMED_EXPORT"
+   ```
+
+2. EmulationStation MASTER termina los scrapes de altas y modificaciones.
+   Su exportador deposita en staging una instantánea editorial completa
+   `editorial.json`, con `schema: 1`, `inventory_generation` (hash
+   completo de la base), `inventory_revision` (cursor Ubuntu), `revision`,
+   `updated_at` (UTC), `key_id`, `platforms` y `retired_systems`.
+   Cada plataforma contiene `games`, `resources`, `retired_games` del
+   esquema v2 existente. Las imágenes nuevas y los manifiestos del productor
+   usan sus rutas GitHub relativas dentro de ese staging. El exportador
+   cierra y sincroniza los ficheros, renombra el directorio a
+   `generations/<SHA256 de editorial.json>/` y reemplaza atómicamente
+   `ready.json` por `{"schema":1,"sha256":"<SHA256>"}`. El directorio
+   queda inmutable. El marcador es la última escritura y el único disparador
+   editorial. Cloud no abre un gamelist que siga escribiéndose.
+3. Cloud coteja el cursor con una secuencia contigua de confirmaciones.
+   Valida SHA-256 y tamaño de todos los recursos obligatorios. Solo admite
+   retiradas de juegos respaldadas por la baja confirmada de su recurso
+   principal, disco o script y por las reglas de tombstones del contrato.
+   Un inventario inaccesible deja la tarea pendiente. La generación
+   `0b16f1f28827` y las entradas pendientes conservan su estado.
+   `Cloud-Gaming-C10` queda fuera de las raíces de videojuegos.
+4. Cloud prepara `spool/<SHA256>.json`. El firmante autorizado deposita
+   atómicamente `spool/<SHA256>.sig.json` con el sobre Ed25519 existente
+   sobre el prefijo de dominio más esos bytes exactos. La clave privada
+   permanece fuera del daemon y de GitHub. Cloud verifica el sobre y vuelve
+   a cotejar el cierre y el inventario antes de publicar y activar. Las
+   propuestas firmadas deben completarse con sus bytes originales si ya
+   subieron objetos inmutables. Una sustitución editorial debe reservar otra
+   revisión y evitar reutilizar rutas ZIP inmutables (por ejemplo, con
+   fecha UTC nueva).
+5. La publicación escribe primero los ZIP, imágenes nuevas y manifiestos
+   Ports que falten, confirma los bytes y publica el sobre. Cambia
+   `gaming/manifest.json` al final mediante compare-and-swap. El transporte
+   admite `gaming/ports/<id>/<versión>/<ng|ne>.json`. Un manifiesto del
+   productor sigue usando `schema_version=1`. El ZIP firmado fija sus bytes
+   y hash. La ABI, los binarios y los recursos de ejecución pasan por el
+   verificador existente al preparar el lanzamiento. Los manifiestos de
+   laboratorio bloqueados para producción permanecen en el canal de laboratorio.
+
+### Lectura y cambio de generación
+
+MASTER y CLIENTES consultan el manifiesto por HTTPS y almacenan únicamente
+ZIP, imágenes y manifiestos Ports que falten o hayan cambiado. La revisión
+aceptada nunca retrocede. La activación cambia el puntero local
+`gaming-catalog-v2/state.json` después de validar la generación. El
+rollback explícito mediante `LocalCatalog.rollback(transport_ports=True)`
+revalida el catálogo local firmado y conserva la marca monotónica.
+
+EmuELEC debe proyectar `gamelist.xml` e imágenes desde `verified_view()`
+en una generación local de solo lectura y conservar favoritos, partidas y
+configuración fuera del árbol generado. Puede observar el cambio de
+generación y aplicar su mecanismo soportado de recarga al terminar una
+sesión. Al seleccionar, fija el hash y usa `verified_game()` o
+`verified_port_manifest()` con la generación esperada. La búsqueda y las
+imágenes locales siguen disponibles offline. LOCAL y USB conservan sus
+propias raíces. CLIENTES no ejecutan scraping. Se mantienen Gaming v1,
+`CLOUD_RESOURCE_UNVERIFIED` y la política sin previews de vídeo. El
+exportador MASTER y la recarga real de EmulationStation requieren el
+traspaso a EmuELEC. No se requieren llamadas privadas entre addons.

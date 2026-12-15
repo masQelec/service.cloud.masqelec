@@ -18,7 +18,7 @@ import zipfile
 
 from . import catalog_workspace, firmware_signature, persistent_scheduler
 from .gaming_discs import disc_dependencies
-from .gaming_producer import validate_binding
+from .gaming_producer import MAX_MANIFEST, bound_manifest, validate_binding
 from .gaming_ranges import range_descriptor
 from .gaming_resources import relative_path
 from .rclone_two_mount_journal import _private_dir, _sync, locked
@@ -254,6 +254,26 @@ def catalogs_and_media(contract, manifest, packages, previous_catalogs=None):
     return catalogs, media
 
 
+def producer_objects(catalogs):
+    for platform in catalogs.values():
+        for game_id, game in platform["games"].items():
+            binding = game.get("producer")
+            if binding:
+                for arch, descriptor in binding["manifests"].items():
+                    yield game_id, binding, arch, descriptor
+
+
+def read_publication(contract, transport):
+    raw = transport.read(MANIFEST, MANIFEST_LIMIT)
+    if raw is None:
+        return None, {}
+    candidate = contract.manifest(raw)
+    manifest = contract.authenticate(raw, fetch(transport, signature_path(candidate), 1024))
+    platforms, _ = catalogs_and_media(
+        contract, manifest, lambda p: fetch(transport, p["path"], PACKAGE_LIMIT))
+    return manifest, platforms
+
+
 def check_media(raw, descriptor):
     checked_bytes(raw, descriptor["bytes"], descriptor["sha256"], MEDIA_LIMIT)
     kind = descriptor["type"]
@@ -274,7 +294,7 @@ def fetch(transport, path, limit):
     return raw
 
 
-def publish(contract, transport, raw, envelope, objects):
+def publish(contract, transport, raw, envelope, objects, *, transport_ports=False, before_commit=lambda: None):
     """Publish immutable objects, then CAS the manifest.
 
     Transport.read(path, maximum) distinguishes absence (None) from errors.
@@ -311,7 +331,7 @@ def publish(contract, transport, raw, envelope, objects):
             return read_package(package)
         return objects[path]
 
-    _, media = catalogs_and_media(contract, current, package_bytes, old_catalogs)
+    platforms, media = catalogs_and_media(contract, current, package_bytes, old_catalogs)
     changed = {}
     for entry in current["systems"].values():
         if entry["state"] == "active":
@@ -323,6 +343,19 @@ def publish(contract, transport, raw, envelope, objects):
             changed[path] = check_media(objects[path], descriptor)
         elif old_media[path] != descriptor:
             raise ValueError("Gaming media metadata changed under a fixed hash")
+    if transport_ports:
+        previous_ports = {item["path"]: item for _, _, _, item in producer_objects(old_catalogs)}
+        for game_id, binding, arch, item in producer_objects(platforms):
+            path = item["path"]
+            if path in previous_ports:
+                if item != previous_ports[path]:
+                    raise ValueError("Producer version must be immutable")
+                data = fetch(transport, path, MAX_MANIFEST)
+            else:
+                data = objects[path]
+                changed[path] = data
+            bound_manifest(game_id, binding, arch, data)
+    before_commit()
     for path, data in changed.items():
         transport.put_immutable(path, data)
         if fetch(transport, path, len(data)) != data:
@@ -331,6 +364,7 @@ def publish(contract, transport, raw, envelope, objects):
     transport.put_immutable(sig_path, envelope)
     if fetch(transport, sig_path, 1024) != envelope:
         raise ValueError("Gaming signature readback")
+    before_commit()
     if not transport.compare_and_swap(MANIFEST, previous_raw, raw):
         raise ValueError("Concurrent Gaming publisher")
     return "PUBLISHED"
@@ -389,7 +423,19 @@ class LocalCatalog:
             self.save(target, checked_bytes(raw, descriptor["bytes"], descriptor["sha256"], PACKAGE_LIMIT))
             return raw
 
-    def sync(self, transport):
+    def producer_manifests(self, platforms, transport=None):
+        for game_id, binding, arch, item in producer_objects(platforms):
+            target = self.path("producer", item["sha256"])
+            try:
+                bound_manifest(game_id, binding, arch, target.read_bytes())
+            except (FileNotFoundError, ValueError):
+                if transport is None:
+                    raise
+                data = fetch(transport, item["path"], MAX_MANIFEST)
+                bound_manifest(game_id, binding, arch, data)
+                self.save(target, data)
+
+    def sync(self, transport, *, transport_ports=False, before_activate=lambda: None):
         with self.lock():
             state = self.state()
             raw = fetch(transport, MANIFEST, MANIFEST_LIMIT)
@@ -401,6 +447,11 @@ class LocalCatalog:
                     envelope = fetch(transport, signature_path(candidate), 1024)
                     self.contract.authenticate(raw, envelope)
                     self.save(target, envelope)
+                if transport_ports and not self.path("ports-ready", sha).exists():
+                    current = self._authenticate_generation(sha)
+                    platforms, _ = catalogs_and_media(self.contract, current, self.package)
+                    self.producer_manifests(platforms, transport)
+                    self.save(self.path("ports-ready", sha), b"1")
                 return "UNCHANGED"
             candidate = self.contract.manifest(raw)
             envelope = fetch(transport, signature_path(candidate), 1024)
@@ -410,7 +461,10 @@ class LocalCatalog:
                 previous = self.load_manifest(state["accepted"])
                 old_catalogs, _ = catalogs_and_media(self.contract, previous, self.package)
             transition(previous, current)
-            _, media = catalogs_and_media(self.contract, current, lambda p: self.package(p, transport), old_catalogs)
+            platforms, media = catalogs_and_media(
+                self.contract, current, lambda p: self.package(p, transport), old_catalogs)
+            if transport_ports:
+                self.producer_manifests(platforms, transport)
             for path, descriptor in media.items():
                 target = self.path("image", descriptor["sha256"])
                 try:
@@ -420,6 +474,9 @@ class LocalCatalog:
             self.save(self.path("manifest", sha), raw)
             self.save(self.path("signature", sha), envelope)
             self.save(self.path("version", sha), version_stamp(raw, current))
+            if transport_ports:
+                self.save(self.path("ports-ready", sha), b"1")
+            before_activate()
             self.save(self.root / "state.json", encode({"active": sha, "accepted": sha, "previous": state["active"]}))
             return "ACTIVATED"
 
@@ -469,13 +526,23 @@ class LocalCatalog:
                 raise ValueError("Gaming selection is unavailable")
             return catalog["games"][game_id], catalog["resources"]
 
-    def rollback(self):
+    def verified_port_manifest(self, game_id, arch, *, expected_generation):
+        game, _ = self.verified_game("ports", game_id, expected_generation=expected_generation)
+        binding = game["producer"]
+        descriptor = binding["manifests"][arch]
+        raw = self.path("producer", descriptor["sha256"]).read_bytes()
+        bound_manifest(game_id, binding, arch, raw)
+        return raw
+
+    def rollback(self, *, transport_ports=False):
         with self.lock():
             state = self.state()
             if state["previous"] is None:
                 return False
             previous = self._authenticate_generation(state["previous"])
-            _, media = catalogs_and_media(self.contract, previous, self.package)
+            platforms, media = catalogs_and_media(self.contract, previous, self.package)
+            if transport_ports:
+                self.producer_manifests(platforms)
             for item in media.values():
                 check_media(self.path("image", item["sha256"]).read_bytes(), item)
             state["active"], state["previous"] = state["previous"], state["active"]
@@ -483,14 +550,17 @@ class LocalCatalog:
             return True
 
 
-def scheduled_catalog(schedule, job, interval, config, action):
+def scheduled_catalog(schedule, job, interval, config, action, **policy):
     """One C04/C05 task name per role; callers retain the existing ownership gate."""
     if job not in ("publish", "sync"):
         raise ValueError("Unknown Gaming catalogue job")
 
     def run():
         try:
-            return action() in ("PUBLISHED", "ACTIVATED", "UNCHANGED")
+            result = action()
+            if isinstance(result, persistent_scheduler.Deferred):
+                return result
+            return result in ("PUBLISHED", "ACTIVATED", "UNCHANGED")
         except OSError:
             return persistent_scheduler.Deferred("gaming_transport_unavailable")
-    return schedule.run("gaming_catalog_" + job, interval, config, run)
+    return schedule.run("gaming_catalog_" + job, interval, config, run, **policy)

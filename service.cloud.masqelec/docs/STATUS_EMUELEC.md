@@ -503,3 +503,12 @@ aplazados OAuth real, benchmark OneDrive y ventanas físicas.
 El repositorio de distribución permanece separado. Su stash
 de playlist y el WIP PVR de `21` se conservan. Se mantienen
 las ramas de origen y los worktrees existentes.
+
+## C12 · Catálogo operativo
+
+Cloud integra comprobación, publicación y consumo en el daemon C05-B con
+activación explícita. EmuELEC debe implementar el cierre editorial de MASTER
+y la recarga local entre sesiones según el
+[traspaso del catálogo v2](catalog-v2-draft/README.md#c12--ciclo-operativo-y-traspaso-a-emuelec).
+Referencia del addon EmuELEC `71826a133ee7435014d4d3818498a771724a8fc6`.
+Las pruebas operativas fueron locales y el IPC Gaming v1 se conserva.

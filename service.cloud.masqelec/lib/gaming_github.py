@@ -9,6 +9,7 @@ API = "https://api.github.com/repos/masQelec/cloud.masqelec/contents/"
 CONTENT_PATH = re.compile(
     r"gaming/(?:manifest\.json|catalogs/signatures/r[0-9]+\.json|"
     r"catalogs/[a-z0-9_-]+/[a-z0-9_-]+_[0-9]{8}_r[0-9]+\.zip|"
+    r"ports/[A-Za-z0-9_-]{1,48}/[0-9][A-Za-z0-9._-]{0,62}/(?:ng|ne)\.json|"
     r"media/sha256/[a-f0-9]{2}/[a-f0-9]{64})"
 )
 RAW = "application/vnd.github.raw+json"

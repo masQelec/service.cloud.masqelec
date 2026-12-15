@@ -1,5 +1,6 @@
 """C05-B headless worker. The v1 controller owns gaming and recovery."""
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import signal
@@ -107,7 +108,7 @@ def listener(root):
 
 class Daemon:
     def __init__(self, path, root, boot, version, *, observe=storage_observation.read,
-                 log=lambda message: print(message, flush=True), recovery_factory=None):
+                 log=lambda message: print(message, flush=True), recovery_factory=None, catalog_factory=None):
         self.root = root
         self.boot = boot
         self.observe = observe
@@ -121,6 +122,10 @@ class Daemon:
         self.ticks = 0
         self.recovery_factory = recovery_factory
         self.recovery = None
+        self.catalog_factory = catalog_factory
+        self.catalog = None
+        self.catalog_pool = None
+        self.catalog_job = None
 
     def snapshot(self):
         offline = None
@@ -140,7 +145,7 @@ class Daemon:
         record_gaming_return(self.schedule, self.root)
         if status["mode"] == "NORMAL":
             # Only re-evaluate whether lightweight prerequisites recovered.
-            # Actual mount/token recovery and every network transfer stay in Kodi.
+            # This observation remains independent of the catalogue jobs.
             def ready():
                 if self.observation["route"] == "UNAVAILABLE":
                     return persistent_scheduler.Deferred("no_route")
@@ -153,6 +158,18 @@ class Daemon:
             self.schedule.run("offline_readiness", 300, readiness, ready, cooldown=0)
             if self.recovery is not None:
                 self.recovery.tick(route=self.observation["route"] == "AVAILABLE")
+        if self.catalog_job is not None and self.catalog_job.done():
+            error = self.catalog_job.exception()
+            if error is not None:
+                self.log(f"cloud-backend catalog worker failed ({type(error).__name__})")
+            self.catalog_job = None
+        if status["mode"] == "NORMAL" and self.catalog is not None and self.catalog_job is None:
+            action = self.catalog.tick
+            if self.catalog_pool is None:
+                action(self.schedule, offline=status["offline"] is True)
+            else:
+                self.catalog_job = self.catalog_pool.submit(
+                    action, self.schedule, offline=status["offline"] is True)
         summary = (status["mode"], status["offline"], self.observation["presence"])
         if summary != self.last:
             self.log(f"cloud-backend mode={summary[0]} offline={summary[1]} mounts={summary[2]}")
@@ -177,7 +194,10 @@ class Daemon:
             self.schedule = persistent_scheduler.Schedule(self.path, self.boot, process, self.version, owner="daemon")
             if self.recovery_factory is not None:
                 self.recovery = self.recovery_factory(self.schedule, owner)
-            with listener(self.root) as server:
+            if self.catalog_factory is not None:
+                self.catalog = self.catalog_factory(lambda: self.stopping)
+            pool = ThreadPoolExecutor(max_workers=1) if self.catalog is not None else nullcontext()
+            with pool as self.catalog_pool, listener(self.root) as server:
                 self.log(f"cloud-backend start={self.schedule.start}")
                 due = 0
                 while not self.stopping:
@@ -220,6 +240,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--runtime", default=quiesce.ROOT, type=Path)
+    parser.add_argument("--gaming-catalog-config", type=Path)
     parser.add_argument("--select", choices=(backend_owner.ADDON, backend_owner.DAEMON))
     args = parser.parse_args()
     path = backend_owner.schedule_path(args.profile)
@@ -227,7 +248,12 @@ def main():
         backend_owner.select(path, args.select, args.runtime)
         return
     version = ET.parse(Path(__file__).resolve().parents[1] / "addon.xml").getroot().attrib["version"]
-    worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version)
+    def catalog_factory(stopping):
+        from .gaming_catalog_runtime import configured
+        return configured(args.runtime, args.profile, args.gaming_catalog_config, stopping)
+
+    worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version,
+                    catalog_factory=catalog_factory if args.gaming_catalog_config else None)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(worker, "stopping", True))
     worker.serve()

@@ -53,6 +53,18 @@ def exact_json(raw):
     return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=reject_constant)
 
 
+def bound_manifest(game_id, binding, arch, raw):
+    descriptor = binding["manifests"][arch]
+    check_bytes(raw, descriptor["bytes"], descriptor["sha256"], MAX_MANIFEST)
+    manifest = exact_json(raw)
+    if (not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int
+            or manifest["schema_version"] != 1
+            or (manifest.get("id"), manifest.get("version"), manifest.get("architecture"))
+            != (game_id, binding["version"], arch)):
+        raise ValueError(BLOCKED)
+    return manifest
+
+
 def verify_elf(raw, arch):
     if len(raw) < 64 or raw[:4] != b"\x7fELF" or raw[5] != 1:
         raise ValueError(BLOCKED)
@@ -85,11 +97,8 @@ def resolve_port(catalog, game_id, arch, generation, read_manifest, read_technic
     if descriptor is None:
         raise ValueError(BLOCKED)
     raw = read_manifest(descriptor["path"], descriptor["bytes"])
-    check_bytes(raw, descriptor["bytes"], descriptor["sha256"], MAX_MANIFEST)
-    manifest = exact_json(raw)
-    if (type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1
-            or (manifest.get("id"), manifest.get("version"), manifest.get("architecture"), manifest.get("engine"))
-            != (game_id, binding["version"], arch, "native-sdl2")
+    manifest = bound_manifest(game_id, binding, arch, raw)
+    if (manifest.get("engine") != "native-sdl2"
             or manifest.get("publication") != ("blocked" if laboratory is True else "approved")
             or launch["bios"]):
         raise ValueError(BLOCKED)

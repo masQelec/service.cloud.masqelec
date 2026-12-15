@@ -194,3 +194,17 @@ retorno a Kodi. Si el lector queda en EIO, cerrar la sesión
 antes de reabrir rangos. Mantener IPC v1 y
 `CLOUD_RESOURCE_UNVERIFIED` antes de acreditar el objetivo.
 [Resultados y recuperación](CLOUD_GAMING_ARCHITECTURE.md#13-c09--tráfico-verificación-y-recuperación).
+
+## C12 · Transporte de manifiestos
+
+Cloud prepara un catálogo local firmado con los manifiestos schema_version=1
+NG/NE de 2048 y Chocolate Doom, los ZIP y las carátulas. El enlace firmado
+cubre SHA-256 y tamaño para `gaming/ports/<id>/<versión>/<ng|ne>.json`.
+Los metadatos de laboratorio siguen marcados como bloqueados por el
+productor. El WAD Freedoom permanece como referencia compartida en el catálogo.
+Productor inspeccionado `f678ae8564010cf483b5abcaf791de02d314316b`.
+Cave Story R01-P3 usa NXEngine Libretro y permanece
+`blocked-experimental` con activos originales sujetos a comprobación.
+Su entrega todavía carece de compatibilidad operativa con el resolutor
+actual. El [ciclo C12](catalog-v2-draft/README.md#c12--ciclo-operativo-y-traspaso-a-emuelec)
+define el orden de publicación y activación.

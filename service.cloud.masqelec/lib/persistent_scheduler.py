@@ -155,10 +155,11 @@ class Schedule:
         return {"boot": self.boot, "mono": self.clock(), "wall": self.wall()}
 
     def run(self, name, interval, config, action, *, once_per_boot=False,
-            cooldown=10, initial_delay=0, retry_min=30, pending_only=False):
+            cooldown=10, initial_delay=0, retry_min=30, pending_only=False, independent=False):
         """Return SUCCESS, PENDING, NOT_DUE or BUSY; only True certifies success."""
         try:
-            with self.lock("dispatch.lock"):
+            dispatch = name + ".dispatch.lock" if independent else "dispatch.lock"
+            with self.lock(dispatch):
                 with self.edit() as state:
                     tasks = state.setdefault("tasks", {})
                     previous = tasks.get(name)
