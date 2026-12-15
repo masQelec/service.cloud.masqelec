@@ -126,10 +126,12 @@ se acredite la conexión efectiva, CLOUD sigue en `CLOUD_RESOURCE_UNVERIFIED`.
   verifica en el volumen real antes de descargar. La deduplicación por
   hash reduce uso físico. Una instancia comparte el límite de admisión
   y la caché serializa las mutaciones. El rechazo temprano permite
-  ajustar la política sin dividir juegos ni ignorar dependencias. Los
-  topes de arrays del borrador firmado siguen vigentes para lectores de
-  ese formato. Ampliarlos requiere anunciar una revisión compatible del
-  catálogo y conservar los paquetes que entiendan los lectores previos.
+  ajustar la política sin dividir juegos ni ignorar dependencias. El
+  borrador v2 sin publicar retira el tope de 64 de las listas de
+  lanzamiento y conserva los límites de tamaño y cardinalidad del
+  paquete completo. Los fixtures anteriores siguen validados. Antes de
+  publicar una lista que supere 64 entradas, comprobar que el consumidor
+  anuncia el esquema actualizado y la capacidad del preparador v2.
 - `launch.discs` fija el orden de los discos. El prototipo prepara CHD,
   ISO y PBP autocontenidos con sus BIOS y genera `launch.m3u` en staging,
   con rutas relativas a la vista privada, en orden firmado. Un motor con

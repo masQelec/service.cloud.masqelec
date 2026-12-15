@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, mock_open, patch
 
 from lib.gaming_cache import CacheSpaceError, GamingCache
 from lib.gaming_inventory import InventoryJournal, RemoteProof
@@ -156,6 +156,17 @@ class UbuntuStopTests(unittest.TestCase):
 
 
 class UbuntuRecoveryTests(unittest.TestCase):
+    def test_recognizes_native_and_hashed_crypt_fuse_sources(self):
+        def mounted(kind, source):
+            line = f"42 11 0:44 / {gaming_ubuntu_mount.MOUNT} rw - {kind} {source} rw\n"
+            with patch.object(Path, "open", mock_open(read_data=line)):
+                return gaming_ubuntu_mount.mount_present(require_rclone=True)
+
+        self.assertTrue(mounted("fuse.rclone", "gaming_crypt:"))
+        self.assertTrue(mounted("fuse.rclone", "gaming_crypt{CRxLd}:"))
+        self.assertFalse(mounted("fuse.rclone", "other{CRxLd}:"))
+        self.assertFalse(mounted("fuse.example", "gaming_crypt:"))
+
     def test_metadata_distinguishes_pending_clean_and_unknown(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory)

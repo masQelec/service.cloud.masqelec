@@ -2,6 +2,7 @@
 import base64
 from copy import deepcopy
 from importlib.util import find_spec
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
@@ -138,6 +139,25 @@ class CatalogV2Tests(unittest.TestCase):
             self.client.verified_selection(system, game)
         self.assertEqual("UNCHANGED", self.client.sync(self.remote))
         self.assertTrue(signature.exists())
+
+    def test_signed_catalog_can_describe_more_than_64_required_resources(self):
+        manifest, objects = self.artifacts[1]
+        package = manifest["systems"]["psx"]["package"]
+        with zipfile.ZipFile(BytesIO(objects[package["path"]])) as archive:
+            platform = catalog.decode(archive.read("catalog.json"))
+        selection = platform["games"]["two-disc"]["launch"]
+        template = platform["resources"][selection["discs"][0]]
+        for index in range(65):
+            key = f"additional-{index}"
+            selection["discs"].append(key)
+            platform["resources"][key] = {**template, "path": f"roms/psx/demo/{key}.chd"}
+        compressed = catalog.build_zip(platform)
+        package.update(bytes=len(compressed), sha256=catalog.digest(compressed))
+        objects[package["path"]] = compressed
+        self.assertEqual(self.push(1), "PUBLISHED")
+        self.assertEqual(self.client.sync(self.remote), "ACTIVATED")
+        launch, _ = self.client.verified_selection("psx", "two-disc")
+        self.assertEqual(67, len(launch["discs"]))
 
     def test_publisher_changes_only_nes_and_client_fetches_only_changed_objects(self):
         self.assertEqual(self.push(1), "PUBLISHED")

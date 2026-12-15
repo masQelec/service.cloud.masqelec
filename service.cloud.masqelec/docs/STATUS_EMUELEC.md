@@ -330,7 +330,7 @@ cifrado, compilaciones ni pruebas de decodificador.
   FUSE durante la recuperación VFS. Se amplió el plazo a 3 h mediante un
   ajuste reversible del servicio de usuario. La recarga se hizo durante
   una espera automática sin PID y el intento siguiente superó los 90 s
-  manteniendo el PID. El candidato permanente distingue recuperación,
+  manteniendo el PID y recuperó FUSE sin reinicio manual. El candidato permanente distingue recuperación,
   espera de FUSE y fallo y superó pruebas aisladas de systemd y FUSE.
   [Operación y criterio de cierre](GAMING_UBUNTU_MOUNT.md#c07-a7--recuperación-tras-un-cuelgue).
 - **Contrato v2 LAB.** Selección asociada a la generación firmada y cupos
@@ -342,6 +342,6 @@ cifrado, compilaciones ni pruebas de decodificador.
   CLIENTES. Faltan identidad, invitación y consentimiento lectores. La
   publicación documental está preparada localmente. [Preflight](GAMING_READER_PREFLIGHT.md#c07-a7--puertas-separadas-para-master-y-clientes).
 - **Verificación.** Base `d8be19b` y 28 resultados previos acreditados.
-  Se ejecutaron 16 comprobaciones dirigidas, seis nuevas y diez de la
+  Pasaron 19 comprobaciones dirigidas, ocho nuevas y once de la
   superficie modificada, más dos ensayos aislados de systemd. Los 38
   artefactos R02 y 13 evidencias R12 se reutilizaron sin compilación.

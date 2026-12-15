@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import stat
@@ -49,7 +50,13 @@ def mount_present(*, require_rclone=False):
         for line in stream:
             fields, _, filesystem = line.partition(" - ")
             if fields.split()[4] == str(MOUNT):
-                if not require_rclone or filesystem.split()[:2] == ["fuse.rclone", REMOTE]:
+                if not require_rclone:
+                    return True
+                kind, source, _ = filesystem.split(maxsplit=2)
+                # rclone can append an options hash to the backend name.
+                named_source = REMOTE.endswith(":") and re.fullmatch(
+                    re.escape(REMOTE[:-1]) + r"\{[A-Za-z0-9_-]+\}:", source)
+                if kind == "fuse.rclone" and (source == REMOTE or named_source):
                     return True
     return False
 
