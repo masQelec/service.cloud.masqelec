@@ -425,3 +425,14 @@ cifrado, compilaciones ni pruebas de decodificador.
 - El productor avanzó a `8e2aba2dc8d3083e80d9ec13be1eda3350df8526`.
   [Arquitectura](CLOUD_GAMING_ARCHITECTURE.md#10-c08--lectura-parcial-verificada) ·
   [2048](GAMING_PORTS_HANDOFF.md#c08--entrega-r00-g1-y-piloto-2048).
+
+## C08-D / C08-E / C08-F
+
+Laboratorio de lectura efectiva con RetroArch y PCSX NG/NE de C07,
+vista POSIX verificada, inyección de fallo durante el cambio de disco,
+save protegido y relanzamiento. 2048 usa el manifiesto productor y su
+núcleo local, sin reinstalación. Quedan pendientes el piloto lector
+OneDrive, el enlace al ciclo real del daemon y la ventana compartida
+MASTER NG. Se conserva `CLOUD_RESOURCE_UNVERIFIED` en la rama objetivo.
+[Arquitectura](CLOUD_GAMING_ARCHITECTURE.md#11-c08-def--bytes-consumidos-por-el-núcleo) ·
+[Preflight físico](GAMING_MASTER_PREFLIGHT.md#c08-f--ventana-reversible-ng).

@@ -83,17 +83,21 @@ def verify_descriptors(tree, descriptions):
     for path, signed in descriptions.items():
         with (tree / path).open("rb") as stream:
             raw = stream.read(MAX_DESCRIPTOR_BYTES + 1)
-        text = raw.decode("utf-8-sig").replace("\r\n", "\n")
-        if len(raw) > MAX_DESCRIPTOR_BYTES or any(char not in "\t\n" and
-                unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in text):
-            raise ValueError("Invalid Gaming disc descriptor text")
-        descriptor = PurePosixPath(path)
-        names = _references(descriptor, text)
-        resolved = []
-        for name in names:
-            if any(part in ("", "..") for part in name.split("/")):
-                raise ValueError("Unsafe relative disc reference")
-            resolved.append(relative_path(str(descriptor.parent / PurePosixPath(name))))
-        explicit = tuple(name for name in signed if PurePosixPath(name).suffix.lower() not in IMPLICIT_FILES)
-        if not resolved or tuple(dict.fromkeys(resolved)) != explicit:
-            raise ValueError("Disc descriptor differs from the signed references")
+        verify_descriptor(path, signed, raw)
+
+
+def verify_descriptor(path, signed, raw):
+    text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+    if len(raw) > MAX_DESCRIPTOR_BYTES or any(char not in "\t\n" and
+            unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") for char in text):
+        raise ValueError("Invalid Gaming disc descriptor text")
+    descriptor = PurePosixPath(path)
+    names = _references(descriptor, text)
+    resolved = []
+    for name in names:
+        if any(part in ("", "..") for part in name.split("/")):
+            raise ValueError("Unsafe relative disc reference")
+        resolved.append(relative_path(str(descriptor.parent / PurePosixPath(name))))
+    explicit = tuple(name for name in signed if PurePosixPath(name).suffix.lower() not in IMPLICIT_FILES)
+    if not resolved or tuple(dict.fromkeys(resolved)) != explicit:
+        raise ValueError("Disc descriptor differs from the signed references")

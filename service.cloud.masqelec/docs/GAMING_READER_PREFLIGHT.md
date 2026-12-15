@@ -276,3 +276,35 @@ comparar con el piloto Graph por IDs y descifrado crypt local descrito
 arriba. Una pasarela lectora queda como alternativa sujeta a autorización.
 [Backend OneDrive](https://rclone.org/onedrive/#can-not-access-shared-with-me-files) ·
 [Reconectar rclone](https://rclone.org/commands/rclone_config_reconnect/).
+
+## C08-D · Acceso directo y accesos directos
+
+El fichero de ensayo ya está preparado en
+`~/.local/state/masqelec-gaming/c07-a9-reader-pilot/reader-probe.bin`.
+Para cada lector Personal, el operador conserva una captura depurada
+de **Administrar acceso → Puede ver** y abre la invitación desde su
+propio perfil de navegador. El procedimiento C07-A9 inicializa los
+dos perfiles con la unidad y carpeta exactas y completa
+`rclone config reconnect reader:` con la identidad correspondiente.
+Los perfiles y los identificadores quedan en Ubuntu.
+
+Probar primero la unidad y raíz fijadas mediante los comandos
+`verify` y `refresh`. Repetir `verify` tras una reconexión explícita.
+Si el backend no logra abrir la raíz pero el lector la ve en la web,
+probar el flujo Graph por `drive-id` e `item-id` del procedimiento
+anterior y verificar SHA-256 tras crypt. Conservar evidencia de
+lectura correcta y del rechazo definitivo tras revocar cada lector
+por separado. La inspección de la ACL acredita el permiso efectivo
+sobre la carpeta. El scope acredita el permiso OAuth delegado.
+
+rclone documenta que **Compartido conmigo** carece de acceso directo
+como vista. Su alternativa usa **Agregar acceso directo a Mis archivos**.
+Microsoft indica que en OneDrive Personal esta acción requiere **Puede
+editar**, por lo que un perfil que solo recibe **Puede ver** conserva
+su ACL y usa el camino por IDs. Si un acceso directo ya está presente,
+solo se considera testeable cuando mantiene la ACL de lectura y aparece
+como carpeta utilizable con la misma identidad y el mismo objeto.
+Un `.url` o un enlace público no entra en el piloto.
+[Backend OneDrive de rclone](https://rclone.org/onedrive/#can-not-access-shared-with-me-files) ·
+[Accesos directos en OneDrive](https://support.microsoft.com/en-gb/onedrive/add-shortcuts-to-shared-folders-in-onedrive) ·
+[Microsoft Graph por ID](https://learn.microsoft.com/en-us/graph/api/driveitem-get?view=graph-rest-1.0).

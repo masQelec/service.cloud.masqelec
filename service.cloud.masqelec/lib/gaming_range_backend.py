@@ -1,5 +1,6 @@
 """Candidate Gaming-only VFS profile and C05-B owner adapter. LAB wiring only."""
 from dataclasses import dataclass
+from functools import partial
 import os
 from pathlib import Path
 import re
@@ -80,11 +81,27 @@ class DaemonRangeAdapter:
             raise ValueError(BLOCKED)
         return self.ranges.admit(catalog, **selection)
 
+    def _check_session_owner(self, version, boot):
+        if version != VERSION or not self.owner.owned() or boot != self.boot:
+            raise ValueError(BLOCKED)
+
+    def authorized_read(self, version, **request):
+        # The owner authorizes on its own thread. The range lease validates
+        # identity again when a worker reaches the pinned descriptors.
+        self._check_session_owner(version, request.get("boot"))
+        return partial(self.ranges.read, **request)
+
+    def finish_read(self, version, *, boot, session, generation):
+        self._check_session_owner(version, boot)
+        self.ranges.layout(boot=boot, session=session, generation=generation)
+
     def read(self, version, **request):
-        # Lease identity remains valid while the existing v1 controller drains.
+        return self.authorized_read(version, **request)()
+
+    def layout(self, version, **request):
         if version != VERSION or not self.owner.owned() or request.get("boot") != self.boot:
             raise ValueError(BLOCKED)
-        return self.ranges.read(**request)
+        return self.ranges.layout(**request)
 
     def release(self, version, **request):
         if version != VERSION or not self.owner.owned() or request.get("boot") != self.boot:

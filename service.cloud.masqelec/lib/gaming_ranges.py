@@ -6,6 +6,8 @@ from pathlib import Path
 import stat
 from threading import RLock
 
+from .gaming_cache import DISC_PLAYLIST
+from .gaming_discs import MAX_DESCRIPTOR_BYTES, disc_dependencies, verify_descriptor
 from .gaming_inventory import RemoteProof
 from .gaming_resources import IDENTIFIER, Resource, SHA256
 
@@ -149,6 +151,8 @@ class RangeSessions:
         self.max_resources = max_resources
         self.session = None
         self.readers = {}
+        self.entrypoint = None
+        self.playlist = None
         self.lock = RLock()
 
     def admit(self, catalog, *, boot, session, generation, system, game_id):
@@ -164,6 +168,16 @@ class RangeSessions:
         if not 0 < len(required) <= self.max_resources:
             raise ValueError(BLOCKED)
         selected = {item: range_descriptor(resources[item]) for item in required}
+        by_path = {resource.path: item for item, (resource, _) in selected.items()}
+        if len(by_path) != len(selected):
+            raise ValueError(BLOCKED)
+        descriptions = disc_dependencies(launch, resources)
+        discs = tuple(resources[item]["path"] for item in launch.get("discs", ()))
+        if any(Path(path).suffix.lower() not in {".cue", ".gdi", ".chd", ".iso", ".pbp"} for path in discs):
+            raise ValueError(BLOCKED)
+        primary = DISC_PLAYLIST if discs else resources[launch["primary"]]["path"]
+        if not discs and Path(primary).suffix.lower() == ".m3u":
+            raise ValueError(BLOCKED)
         with self.lock:
             if self.session is not None or not self.read_only_mount(self.mount) or not self.has_reserve():
                 raise ValueError(BLOCKED)
@@ -171,11 +185,23 @@ class RangeSessions:
                 for item, (resource, integrity) in selected.items():
                     fd = open_resource(self.mount, resource)
                     self.readers[item] = RangeReader(fd, resource, integrity)
+                for path, sidecars in descriptions.items():
+                    data = self.readers[by_path[path]].pread(0, MAX_DESCRIPTOR_BYTES + 1)
+                    verify_descriptor(path, sidecars, data)
             except BaseException:
                 self._close()
                 raise
             self.session = (boot, session, generation)
+            self.entrypoint = primary
+            self.playlist = "".join(f"./{path}\n" for path in discs).encode() if discs else None
         return required
+
+    def layout(self, *, boot, session, generation):
+        with self.lock:
+            if self.session != (boot, session, generation):
+                raise ValueError(BLOCKED)
+            return self.entrypoint, self.playlist, tuple(
+                (reader.resource.path, item, reader.resource.size) for item, reader in self.readers.items())
 
     def read(self, *, boot, session, generation, resource_id, offset, count):
         with self.lock:
@@ -194,4 +220,4 @@ class RangeSessions:
         for reader in self.readers.values():
             reader.close()
         self.readers.clear()
-        self.session = None
+        self.session = self.entrypoint = self.playlist = None

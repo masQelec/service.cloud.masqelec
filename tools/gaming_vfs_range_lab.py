@@ -25,11 +25,20 @@ SIZE = 64 * MiB
 
 
 class Origin:
-    def __init__(self, ciphertext):
+    def __init__(self, ciphertext, names=NAMES):
         self.offline = False
         self.events = []
         self.lock = Lock()
         self.ciphertext = ciphertext
+        self.files = {"/" + name + ".bin": ciphertext / (name + ".bin") for name in names}
+        self.listing = {}
+        for file in self.files:
+            items = file[1:].split("/")
+            for index, name in enumerate(items):
+                prefix = "/" + "/".join(items[:index])
+                if index:
+                    prefix += "/"
+                self.listing.setdefault(prefix, set()).add(name + ("/" if index < len(items) - 1 else ""))
 
     def summary(self):
         with self.lock:
@@ -55,10 +64,8 @@ class Origin:
                         status = 503
                         self.send_error(status)
                         return
-                    listing = {"/": ("roms/",), "/roms/": ("psx/",),
-                               f"/{ROOT}/": tuple(Path(name).name + ".bin" for name in NAMES)}
-                    if self.path in listing:
-                        index = "\n".join(f'<a href="{name}">{name}</a>' for name in listing[self.path]).encode()
+                    if self.path in origin.listing:
+                        index = "\n".join(f'<a href="{name}">{name}</a>' for name in sorted(origin.listing[self.path])).encode()
                         self.send_response(status)
                         self.send_header("Content-Type", "text/html")
                         self.send_header("Content-Length", str(len(index)))
@@ -66,11 +73,11 @@ class Origin:
                         if body:
                             self.wfile.write(index)
                         return
-                    if self.path.removeprefix("/") not in {name + ".bin" for name in NAMES}:
+                    file = origin.files.get(self.path)
+                    if file is None:
                         status = 404
                         self.send_error(status)
                         return
-                    file = origin.ciphertext / self.path.removeprefix("/")
                     size = file.stat().st_size
                     start, end = 0, size - 1
                     request = self.headers.get("Range")

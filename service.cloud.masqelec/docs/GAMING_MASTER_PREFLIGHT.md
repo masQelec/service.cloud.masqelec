@@ -127,3 +127,43 @@ el par privado anterior y su unidad o dejar el slot deshabilitado.
 Conservar claves y journals para recuperación. Confirmar el estado de
 multimedia y Tvheadend. No usar desmontaje forzado ni tocar los
 archivos 1 y 2 para recuperar Gaming.
+
+## C08-F · Ventana reversible NG
+
+Ventana única para Cloud, EmuELEC y Ports, pendiente de autorización
+expresa. Usar únicamente catálogo y datos sintéticos, la identidad
+lectora ya acreditada en Ubuntu y los artefactos fijados en los
+traspasos. Registrar los commits exactos, los hashes y el punto de
+retorno antes de cambiar el estado.
+
+1. Desde MASTER, una vez autorizada la ventana, registrar modelo,
+   versión, `uname -m`, ELF del userspace y ABI del frontend. En el
+   árbol NG acreditado el kernel es AArch64 con compatibilidad de 32
+   bits, el userspace de EmuELEC es ARM hard-float y el candidato
+   Gaming es ARMv7. Verificar los tres en el equipo, la ejecución
+   del candidato y la presencia de FUSE. Conservar rutas y binarios
+   de ambos montajes multimedia.
+2. Capturar espacio disponible, memoria disponible, RSS/PSS, procesos,
+   estado de Tvheadend, grabaciones activas o próximas, montajes
+   multimedia, Gaming, red y retorno autónomo de Kodi. Usar la
+   reserva de almacenamiento y el límite de RAM admitidos por ese
+   equipo. Cerrar la admisión si falla el preflight, hay grabación
+   comprometida o falta margen en disco o memoria. Medir carga y
+   latencia con una sola partida y el perfil inicial de la
+   [arquitectura](CLOUD_GAMING_ARCHITECTURE.md#11-c08-def--bytes-consumidos-por-el-núcleo).
+3. Activar temporalmente la ruta sintética del único dueño Gaming
+   con perfil lector aislado y control de salida del cgroup. Abrir
+   EmulationStation con catálogo local, verificar navegación sin
+   red, comprobar Gaming montado y después el primer y segundo
+   lanzamiento CUE/M3U. Observar cambio de disco, SRAM, peticiones,
+   errores, espacio y estado de grabaciones. Acreditar Mali/EGL,
+   audio y mandos por separado. Ejecutar 2048 en la misma ventana
+   únicamente tras la comprobación técnica de su ABI y hash.
+4. Si hay EIO persistente, fallo de presupuesto o degradación de
+   Tvheadend, cerrar la admisión y terminar el grupo de juego.
+   Confirmar la salida, conservar el save válido y desmontar
+   exclusivamente la vista de sesión. Restaurar los perfiles,
+   selector y montaje Gaming anteriores mediante las copias
+   preparadas. Recuperar Kodi y verificar multimedia, red y
+   grabaciones. Dejar las cachés VFS intactas y registrar el
+   resultado de retorno. LOCAL y USB deben poder lanzarse al cerrar.
