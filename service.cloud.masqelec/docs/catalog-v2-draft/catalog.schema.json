@@ -81,8 +81,7 @@
                       "type": "string",
                       "pattern": "^[A-Za-z0-9_-]{1,48}$"
                     },
-                    "uniqueItems": true,
-                    "maxItems": 64
+                    "uniqueItems": true
                   }
                 }
               },
@@ -101,7 +100,6 @@
                       "pattern": "^[A-Za-z0-9_-]{1,48}$"
                     },
                     "uniqueItems": true,
-                    "maxItems": 64,
                     "minItems": 2
                   },
                   "bios": {
@@ -110,8 +108,7 @@
                       "type": "string",
                       "pattern": "^[A-Za-z0-9_-]{1,48}$"
                     },
-                    "uniqueItems": true,
-                    "maxItems": 64
+                    "uniqueItems": true
                   }
                 }
               },
@@ -130,8 +127,7 @@
                       "type": "string",
                       "pattern": "^[A-Za-z0-9_-]{1,48}$"
                     },
-                    "uniqueItems": true,
-                    "maxItems": 64
+                    "uniqueItems": true
                   },
                   "port_script": {
                     "type": "string",
@@ -143,8 +139,7 @@
                       "type": "string",
                       "pattern": "^[A-Za-z0-9_-]{1,48}$"
                     },
-                    "uniqueItems": true,
-                    "maxItems": 64
+                    "uniqueItems": true
                   }
                 }
               }
