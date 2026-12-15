@@ -109,3 +109,30 @@ unidades de los dos montajes multimedia quedan bajo su contrato actual.
 
 El cierre del montaje es independiente de las revisiones del inventario.
 [Reconciliación acotada del inventario](GAMING_CACHE_AND_INVENTORY.md#c07-a8--recibos-de-recuperación).
+
+## C10 · Copia del original y verificación de OneDrive
+
+Abrir `/home/ubuntu/GamingCloud` en el explorador y crear
+`Cloud-Gaming-C10`. Copiar desde el explorador el original local
+`/home/ubuntu/Cloud-Gaming-C10-local/C10-GamingCloud-original.bin`.
+El original mide 33.554.432 bytes y su SHA-256 es
+`4657d9701b3d8c19c5549074a78b91463d2ba05ef40b06bd2364ea5feab47267`.
+La escritura pasa por el crypt existente. Mantener el montaje y sus
+claves. El explorador puede terminar antes de que rclone suba el fichero.
+
+Desde el worktree Cloud, comprobar el destino exacto y el fin de
+la cola. El segundo comando valida la copia FUSE, comprueba los
+metadatos respectivos, lee las vistas remotas cruda y crypt mediante
+el RC del proceso existente y coteja la firma de formato crypt y el
+SHA-256 descifrado. Usa temporales privados y solo lee el objeto C10.
+
+```bash
+cd /home/ubuntu/GitHub/cloud-lab/C05-C-C07-A/work
+PYTHONPATH=service.cloud.masqelec:. python3 -B -m tools.gaming_c10_probe
+PYTHONPATH=service.cloud.masqelec:. python3 -B -m tools.gaming_c10_probe --verify
+```
+
+Solicitar la lectura remota al alcanzar `READY_FOR_REMOTE_READBACK`.
+La cola vacía por sí sola puede preceder a la copia. Con nombres crypt
+visibles el objeto crudo añade `.bin` al nombre original.
+[Formato de rclone crypt](https://rclone.org/crypt/).
