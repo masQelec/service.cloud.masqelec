@@ -550,3 +550,14 @@ C12 en el inbox de Cloud y publica `ready.json` al final. El enlace
 desde el fin del scrape y la recarga nativa por ID estable siguen
 pendientes en el fork EmulationStation
 `57e183b3f0585384261bb2b4eba37d3254d1d702`.
+
+## R18 · Optimización de recursos en Gaming exclusivo (2026-12-15)
+
+Revisión estática del candidato congelado 2.3.36.3, `8573d6ec654a8dafccc42694d0841948e010c6b3`.
+[Auditoría por modo, propuesta y plan de medición](GAMING_EXCLUSIVE_RESOURCE_AUDIT.md).
+El modo addon ya suspende los trabajos por admisión y los libera de RAM
+al detener Kodi; no activar el daemon para A. Medir residuales nativos,
+hijos, y sondeo headless si procede, preservando los montajes y grabaciones.
+Cifras de NG/NE NOT TESTED. Pendiente ACK EmuELEC y nueva ventana autorizada
+tras cierre R18; sin implementación ni cambio de contrato, artefactos o
+rollback. B/C independientes; `CLOUD_RESOURCE_UNVERIFIED` vigente.
