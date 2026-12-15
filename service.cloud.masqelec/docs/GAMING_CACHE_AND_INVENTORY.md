@@ -135,8 +135,14 @@ se acredite la conexión efectiva, CLOUD sigue en `CLOUD_RESOURCE_UNVERIFIED`.
   con rutas relativas a la vista privada, en orden firmado. Un motor con
   soporte de playlist recibe esa entrada; el cambio de disco usa su
   control nativo y el índice de la lista, sin descargar durante el juego.
+  En RetroArch se expulsa el disco desde el menú rápido, se elige un
+  índice existente y se inserta ese disco. El selector usa las entradas
+  verificadas; no se añade una imagen desde un navegador de archivos.
   Los adaptadores sin soporte acreditado quedan bloqueados. Los índices
   guardados se prueban por motor antes de fijar su formato persistente.
+  El adaptador debe usar un directorio de partidas por ID estable del
+  juego, ya que el M3U generado comparte el nombre `launch.m3u` con
+  otras sesiones. [Control de discos de Libretro](https://docs.libretro.com/guides/disc-swapping/).
 - CUE/GDI y otros formatos con ficheros auxiliares requieren una revisión
   de catálogo que firme `disc_files` por disco. El consumidor deberá
   verificar que cada referencia interna del descriptor coincide con esa
