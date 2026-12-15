@@ -2,7 +2,7 @@
 from pathlib import Path
 import time
 
-from lib import quiesce, rclone_two_mount_health, storage_retry
+from lib import quiesce, rclone_two_mount_health, rclone_two_mount_plan, storage_retry
 
 LEGACY = {f"/storage/.mnt/{kind}/{account}" for kind in ("tvshows", "videos") for account in (1, 2)}
 MAX_AGE = 3600
@@ -28,15 +28,29 @@ def presence(text):
         return "UNKNOWN"
     if topology:
         return "PRESENT"
-    mounts = set()
-    for line in text.splitlines():
-        fields, _, kind = line.partition(" - ")
-        row = fields.split()
-        if kind.startswith("fuse.rclone ") and len(row) >= 5 and row[4].startswith("/storage/.mnt/"):
-            mounts.add(row[4])
+    # Only the two multimedia roots and their four legacy targets belong
+    # to this decision. Slot 3 and unrelated mounts must not trigger repair.
+    entries = rclone_two_mount_health.mount_entries(text)
+    mounts = {path for path in LEGACY
+              if entries.get(path, {}).get("fstype") == "fuse.rclone"}
     if LEGACY <= mounts:
         return "PRESENT"
-    return "PARTIAL" if mounts else "ABSENT"
+    media_targets = LEGACY | set(rclone_two_mount_plan.FUSE_ROOTS)
+    return "PARTIAL" if media_targets.intersection(entries) else "ABSENT"
+
+
+def gaming_topology(text):
+    """Observe the intended crypt slot only; do not touch FUSE or credentials."""
+    from lib import gaming_storage
+
+    state = gaming_storage.observe_mount(text, mode="crypt")
+    if state is gaming_storage.MountState.ACTIVE:
+        return "PRESENT_READ_ONLY", "UNVERIFIED"
+    if state is gaming_storage.MountState.ABSENT:
+        return "ABSENT", "NOT_MOUNTED"
+    if state is gaming_storage.MountState.DEGRADED:
+        return "DEGRADED", "UNVERIFIED"
+    return "UNKNOWN", "UNKNOWN"
 
 
 def report(root, name, fields, now=time.monotonic, max_age=1200):
@@ -72,11 +86,14 @@ def oauth(result):
 def read(root, clock=time.monotonic, mountinfo=Path("/proc/self/mountinfo")):
     result = {"link": physical_link(), "route": "AVAILABLE" if storage_retry.link_available() else "UNAVAILABLE",
               "internet": "UNKNOWN", "dns": "UNKNOWN", "config_https": "UNKNOWN",
-              "onedrive_https": "UNKNOWN", "oauth": "UNKNOWN", "presence": "UNKNOWN", "mount_health": "UNKNOWN"}
+              "onedrive_https": "UNKNOWN", "oauth": "UNKNOWN", "presence": "UNKNOWN", "mount_health": "UNKNOWN",
+              "gaming_presence": "UNKNOWN", "gaming_mount_health": "UNKNOWN"}
     try:
         with mountinfo.open() as stream:
-            result["presence"] = presence(stream.read(1024 * 1024 + 1))
-    except OSError:
+            text = stream.read(1024 * 1024 + 1)
+        result["presence"] = presence(text)
+        result["gaming_presence"], result["gaming_mount_health"] = gaming_topology(text)
+    except (OSError, UnicodeError):
         pass
     if result["presence"] == "ABSENT":
         result["mount_health"] = "NOT_MOUNTED"
