@@ -222,3 +222,57 @@ requiere los pasos interactivos anteriores.
 [Flujo de dispositivo](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code) ·
 [Listado autorizado](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0) ·
 [Descarga Graph](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).
+
+## C07-A9 · Piloto nativo de rclone desde Ubuntu
+
+El fixture `reader-probe.bin` ya está preparado en el directorio privado
+indicado abajo, junto con su SHA-256 en claro y un perfil crypt desechable.
+El operador debe subir **solo el fichero binario cifrado**, desde la sesión
+propietaria en Ubuntu, a una carpeta OneDrive nueva que no contenga otros
+recursos. Compartir con las dos identidades Microsoft Personal mediante
+**Personas específicas → Puede ver**. Cada identidad debe aceptar su propia
+invitación en un perfil de navegador separado. Desde el propietario, obtener
+los IDs de unidad y carpeta según el procedimiento anterior. Conservar esos
+IDs localmente. Usar una app pública de laboratorio para cuentas personales
+con devolución `http://localhost:53682/` y permiso delegado `Files.Read`.
+
+Desde el worktree Cloud, inicializar y consentir **un perfil por vez**:
+
+```bash
+pilot="$HOME/.local/state/masqelec-gaming/c07-a9-reader-pilot"
+export PYTHONPATH="$PWD/service.cloud.masqelec:$PWD"
+role=master  # Repetir luego con client en otro perfil de navegador.
+python3 -B -m tools.gaming_native_reader_pilot init-role "$role" \
+  --drive "$FIXTURE_DRIVE_ID" --folder "$FIXTURE_FOLDER_ID" --client-id "$LAB_CLIENT_ID"
+rclone --config "$pilot/$role.conf" config reconnect reader:
+python3 -B -m tools.gaming_native_reader_pilot verify "$role"
+python3 -B -m tools.gaming_native_reader_pilot refresh "$role"
+```
+
+Abrir la pantalla de consentimiento en el perfil del lector escogido y
+cotejar identidad y alcance de lectura. Si rclone solicita la unidad,
+usar el ID propietario de la carpeta de ensayo y conservar su raíz
+fijada. El verificador rechaza cambios de unidad, raíz, app o scopes
+pedidos. `verify` lista y lee con procesos nuevos, sin montar FUSE ni
+usar caché. `refresh` vence solo la entrada local del perfil de prueba
+y exige un nuevo token de acceso y una lectura crypt con el mismo
+SHA-256. Para una reconexión explícita, repetir `config reconnect` con
+la misma identidad y volver a ejecutar `verify`.
+
+La pantalla OAuth acredita los permisos de la app. **Administrar acceso**
+en OneDrive debe acreditar por separado **Puede ver** para cada lector.
+Ni `Files.Read` ni el archivo de configuración demuestran por sí solos
+que el backend pueda abrir esa carpeta compartida. Retirar a CLIENTE,
+ejecutar `python3 -B -m tools.gaming_native_reader_pilot revoked client`
+y volver a comprobar `verify master`. Después retirar a MASTER y ejecutar
+`revoked master`. Solo se acepta un rechazo definitivo del proveedor en
+un `cat` remoto nuevo, con una lectura previa del mismo perfil y carpeta.
+Un token inválido o un fallo de conectividad se registra como inconcluso.
+
+La versión local 1.60.1-DEV ofrece los tres parámetros requeridos, pero
+rclone documenta límites de «Compartido conmigo». Si falla la raíz fijada
+tras el consentimiento, registrar el resultado sin ampliar scopes y
+comparar con el piloto Graph por IDs y descifrado crypt local descrito
+arriba. Una pasarela lectora queda como alternativa sujeta a autorización.
+[Backend OneDrive](https://rclone.org/onedrive/#can-not-access-shared-with-me-files) ·
+[Reconectar rclone](https://rclone.org/commands/rclone_config_reconnect/).

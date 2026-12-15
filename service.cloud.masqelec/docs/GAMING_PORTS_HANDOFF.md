@@ -34,3 +34,31 @@ en esta fase. El siguiente acuerdo con masQelec-Ports debe precisar la
 estructura interna de los artefactos de `schema_version=1` o versionar
 su evolución si no fuera aditiva. Cloud mantiene `CLOUD_RESOURCE_UNVERIFIED`
 hasta que el consumidor y los perfiles objetivo estén acreditados.
+
+## C07-B6 · Referencias y aceptación entre proyectos
+
+Contrato contrastado con `masQelec-Ports`
+`859b9e961c86c32735f68b315aded13136e01275`, que conserva el validador
+`ports/manifest.py` de la base `ba36dae`. El productor conserva la
+autoridad sobre el archivo `manifest.json`, el ZIP por variante o grupo
+de variantes, sus hashes y las licencias. La revisión de preparación
+Cloud parte de `782bdcf031c5b1114a16a3ed2ae5044f7cc74555` y el repositorio
+EmuELEC de `7051dda96e3e0fe2d205efb9f68aa9f9eef277c8`. El estado del
+consumidor se registra en su laboratorio.
+
+El enlace en el catálogo identifica ID, versión y objetivo mediante
+descriptores existentes de ruta, bytes y SHA-256 para el manifiesto y
+el ZIP. Cloud coteja el mismo hash publicado por el productor y entrega
+una copia instalada localmente. EmuELEC combina el manifiesto recibido
+con su perfil local acreditado de runtimes, gráficos y arquitectura. Un
+script referenciado en `ports_scripts/` requiere que el manifiesto del
+productor lo identifique y que el adaptador lo apruebe. La sesión asigna
+rutas persistentes según el perfil del consumidor. Cada objetivo exige
+evidencia y licencias propias aunque comparta los bytes con otro.
+
+`schema_version=1` admite un borrador de productor con campos de
+ejecución todavía sin concretar. La extensión aditiva de ejecutables,
+runtimes y artefactos por objetivo debe quedar en ese mismo manifiesto y
+ser aceptada por el productor antes de admitir una entrega. Este corte
+prepara ese acuerdo y sus referencias. No crea otro esquema, compilador
+ni variante del repositorio productor.
