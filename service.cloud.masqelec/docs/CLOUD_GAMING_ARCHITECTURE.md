@@ -1,0 +1,102 @@
+# Cloud Gaming — arquitectura de almacenamiento y catálogos C07
+
+Fecha inicial: 2026-12-14. Revisión de permisos y distribución de catálogos: 2026-12-15. Estado: DISEÑO ACORDADO / implementación y validación física pendientes.
+Este documento complementa EMUELEC_COORDINATION.md y el contrato gaming-v1, sin modificarlo.
+
+## 1. Referencias y alcance
+
+- Base pública de integración Cloud: c249255ff46fb528651d63a1f5c0b75ae2bf1840.
+- Contrato v1: 2ebff0c03f72b4db86480283e52c54ee202aa9da.
+- Implementación C03-R: d8f9273039597c76dc73160ca0a3f8724056dd71.
+- C05-B reportado por el operador como PASS LAB en rama local feature/cloud-persistent-daemon, HEAD c16d5767b613dba5d86b67ace17692c9e7d9b47f; no se ha verificado el commit remoto ni el piloto físico.
+- Consumidor: [continuidad EmuELEC R11/R12](https://github.com/masQelec/EmuELEC-Addon/blob/docs/continuity-2026-12-14/docs/CONTINUITY_2026-12-14.md).
+- C05-C/C07-A: integración de almacenamiento y propiedad del daemon. C07-B: publicación y sincronización de catálogos. C07-C: caché/descarga y verificación de recursos para gaming remoto (nombre de subfase propuesto).
+
+No modificar el candidato C03-R durante la integración del consumidor. LOCAL y USB no dependen de la nube. CLOUD continúa devolviendo CLOUD_RESOURCE_UNVERIFIED hasta disponer de verificación efectiva. No hay PASS físico nuevo ni autorización implícita de despliegue.
+
+## 2. Cuenta Gaming y almacenamiento
+
+Decisión del operador: OneDrive Personal gratuito de 5 GiB para desarrollo, cuenta de 5 TB cuando el proyecto esté consolidado. La cuenta de laboratorio fue autenticada en Ubuntu y rclone about informó 5 GiB totales, 0 B usados y 5 GiB libres. Identidad distinta de las cuentas multimedia corroborada en C07-A2 según informe del operador. No repetir autenticación sin necesidad. El archivo OAuth se conserva fuera de Git en el entorno privado del operador; su ruta local concreta no pertenece a esta documentación pública.
+
+Tercer montaje opcional e independiente. Nomenclatura propuesta: remote lógico gaming, account3.conf en el directorio de configuraciones aisladas y /storage/.mnt/cloud/3. Confirmar nombres, wrapper y unidad systemd al inspeccionar convenciones reales. Los dos montajes multimedia actuales y sus cuatro binds no se modifican. La ausencia de Gaming no bloquea multimedia ni juegos LOCAL/USB.
+
+En la base 21, validate_master_layout exige dos OneDrive y dos Google Drive; general_only rechaza OneDrive no reconocido; el plan y el runtime MASTER enumeran dos configuraciones aisladas. Adaptar de forma explícita y compatible, no quitar las validaciones estructurales. Mantener el formato multimedia existente y separar la compatibilidad/capacidades Gaming. Rechazar identidad de unidad duplicada, configuración incompleta o propietario no autorizado. No añadir una sección nueva al archivo general sin adaptar y verificar el inventario.
+
+Cifrado: para contenidos autorizados, mantener la política de privacidad del operador de cifrado de contenido con nombres visibles, claves Gaming independientes y separación respecto a OAuth. Revisar la compatibilidad con los mecanismos existentes sin copiar claves. No utilizar cifrado para eludir controles de derechos de autor o condiciones del proveedor. No publicar secretos, configuraciones reales, tokens renovables ni claves en Git; evitar entregar credenciales del MASTER a CLIENTES. Ubuntu es el único escritor y administrador de contenido Gaming. MASTER y CLIENTES son lectores estrictos, incluido catálogo y media. Separar credenciales de administración y acceso lector; un montaje --read-only por sí solo no acredita el mínimo privilegio OAuth. Diseñar autenticación, rotación y revocación del acceso lector sin distribuir credenciales de escritura. Si el proveedor no permite delegar lectura de forma segura, evaluar un servicio de entrega autenticado de solo lectura; no habilitar clientes con credenciales administrativas. Revisar MQC2 y su modelo de seguridad, sin asumir que una envoltura cifrada convierte un secreto compartido en acceso restringido.
+
+Cloud será propietario de los montajes, recuperación, credenciales y transferencias. Usar propietario único por cuenta y los fences/leases existentes; migrar progresivamente a daemon, nunca duplicar escritores entre daemon y Kodi. Distinguir enlace, ruta, DNS, HTTPS, OAuth, cuota, topología y salud. Backoff, jitter y Retry-After; no desmontar un montaje vivo por fallo temporal. Preservar datos y operaciones críticas, y diferir trabajo no imprescindible en GAMING. No hardcodear cuota, rutas remotas de identidad de juegos ni IDs de cuenta. Cambio de cuenta futuro mediante configuración, reconciliación y verificación de contenidos, con rollback.
+
+## 3. Propiedad de los catálogos y separación de proveedores
+
+Revisión de arquitectura del operador, 2026-12-15: OneDrive Gaming almacena ROMs, BIOS y ports autorizados. Los catálogos, gamelist, metadatos y recursos gráficos autorizados se generan y mantienen localmente en MASTER; Cloud los distribuye mediante el repositorio masQelec/cloud.masqelec. Esta decisión sustituye la propuesta anterior de publicar catálogos en OneDrive mediante Ubuntu. Ubuntu continúa siendo único escritor de OneDrive Gaming; MASTER y CLIENTES mantienen acceso lector. MASTER es el publicador autorizado de catálogos en GitHub, no escritor de OneDrive.
+
+Reutilizar el sistema existente de catalog.zip, catalog.version, UTC y SHA-256 del módulo service.cloud.masqelec/lib/core_catalog.py (rama 21, inspección de constantes y comparación de versión). Separar las rutas, locks y estado de Gaming de multimedia. No importar xbmc en el daemon; extraer únicamente primitivas headless compartibles y preservar comportamiento multimedia. Inspeccionar el publicador actual antes de decidir cómo reutilizar su implementación.
+
+EmuELEC es propietario del scraping, modelo de metadatos, fuentes ROM, gamelist y presentación. En MASTER mantiene catálogo y media local. Cloud detecta cambios locales, empaqueta, publica, descarga y valida. CLIENTES nunca scrapean la biblioteca CLOUD ni escanean OneDrive durante navegación. LOCAL y USB son independientes; conservar partidas, configuraciones, favoritos y datos personales fuera de paquetes compartidos.
+
+Propuesta de detección: Ubuntu registra altas, modificaciones y bajas al administrar ROMs/BIOS/ports y proporciona un inventario incremental versionado; MASTER lo consume y realiza reconciliaciones remotas acotadas solo cuando se necesiten. No confiar en inotify FUSE para cambios externos ni convertir cada apertura de EmulationStation en un escaneo remoto. EmulationStation MASTER scrapea solo juegos nuevos o cambios relevantes. Cloud observa los cambios locales de metadatos, agrupando ráfagas; no publicar archivos a medio escribir. Coordinar señal de generación completada con EmuELEC. No exigir que Ubuntu esté encendido para publicar metadatos de un inventario ya confirmado.
+
+## 4. Estructura lógica propuesta
+
+OneDrive Gaming (solo contenido autorizado):
+
+    roms/<system>/...
+    bios/...
+    ports/...
+    ports_scripts/...
+
+Repositorio masQelec/cloud.masqelec (rutas ilustrativas, pendientes de contrastar con el layout real):
+
+    gaming/manifest.json
+    gaming/catalogs/<system>/<system>_<UTC-date>_r<revision>.zip
+    gaming/media/<content-id>...
+
+`ports_scripts/` es independiente de `ports/`. Ambos se descargan y verifican antes del lanzamiento local. El consumidor acredita procedencia, compatibilidad, rutas y permisos de ejecución. Las partidas, estados guardados, configuración, favoritos y estadísticas permanecen localmente fuera de la caché y del árbol de catálogo. Un port que escriba durante la ejecución recibe un área persistente separada.
+
+MASTER y CLIENTES mantienen localmente gamelist, catálogos y recursos gráficos. Los ZIP no contienen ROMs, BIOS ni ports. Las rutas de datos remotos son relativas al root Gaming, independientes de la cuenta OneDrive o el montaje concreto. El catálogo incluye identificadores estables, sistema, dependencias multidisco/BIOS/ports, tamaño, SHA-256 y referencias de media. No publicar URLs con tokens, credenciales, claves ni datos personales.
+
+Cada plataforma tiene revisión propia. El manifiesto global referencia una generación consistente, con paquete, revisión, tamaño y SHA-256 por plataforma. Fecha UTC informativa; no identificar cambios solo por fecha. Definir firma/autenticidad, compatibilidad de esquema y protección contra rollback no autorizado; clave de publicación exclusiva del MASTER, clave pública verificadora en CLIENTES. Un cambio de cuenta no debe perder favoritos/partidas. Formato de intercambio aún pendiente de acuerdo con EmuELEC.
+
+Media: distribuir imágenes autorizadas mediante objetos por hash o paquetes acotados, sin incluirlas otra vez en cada ZIP de texto. No incluir vídeos de presentación en el almacenamiento compartido ni en los catálogos Gaming. Definir presupuesto y retención para los recursos gráficos estáticos. Respetar licencias de scraping y distribución. No hay publicación de media real autorizada por este documento.
+
+## 5. Publicación MASTER transaccional en GitHub
+
+1. MASTER consume inventario confirmado y actualiza metadatos de los juegos afectados en almacenamiento local.
+2. Cloud detecta generación local completada y cambios por hash; prepara ZIP reproducibles y objetos media nuevos en staging; valida esquema, rutas, tamaños y referencias.
+3. Publica en masQelec/cloud.masqelec exclusivamente los paquetes modificados y objetos nuevos, con autorización limitada a la publicación prevista. No distribuir credenciales de escritura a CLIENTES. No reutilizar a ciegas credenciales de actualización de producción; revisar el mecanismo existente.
+4. Publica manifiesto firmado como último punto de commit, o publica todos los objetos y manifiesto en una única actualización atómica de Git si el mecanismo lo permite. Verificar disponibilidad e integridad antes de anunciar la generación; no asumir que CDN/raw se actualiza instantáneamente.
+5. Conservar generación anterior válida y objetos todavía referenciados. Aplicar retención explícita y control de tamaño. No borrar entradas por una reconciliación fallida o un montaje vacío temporal.
+
+Mantener cola persistente de publicación, confirmación de revisión, reintentos y backoff. Si GitHub o Internet no están disponibles, conservar generación anterior publicada y cambios locales pendientes. Evitar duplicar trabajadores o publicar paquetes idénticos. No requiere escritura OneDrive desde MASTER ni intermediación Ubuntu. No modificar rama/canal multimedia de producción durante desarrollo; preparar namespace y rama de laboratorio.
+
+## 6. Sincronización local MASTER/CLIENTE y apertura de EmulationStation
+
+CLIENTES consultan un único manifiesto pequeño en GitHub (ETag/validadores si fiables), comparan revisión/hash local y descargan solo ZIP de plataformas cambiadas y objetos media necesarios. No consultan OneDrive para sincronizar catálogos, imágenes o navegar. Usar staging, autenticidad, hashes, rutas seguras, límites de tamaño/espacio, entradas duplicadas, enlaces y schema; activar generación completa mediante puntero/rename local atómico. Conservar última generación válida offline y rollback. Altas/modificaciones/bajas afectan solo a datos administrados de CLOUD; LOCAL/USB y datos personales intactos.
+
+EmulationStation al abrirse escanea ROMs locales y USB según su política y carga catálogos CLOUD locales, no enumera ni hace stat por juego sobre OneDrive. Si exige archivos existentes para mostrar juegos, coordinar un adaptador o descriptor local con el consumidor; no asumir que gamelist-only funciona. MASTER realiza reconciliación incremental del inventario remoto fuera de navegación normal, no un escaneo completo en cada apertura. Coordinar recarga tras sincronización sin reiniciar Kodi innecesariamente.
+
+Planificación propuesta: manifiesto GitHub al arranque real, cada 30 minutos configurable, al recuperar conectividad si hay trabajo pendiente o por actualización manual. No repetir al reiniciar solo Kodi o abrir EmulationStation si el estado sigue vigente. Apertura y navegación usan datos locales inmediatamente. Diferir trabajos no esenciales durante gaming. Un worker, backoff y jitter para evitar ráfagas de clientes; ningún polling de OneDrive por juego.
+
+## 7. Media y caché de ROMs
+
+Texto: ZIP completos por sistema inicialmente. Imágenes, logos y capturas autorizadas: objetos por hash o paquetes iniciales acotados, sincronizados desde GitHub a local. Decisión del operador (2026-12-15): eliminar los vídeos de presentación de EmulationStation en el alcance de Cloud Gaming. No realizar scraping, empaquetado, publicación, sincronización, streaming por URL ni caché de vídeos; tampoco crear montajes o servicios específicos para ellos. Usar imágenes estáticas y metadatos locales. Coordinar con EmuELEC la desactivación de las previsualizaciones y los temas compatibles; conservar archivos personales existentes, sin borrarlos ni afectar la reproducción multimedia de Kodi, los juegos o sus cinemáticas. Navegación no debe depender de acceso remoto.
+
+Cuando se selecciona un juego CLOUD, Cloud recibe la ruta relativa exacta y dependencias desde el catálogo local. Descargar solo archivos necesarios desde OneDrive mediante acceso lector autorizado, con caché local, staging, SHA-256, tamaño, espacio y activación atómica. No buscar recursivamente el juego, no validar por red toda la biblioteca. Las operaciones internas de rclone pueden implicar consultas de directorio o metadatos: medir solicitudes reales, no prometer una única llamada por archivo. Respetar límites, Retry-After, backoff y concurrencia acotada. No eludir restricciones del proveedor. Juego ya en caché verificada: sin nueva descarga cuando no cambió su versión. Proteger juego activo y dependencias, LRU y reserva de disco; preservar partidas, ROMs personales y USB. Evitar cachés duplicadas.
+
+CLOUD_RESOURCE_UNVERIFIED permanece hasta que el verificador de recursos concretos esté acreditado; montaje disponible no basta para READY. Coordinar verificador y consumidor sin modificar unilateralmente gaming-v1.
+
+## 8. Pruebas y aceptación
+
+C07-A: inventario de dos y tres cuentas; Gaming opcional, offline y degradado; identidad duplicada; propiedad única y rollback; multimedia y cuatro binds preservados; compatibilidad v1 y clientes antiguos. Acreditar lectura y escritura únicamente desde Ubuntu con objeto sintético autorizado y lectura íntegra desde MASTER; comprobar que acceso lector no permite escritura. No exigir subida desde MASTER ni intentar superar rechazos de permisos. C07-A3 reportó PASS físico de Type=notify, FUSE lector y rollback; la subida rechazada no es requisito funcional del MASTER. Todavía pendientes escritura Ubuntu, lectura de objeto existente con SHA-256, renovación OAuth, custodia externa y activación permanente. Usar credenciales sintéticas en laboratorio.
+
+C07-B: publicación MASTER-GitHub pendiente durante desconexión, reanudación idempotente y rechazo de inventario obsoleto; alta, modificación, baja y cambio de media de un juego; solo plataforma modificada; manifiesto sin cambios no descarga paquetes; publicación/descarga interrumpida; hash inválido, schema desconocido, ZIP inseguro, disco lleno, rollback y pérdida de red; última generación local utilizable; LOCAL/USB y datos personales preservados. Medir bytes, solicitudes, CPU/PSS/I/O y tiempos. Objetivo de navegación normal y sincronización de catálogos: cero accesos a OneDrive, acreditado con instrumentación del consumidor; no asumir que gamelist-only basta. No repetir scraping ni escaneos remotos en cada cliente. Acreditar que los catálogos y la sincronización excluyen vídeos de presentación y que su desactivación no provoca solicitudes remotas ni altera juegos o datos personales.
+
+C07-C: descarga bajo demanda, integridad, reserva de disco, caché activa protegida, recuperación, fuente CLOUD no verificada bloqueada y recurso verificado admisible. Medir impacto de transferencias en NG/NE y separar resultados LAB de FÍSICO.
+
+Usar archivos sintéticos o contenidos autorizados; no realizar carga masiva ni afectar el proveedor. Integrar en una ventana física acordada, con SHA de ambos proyectos y rollback. Reutilizar fixtures, pruebas y evidencias por commit; ejecutar solo nuevas y regresiones afectadas, salvo cambios transversales. No publicar releases o activar montajes reales sin autorización.
+
+## 9. Traspaso y pendientes
+
+Codex Cloud debe incorporar este documento a su rama local de C05-C/C07-A mediante importación documental dirigida; no reemplazar su WIP por la rama documental. Codex EmuELEC debe revisar la sección de catálogos y acordar schema, IDs, rutas y responsabilidades con Cloud antes de implementar el intercambio. Mantener un documento canónico de formato compartido; no crear especificaciones divergentes. STATUS_EMUELEC.md debe registrar SHA y estado real de implementación, fixtures, pruebas, bloqueos y próximo paso.
+
+Pendientes: separación acreditada de permisos de lectura/escritura, configuración y acceso seguros, migración de propietarios, verificador CLOUD, formato definitivo de catálogos, integración del publicador MASTER-GitHub, acceso de publicación limitado, presupuesto de imágenes estáticas, implementación de publicación/consumo, piloto C03-R y validación física NG/NE. El incidente R12 no está atribuido a una tarea concreta; FUSE_CHILD_STILL_ACTIVE sigue siendo posible. No hay cambios funcionales en esta entrega documental.
