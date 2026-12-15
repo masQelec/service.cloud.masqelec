@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "signature",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "algorithm",
+    "key_id",
+    "schema",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "masqelec-catalog/2-draft"
+    },
+    "key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,48}$"
+    },
+    "algorithm": {
+      "const": "Ed25519"
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{85}[AQgw]==$"
+    }
+  }
+}

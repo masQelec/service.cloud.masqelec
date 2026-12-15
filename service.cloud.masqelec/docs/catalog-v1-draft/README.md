@@ -1,5 +1,9 @@
 # C07-B1 · Borrador Cloud ↔ EmuELEC
 
+> Borrador histórico C07-B1. La [revisión C07-B](../catalog-v2-draft/README.md)
+> traslada catálogos y media a GitHub y excluye vídeos de presentación.
+> Los esquemas y fixtures de esta carpeta se conservan como evidencia.
+
 Propuesta para revisión conjunta. Su fuente de verdad es
 [la arquitectura C07](../CLOUD_GAMING_ARCHITECTURE.md). Los esquemas y
 fixtures validan el borrador en laboratorio. El contrato de sesiones

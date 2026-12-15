@@ -430,7 +430,6 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--remote"]:
-        remote()
-    else:
-        raise SystemExit(main())
+    # C07-A3 is retained for audit. MASTER no longer has a writer role.
+    print('{"result":"BLOCKED","reason":"MASTER_READ_ONLY_POLICY"}')
+    raise SystemExit(2)

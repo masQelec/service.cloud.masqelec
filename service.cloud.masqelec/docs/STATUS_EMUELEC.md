@@ -225,3 +225,32 @@ esquemas y fixtures en `5320f1909903e0f7583dabe3250d2a130ec60e26`.
 Se reutilizan sus 11 pruebas por equivalencia y se ejecutaron 4 pruebas
 dirigidas nuevas del supervisor del slot. El formato sigue sujeto a
 revisión conjunta. Contrato gaming-v1 intacto.
+
+## C07-A4 / C07-B · Permisos definitivos y catálogos GitHub
+
+Importación dirigida de la [arquitectura canónica](CLOUD_GAMING_ARCHITECTURE.md)
+en `ff9c26500acd324f3b265dc701eed990a262a7e7` y de las decisiones del
+[estado documental](https://github.com/masQelec/service.cloud.masqelec/blob/a51bb1b5425fa9def23de1cc3639afbadfbbb486/service.cloud.masqelec/docs/STATUS_EMUELEC.md)
+en `a51bb1b5425fa9def23de1cc3639afbadfbbb486`. MASTER es el
+publicador GitHub. Ubuntu administra contenido OneDrive. Los vídeos
+de presentación salen del alcance.
+
+**C07-A4 PASS Ubuntu.** Escritura cifrada, lectura, SHA-256 idéntico,
+eliminación de la única muestra y renovación OAuth natural observada.
+El rechazo anterior de escritura desde MASTER es histórico y no
+acredita su alcance. No se utilizó esa ruta de nuevo y se retiró su CLI.
+No se creó ni instaló una credencial lectora. La
+[preparación de la ventana lectora](GAMING_READER_PREFLIGHT.md) deja
+pendientes concesión acreditada, prueba física, refresh lector,
+recuperación y arranque permanente. El operador dispensó la copia
+externa del respaldo para esta cuenta de laboratorio vacía.
+
+**C07-B PASS LAB con GitHub simulado.** El
+[borrador 2 y su prompt de traspaso](catalog-v2-draft/README.md)
+separan catálogos y media estática en `gaming/`. Se acreditaron
+generación de ZIP modificados, firma, publicación con manifiesto
+al final, sincronización incremental, rollback y vista local sin
+transporte simulado a OneDrive. Once pruebas nuevas PASS. No se
+activó transporte real, daemon ni consumidor EmuELEC. El esquema
+queda pendiente de revisión conjunta. Se conservan gaming-v1, C03-R,
+C05-B y el comportamiento multimedia. No hubo prueba física ni push.
