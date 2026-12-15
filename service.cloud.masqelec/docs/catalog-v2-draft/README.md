@@ -214,3 +214,15 @@ validación antes de levantar `CLOUD_RESOURCE_UNVERIFIED`.
 - [Generación y reconciliación](../GAMING_CACHE_AND_INVENTORY.md#c07-a9--generación-inicial-y-continuidad)
 - [Piloto rclone de solo lectura](../GAMING_READER_PREFLIGHT.md#c07-a9--piloto-nativo-de-rclone-desde-ubuntu)
 - [Referencias exactas y contrato del productor de ports](../GAMING_PORTS_HANDOFF.md#c07-b6--referencias-y-aceptación-entre-proyectos)
+
+## C08 · Descriptores aditivos de lectura parcial
+
+El descriptor opcional `strategy` reutiliza los valores del productor
+Ports. Para `REMOTE_READ`, `range_integrity` tiene `chunk_bytes`
+(potencia de dos entre 64 KiB y 4 MiB) y `digests` (SHA-256 consecutivos
+desde el offset 0). La última huella cubre los bytes restantes. El
+paquete firmado fija orden, cantidad, tamaño y SHA-256 total. El
+consumidor negocia `gaming-range/1` antes de seleccionar una generación
+con esos campos. Los clientes anteriores conservan la última
+generación que aceptan. El protocolo publicado `gaming-v1` permanece
+vigente. [Arquitectura C08](../CLOUD_GAMING_ARCHITECTURE.md#10-c08--lectura-parcial-verificada).

@@ -18,6 +18,7 @@ import zipfile
 
 from . import catalog_workspace, firmware_signature, persistent_scheduler
 from .gaming_discs import disc_dependencies
+from .gaming_ranges import range_descriptor
 from .gaming_resources import relative_path
 from .rclone_two_mount_journal import _private_dir, _sync, locked
 
@@ -123,6 +124,8 @@ class Contract:
             prefix = {"bios": "bios", "port_data": "ports", "port_script": "ports_scripts"}.get(kind, "roms")
             if parts[0] != prefix or (prefix == "roms" and parts[1] != system):
                 raise ValueError("Unsafe Gaming resource path")
+            if item.get("strategy") == "REMOTE_READ":
+                range_descriptor(item)
         for game in catalog["games"].values():
             launch = game["launch"]
             if any(resources.get(entry, {}).get("kind") != "bios" for entry in launch["bios"]):

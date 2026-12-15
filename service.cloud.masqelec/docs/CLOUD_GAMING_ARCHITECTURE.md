@@ -1,4 +1,7 @@
-# Cloud Gaming — arquitectura de almacenamiento y catálogos C07
+# Cloud Gaming — arquitectura de almacenamiento y catálogos
+
+La sección 10 define el modelo C08. Las secciones 4, 7 y 8 conservan las
+decisiones de C07 y la referencia para la materialización completa.
 
 Fecha inicial: 2026-12-14. Revisión de permisos y distribución de catálogos: 2026-12-15. Estado: DISEÑO ACORDADO / implementación y validación física pendientes.
 Este documento complementa EMUELEC_COORDINATION.md y el contrato gaming-v1, sin modificarlo.
@@ -100,3 +103,78 @@ Usar archivos sintéticos o contenidos autorizados; no realizar carga masiva ni 
 Codex Cloud debe incorporar este documento a su rama local de C05-C/C07-A mediante importación documental dirigida; no reemplazar su WIP por la rama documental. Codex EmuELEC debe revisar la sección de catálogos y acordar schema, IDs, rutas y responsabilidades con Cloud antes de implementar el intercambio. Mantener un documento canónico de formato compartido; no crear especificaciones divergentes. STATUS_EMUELEC.md debe registrar SHA y estado real de implementación, fixtures, pruebas, bloqueos y próximo paso.
 
 Pendientes: separación acreditada de permisos de lectura/escritura, configuración y acceso seguros, migración de propietarios, verificador CLOUD, formato definitivo de catálogos, integración del publicador MASTER-GitHub, acceso de publicación limitado, presupuesto de imágenes estáticas, implementación de publicación/consumo, piloto C03-R y validación física NG/NE. El incidente R12 no está atribuido a una tarea concreta; FUSE_CHILD_STILL_ACTIVE sigue siendo posible. No hay cambios funcionales en esta entrega documental.
+
+## 10. C08 · Lectura parcial verificada
+
+Base Cloud `425021cd8f5c0c2e2e3ddd270610684d6d30e276`, documentación
+`73c52781312f1f1951a4a6368f209bc29a8f16c7`, consumidor
+`7051dda96e3e0fe2d205efb9f68aa9f9eef277c8` y productor actualizado
+`8e2aba2dc8d3083e80d9ec13be1eda3350df8526`.
+
+- Ubuntu es el único escritor de OneDrive. La biblioteca permanece
+  descomprimida, con rutas canónicas y revisiones inmutables. MASTER y
+  CLIENTES usan perfiles crypt lectores independientes. La raíz Gaming
+  se configura localmente y la prueba OAuth verifica ACL por separado.
+  [Piloto lector](GAMING_READER_PREFLIGHT.md#c07-a9--piloto-nativo-de-rclone-desde-ubuntu).
+- Cloud administra su montaje Gaming y su caché dispersa VFS de solo
+  lectura. EmuELEC administra la caché técnica, la preparación local y
+  las partidas permanentes. Código, scripts ejecutables y runtimes se
+  verifican y ejecutan desde almacenamiento nativo. Cloud sincroniza
+  catálogos firmados e imágenes estáticas de GitHub, sin vídeos de
+  presentación. Navegación, LOCAL y USB funcionan sin OneDrive.
+- `gaming-range/1` es un candidato local separado de `gaming-v1`. El
+  catálogo v2 puede declarar estrategia por recurso y, para `REMOTE_READ`,
+  SHA-256 por bloques de tamaño fijo. Se comprueba cada bloque completo
+  antes de liberar bytes. El SHA-256 total y la correspondencia remota
+  se acreditan antes de firmar. El consumidor fija arranque, sesión y
+  generación. Se abren y mantienen los recursos autorizados hasta
+  acreditar la salida. Los perfiles incapaces de consumir rangos
+  verificados requieren una selección explícita de
+  `FULL_LOCAL_FALLBACK`. El fallo remoto nunca selecciona esa opción.
+- El prototipo abre clausuras compuestas únicamente por recursos
+  verificables por bloques. CUE/GDI, M3U y sus dependencias conservan
+  rutas relativas, nombres, orden y deduplicación del contrato v2. La
+  proyección para núcleos que abren archivos por ruta y las clausuras
+  mixtas (por ejemplo BIOS técnica más datos remotos) quedan pendientes.
+  `CLOUD_RESOURCE_UNVERIFIED` sigue vigente para el objetivo C08.
+- El dueño único C05-B
+  (`c16d5767b613dba5d86b67ace17692c9e7d9b47f`) admite la selección en
+  NORMAL antes de drenar. Su adaptador de laboratorio conserva lecturas
+  de la sesión en DRAINING y GAMING sin consultar Kodi ni ejecutar la
+  cola aplazable. Mantener el aislamiento C03-R
+  (`d8f9273039597c76dc73160ca0a3f8724056dd71`), la admisión PVR y el
+  retorno a Kodi. El prototipo es una llamada local del dueño existente,
+  sin servicio, socket nuevo o activación al arranque. Para integrar
+  lecturas largas se requiere un despacho acotado que preserve el reloj
+  y la respuesta del daemon, Tvheadend, grabaciones y conectividad.
+- El tamaño máximo VFS es un objetivo de limpieza. Los ficheros abiertos
+  pueden excederlo. Comprobar espacio disponible antes de admitir y antes
+  de leer, limitar lecturas e imponer concurrencia y presupuesto de
+  arranque en el destino. Evitar cualquier limpieza externa del VFS.
+  Ante una caída, seguir navegando sobre el catálogo local y servir
+  bloques disponibles. Una lectura fría puede fallar. La recuperación
+  debe volver a verificar los bloques bajo la generación fijada. En
+  laboratorio la reapertura recuperó el acceso sin remontar. El
+  descriptor anterior también respondió en la ejecución registrada,
+  pero devolvió EIO en una repetición de desarrollo.
+- Las copias NG y NE archivadas tienen `full` y límite de lectura por
+  tramo. NG v1.52.2 carece de lectura anticipada configurable, que NE
+  v1.61.1 sí ofrece. Ambas carecen de reserva mínima VFS. Se preparó
+  v1.76.1 ARMv7 para NG y AArch64 para NE como candidatos independientes
+  de multimedia. QEMU user verificó versión y opciones. La medición
+  FUSE obtuvo bloques verificados sobre crypt y HTTP local en Ubuntu.
+  El tráfico real, arranque sin red, caída durante una partida y
+  consumo sostenido de recursos en NG/NE requieren pruebas objetivo.
+  [rclone mount](https://rclone.org/commands/rclone_mount/) ·
+  [Binarios oficiales](https://rclone.org/downloads/).
+
+Criterios del siguiente ensayo NG/NE: hardware y versiones exactas,
+catálogo local desde arranque sin Internet, recuperación sin reiniciar
+Kodi o multimedia, lecturas frías y calientes contadas por separado,
+integridad por bloque tras un corte, presupuesto de disco y recursos
+bajo carga PVR, cambios CUE/M3U y cierre con SRAM íntegra. Acreditar por
+separado EmulationStation, Mali/EGL/GLES, mandos, audio y rendimiento.
+GDI en dispositivo espera un Flycast compatible.
+[Inventario y pruebas de publicación](GAMING_CACHE_AND_INVENTORY.md#c08--publicación-por-correspondencia-verificable) ·
+[Traspaso Ports](GAMING_PORTS_HANDOFF.md#c08--entrega-r00-g1-y-piloto-2048) ·
+[Catálogo firmado](catalog-v2-draft/README.md).

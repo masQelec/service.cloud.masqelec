@@ -71,3 +71,28 @@ Las variantes con ejecutables o scripts generales amplían esa misma
 fuente de verdad cuando el productor acepte sus campos. Este corte
 prepara ese acuerdo y sus referencias. Se mantiene el esquema único y
 el productor conserva su código y releases.
+
+## C08 · Entrega R00-G1 y piloto 2048
+
+Consumir `schema_version=1` del productor, fijado en
+`8e2aba2dc8d3083e80d9ec13be1eda3350df8526` sobre el piloto
+`f067c2b1c540cd94900e1026ee314c5f403a6276`. Sus traspasos
+`docs/handoffs/R00_G1_PORTS_TO_CLOUD.md` y
+`docs/handoffs/R00_G1_PORTS_TO_EMUELEC.md` describen árboles
+descomprimidos, variantes, recursos compartidos y los manifiestos únicos.
+Cloud solo añade metadatos de distribución e integridad en el catálogo
+firmado. Conserva los cuatro valores del productor `REMOTE_READ`,
+`LOCAL_TECHNICAL`, `LOCAL_PREPARATION` y `FULL_LOCAL_FALLBACK`.
+Los tres últimos requieren política del consumidor. EmuELEC resuelve
+ABI, runtimes, preparación, ejecución y persistencia en local.
+
+Primer piloto 2048: fijar variante NG/NE, verificar el manifiesto y
+el núcleo `core/2048_libretro.so`, y prepararlo como
+`LOCAL_TECHNICAL` en la caché nativa. El índice R00-G1 declara ambos
+conjuntos de datos vacíos. SDL2 sigue siendo un runtime independiente.
+La referencia `ports_scripts` se trata como dato hasta que exista un
+adaptador autorizado. El juego conserva sus saves locales y carga
+sin ROM. Acreditar arranque y cierre, caché técnica y save en ambas
+variantes. Usar un fixture sintético independiente para comprobar
+lectura remota por rangos. La aprobación de publicación del port y
+sus licencias sigue bajo custodia del productor.

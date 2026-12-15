@@ -409,3 +409,19 @@ cifrado, compilaciones ni pruebas de decodificador.
 - **Verificación.** Seis unitarias nuevas, cuatro escenarios NG/NE y dos
   operaciones de Ubuntu, más tres regresiones dirigidas. Se aceptaron 79
   evidencias anteriores sin recompilar firmware ni ejecutar en equipos.
+
+## C08-A / C08-B / C08-C
+
+- Candidato Cloud para lectura parcial con prueba por bloque en
+  Ubuntu sobre crypt, FUSE de solo lectura y HTTP sintético. Se
+  conservaron el protocolo v1, la descarga completa de C07 y los
+  dos rclone multimedia. Los candidatos ARMv7 y AArch64 se verificaron
+  en QEMU user. El consumidor EmuELEC de laboratorio tiene interfaz
+  de rangos y mantiene el bloqueo de lanzamiento objetivo.
+- La generación de inventario se mantiene. MASTER y CLIENTE requieren
+  invitación y consentimiento separados para el piloto OneDrive.
+  Lectura real, proyección verificable para núcleos nativos y ensayo
+  físico NG/NE son puertas pendientes.
+- El productor avanzó a `8e2aba2dc8d3083e80d9ec13be1eda3350df8526`.
+  [Arquitectura](CLOUD_GAMING_ARCHITECTURE.md#10-c08--lectura-parcial-verificada) ·
+  [2048](GAMING_PORTS_HANDOFF.md#c08--entrega-r00-g1-y-piloto-2048).

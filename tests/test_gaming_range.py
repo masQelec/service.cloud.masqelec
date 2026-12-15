@@ -1,0 +1,167 @@
+import errno
+import hashlib
+from io import BytesIO
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from lib import backend_owner, gaming, gaming_catalog as catalog, quiesce
+from lib.gaming_inventory import RemoteProof
+from lib.gaming_range_backend import CacheProfile, DaemonRangeAdapter, read_only_gaming
+from lib.gaming_ranges import BLOCKED, MIN_CHUNK, VERSION, RangeSessions, build_integrity, evidence_state
+from lib.gaming_resources import Resource
+
+import test_gaming_catalog_v2 as prior
+
+
+CONTENT = b"A" * MIN_CHUNK + b"B" * MIN_CHUNK + b"END"
+RESOURCE = Resource("roms/nes/a.nes", len(CONTENT), hashlib.sha256(CONTENT).hexdigest())
+PROOF = RemoteProof("present", RESOURCE.size, RESOURCE.sha256)
+
+
+@unittest.skipUnless(prior.find_spec("jsonschema") and prior.shutil.which("openssl"), "lab signing tools")
+class RangeCatalogTests(unittest.TestCase):
+    setUpClass = classmethod(prior.CatalogV2Tests.setUpClass.__func__)
+    prepare = prior.CatalogV2Tests.prepare
+    sign = prior.CatalogV2Tests.sign
+    push = prior.CatalogV2Tests.push
+
+    def setUp(self):
+        prior.CatalogV2Tests.setUp(self)
+        manifest, objects = self.artifacts[1]
+        package = manifest["systems"]["nes"]["package"]
+        with zipfile.ZipFile(BytesIO(objects[package["path"]])) as archive:
+            self.platform = catalog.decode(archive.read("catalog.json"))
+        self.key = self.platform["games"]["a"]["launch"]["primary"]
+        self.entry = self.platform["resources"][self.key]
+        self.entry.update(path=RESOURCE.path, bytes=RESOURCE.size, sha256=RESOURCE.sha256, strategy="REMOTE_READ",
+                          range_integrity=build_integrity(BytesIO(CONTENT), RESOURCE, PROOF, chunk_bytes=MIN_CHUNK))
+        self.mount = self.home / "mount"
+        self.path = self.mount / RESOURCE.path
+        self.path.parent.mkdir(parents=True)
+        self.path.write_bytes(CONTENT)
+        self.root = self.home / "run"
+        self.policy = backend_owner.schedule_path(self.home)
+        backend_owner.select(self.policy, backend_owner.DAEMON, self.root)
+        self.fits = True
+        self.sessions = RangeSessions(self.mount, read_only_mount=Path.is_dir,
+                                      has_reserve=lambda: self.fits, max_resources=8)
+
+    def publish_selection(self):
+        manifest, objects = self.artifacts[1]
+        package = manifest["systems"]["nes"]["package"]
+        data = catalog.build_zip(self.platform)
+        package.update(bytes=len(data), sha256=catalog.digest(data))
+        objects[package["path"]] = data
+        self.push(1)
+        self.client.sync(self.remote)
+        self.remote.reads.clear()
+        return dict(boot="boot", session="one", generation=self.client.state()["active"])
+
+    def test_signed_random_read_and_no_provider_catalog_access(self):
+        identity = self.publish_selection()
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot="boot")
+            self.assertEqual(adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a"),
+                             (self.key,))
+            quiesce.write_state(self.root, gaming.SESSION, {"boot_id": "boot", "mode": "GAMING"})
+            self.assertEqual(adapter.read(VERSION, **identity, resource_id=self.key, offset=MIN_CHUNK-2, count=4),
+                             b"AABB")
+            self.assertEqual(adapter.read(VERSION, **identity, resource_id=self.key, offset=RESOURCE.size-3, count=8),
+                             b"END")
+            self.assertEqual([], self.remote.reads)
+            with self.assertRaisesRegex(ValueError, BLOCKED):
+                adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a")
+            self.assertFalse(adapter.release(VERSION, **identity, consumer_exited=False))
+            self.assertTrue(adapter.release(VERSION, **identity, consumer_exited=True))
+        self.assertFalse(adapter.release(VERSION, **identity, consumer_exited=True))
+
+    def test_offline_retry_tamper_reserve_and_generation(self):
+        identity = self.publish_selection()
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot="boot")
+            with self.assertRaisesRegex(ValueError, BLOCKED):
+                adapter.prepare("gaming-v1", self.client, **identity, system="nes", game_id="a")
+            adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a")
+            request = dict(identity, resource_id=self.key, offset=0, count=2)
+            with patch("lib.gaming_ranges.os.pread", side_effect=OSError(errno.EIO, "offline")):
+                with self.assertRaises(OSError):
+                    adapter.read(VERSION, **request)
+            self.assertEqual(adapter.read(VERSION, **request), b"AA")
+            for overrides in ({"boot": "other"}, {"generation": "0"*64}, {"resource_id": "not-admitted"}):
+                with self.assertRaisesRegex(ValueError, BLOCKED):
+                    adapter.read(VERSION, **dict(request, **overrides))
+            self.fits = False
+            with self.assertRaisesRegex(ValueError, BLOCKED):
+                adapter.read(VERSION, **request)
+            self.fits = True
+            with self.path.open("r+b") as output:
+                output.write(b"X")
+            with self.assertRaisesRegex(ValueError, BLOCKED):
+                adapter.read(VERSION, **request)
+            self.assertTrue(adapter.release(VERSION, **identity, consumer_exited=True))
+
+    def test_catalogue_and_owner_start_without_gaming_mount(self):
+        identity = self.publish_selection()
+        self.remote.fail_path = catalog.MANIFEST
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot="boot")
+            with patch.object(self.sessions, "read_only_mount", return_value=False):
+                self.assertIn("a", self.client.local_view()["nes"]["games"])
+                with self.assertRaisesRegex(ValueError, BLOCKED):
+                    adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a")
+                self.assertEqual(self.remote.reads, [])
+            self.assertEqual(adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a"),
+                             (self.key,))
+            self.assertTrue(adapter.release(VERSION, **identity, consumer_exited=True))
+
+    def test_admission_rejects_bad_block_map_and_symlink(self):
+        good = self.entry["range_integrity"]["digests"]
+        self.entry["range_integrity"]["digests"] = good[:-1]
+        with self.assertRaisesRegex(ValueError, BLOCKED):
+            self.contract.catalog(catalog.encode(self.platform), "nes", 1)
+        self.entry["range_integrity"]["digests"] = good
+        identity = self.publish_selection()
+        self.path.unlink()
+        self.path.symlink_to(self.home / "elsewhere")
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot="boot")
+            with self.assertRaises(OSError):
+                adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a")
+        self.assertIsNone(self.sessions.session)
+        self.assertEqual(self.sessions.readers, {})
+
+
+class RangeRulesTests(unittest.TestCase):
+    def test_inventory_evidence_and_signed_chunk_provenance(self):
+        size = RESOURCE.size
+        self.assertEqual(evidence_state(size), "INVENTORIED")
+        self.assertEqual(evidence_state(size, RESOURCE), "LOCAL_HASH")
+        self.assertEqual(evidence_state(size, remote=PROOF), "REMOTE_CORRESPONDENCE")
+        self.assertEqual(evidence_state(size, RESOURCE, PROOF), "VERIFIED")
+        self.assertEqual(evidence_state(size, RESOURCE, RemoteProof("present", size, "0"*64)), "PENDING")
+        self.assertEqual(evidence_state(size, excluded=True), "EXCLUDED")
+        for data, proof in ((CONTENT, None), (b"x" + CONTENT[1:], PROOF), (CONTENT[:-1], PROOF)):
+            with self.assertRaisesRegex(ValueError, BLOCKED):
+                build_integrity(BytesIO(data), RESOURCE, proof)
+
+    def test_profile_and_exact_read_only_mount(self):
+        mount = Path("/run/gaming")
+        ro = "36 24 0:32 / /run/gaming ro,nosuid - fuse.rclone gaming_crypt: rw\n"
+        self.assertTrue(read_only_gaming(mount, ro))
+        for bad in (ro.replace(" ro,", " rw,"), ro + ro, ro.replace("gaming_crypt:", "media:"),
+                    ro.replace(" / /run/gaming", " /other /run/gaming")):
+            self.assertFalse(read_only_gaming(mount, bad))
+        with tempfile.TemporaryDirectory() as folder:
+            profile = CacheProfile(Path(folder), 2**21, 4096)
+            with patch("lib.gaming_range_backend.os.statvfs",
+                       return_value=SimpleNamespace(f_bavail=1, f_frsize=4096)):
+                self.assertFalse(profile.available())
+            command = profile.command("/opt/gaming/rclone", mount, "/run/gaming-reader.conf")
+            for flag in ("--read-only", "--vfs-read-ahead", "--vfs-cache-min-free-space"):
+                self.assertIn(flag, command)
+            with self.assertRaises(ValueError):
+                profile.command("/usr/bin/rclone", mount, "/run/gaming-reader.conf")
