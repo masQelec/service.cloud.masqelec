@@ -458,3 +458,66 @@ legacy del primer elemento de `authorized_keys` usa material
 público y no se toma como clave confidencial de este perfil.
 No publicar la ruta lógica ni sobres reales hasta confirmar
 los controles del canal. El piloto físico es solo MASTER.
+
+### C10-B · Identidad propietaria y autorización real
+
+rclone 1.60.1-DEV en Ubuntu expone `--onedrive-access-scopes`.
+El perfil escritor de Gaming utiliza los valores por defecto:
+carece de aplicación personalizada y de scopes explícitos. El
+valor por defecto de rclone incluye permisos de escritura.
+La credencial escritora queda exclusivamente en Ubuntu.
+[Opciones OAuth de rclone](https://rclone.org/onedrive/#onedrive-access-scopes).
+
+Microsoft admite `Files.Read` delegado para cuentas Personal.
+Por tanto una identidad propietaria puede conceder lectura por
+medio de otra aplicación OAuth dedicada. La ACL de propietario
+sigue permitiendo escritura cuando se usa otro grant. Además,
+`Files.Read` alcanza los archivos del usuario y `root_folder_id`
+limita la ruta de rclone, sin reducir el permiso del token.
+El refresh token está ligado a la combinación usuario/aplicación
+y puede pedir permisos que esa combinación ya tenga concedidos.
+[Permisos Graph](https://learn.microsoft.com/en-us/graph/permissions-reference#filesread) ·
+[Renovación OAuth de Microsoft](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens).
+
+Para aceptar la identidad propietaria se necesita una aplicación
+dedicada con un `client_id` distinto, sin grants de escritura,
+consentimiento nuevo, evidencia del scope devuelto por Microsoft
+al consentir y renovar, y lectura crypt acreditada. El texto
+`access_scopes` de la configuración indica lo solicitado. La
+verificación C10 del lector compartido no aporta esa evidencia
+para el caso propietario. Mientras esas condiciones sigan
+pendientes, el piloto utiliza una única cuenta lectora con ACL
+**Puede ver**. El propietario puede elegir acreditar el grant
+dedicado en Ubuntu antes de distribuirlo.
+
+### C10-B · Canal y autorización de dispositivo
+
+Auditoría del flujo actual: MASTER publica el sobre MQC2 tras
+probar la credencial en copia y cotejar la generación. CLIENTE
+detecta error OAuth, autentica la entrega y aplica el cambio
+transaccional a su cuenta multimedia. Legacy y v2 usan rutas
+distintas. Los planes locales exigen FUSE de solo lectura. La
+clasificación MASTER en `device_utils.is_master_device()`
+cruza MAC eth0 y nombre ZeroTier. Esa condición identifica rol
+y no expresa la decisión de mantenimiento.
+
+La ruta verificada de Cloud apunta a
+`raw.githubusercontent.com/masQelec/cloud.masqelec`, repositorio
+público comprobado mediante su metadata. La clave legacy de
+MQC2 se deriva de la primera línea válida de `authorized_keys`,
+material público. No se encontró un recuperador privado apto
+para entregar la credencial del slot 3 ni el contrato efectivo
+del addon de mantenimiento en los checkouts y repositorios
+disponibles. No se concluye que estén ausentes en el dispositivo.
+
+Para ligar el candidato C10 al canal autorizado, hace falta la
+referencia al recuperador privado con autenticación y clave
+confidencial, y el punto que publica la decisión vigente de
+mantenimiento. `gaming_slot3_delivery.stage_reader` recibe esas
+dos dependencias y verifica dispositivo, revisión, sobre,
+identidad OneDrive y separación de multimedia. El rechazo
+ocurre antes de recibir y de escribir el candidato si falta
+una decisión válida. La lista negra sigue bajo el addon. Su
+bloqueo restringe admisión local. La revocación del grant
+Microsoft se administra por separado.
+[Repositorio Cloud inspeccionado](https://github.com/masQelec/cloud.masqelec).
