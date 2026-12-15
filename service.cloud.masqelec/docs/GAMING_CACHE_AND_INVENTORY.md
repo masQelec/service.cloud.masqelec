@@ -209,3 +209,32 @@ confirmadas. Una reconciliación acotada compara rutas conocidas, sin
 convertir una ausencia o un error en baja. La ejecución posterior del
 recolector devuelve el resumen persistido sin volver a llamar al remoto.
 [Control de rclone](https://rclone.org/rc/#operations-list-list-the-given-remote-and-path-in-json-format).
+
+## C08 · Publicación por correspondencia verificable
+
+Conservar la generación `0b16f1f28827` y su diario. Tiene 1.888 rutas
+válidas, dos excluidas, un recurso verificado vigente y 1.887 pendientes.
+Una huella histórica permanece pendiente hasta acreditar la revisión
+actual. Se priorizan incorporaciones nuevas con fuente original local y
+las comprobaciones precisas solicitadas a partir del diario.
+
+1. Registrar ruta, versión y longitud del recurso inventariado. Calcular
+   el SHA-256 de los originales disponibles localmente y guardar su
+   procedencia. Nombre y tamaño únicamente sirven para elegir candidatos.
+2. Obtener prueba independiente del objeto remoto exacto y de la revisión
+   lectora. Aceptar un recibo autenticado que vincule esa revisión con el
+   SHA-256 completo, o una lectura en claro acotada que lo confirme. Si
+   el recibo falta, mantener pendiente. No convertir hashes del cifrado,
+   coincidencias nominales o datos de otra generación en SHA-256 remoto.
+3. Distinguir `INVENTORIED`, `LOCAL_HASH`, `REMOTE_CORRESPONDENCE`,
+   `VERIFIED`, `PENDING` y `EXCLUDED`. Verificar de nuevo el flujo local
+   y generar la tabla de hashes por bloque solo cuando coincidan ambos
+   SHA-256. Firmar el descriptor a través del paquete vinculado al
+   manifiesto del catálogo. La función de laboratorio `build_integrity`
+   consume una prueba ya acreditada. La obtención y custodia de recibos
+   reales sigue en el flujo de publicación.
+4. Si cambia un objeto publicado, preparar revisión nueva y verificar
+   antes de activar. Mantener la generación vigente y su anterior
+   mientras sigan referenciadas. Los bloques activos permanecen sujetos
+   a verificación. Registrar bajas confirmadas mediante el diario o una
+   comprobación acotada.
