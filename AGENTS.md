@@ -17,7 +17,20 @@
   No duplicar pruebas/documentación ni ejecutar dos ventanas físicas
   simultáneas. Coordinar cambios y despliegues con una única autoridad.
 
+## Sincronización con GitHub
+
+- Después de cada hito validado, hacer commit y push a su rama de desarrollo
+  Cloud. No acumular fases de desarrollo únicamente en local.
+- Mantener sincronizados el código, la documentación, el contrato y
+  STATUS_EMUELEC.md cuando el hito los afecte.
+- Revisar los commits salientes para excluir credenciales, tokens y datos
+  sensibles. Usar solo pushes por avance rápido, sin force-push. Después
+  del push, verificar que el HEAD local coincide con la referencia remota.
+- La autorización permanente cubre los avances acreditados en ramas de
+  desarrollo Cloud. Las releases de producción y la integración en ramas
+  estables requieren autorización explícita.
+
 El contrato Cloud/EmuELEC se mantiene exclusivamente en la rama de
 coordinación. Preservar WIP y no cambiar ni desplegar la rama 21, firmware,
-Tvheadend ni EmuELEC desde esta integración. Las ventanas físicas y la
-publicación requieren autorización explícita.
+Tvheadend ni EmuELEC desde esta integración. Las ventanas físicas requieren
+autorización explícita.
