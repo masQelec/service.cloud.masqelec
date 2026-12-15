@@ -38,8 +38,8 @@ hasta que el consumidor y los perfiles objetivo estén acreditados.
 ## C07-B6 · Referencias y aceptación entre proyectos
 
 Contrato contrastado con `masQelec-Ports`
-`859b9e961c86c32735f68b315aded13136e01275`, que conserva el validador
-`ports/manifest.py` de la base `ba36dae`. El productor conserva la
+`f067c2b1c540cd94900e1026ee314c5f403a6276`, descendiente de
+`859b9e961c86c32735f68b315aded13136e01275`. El productor conserva la
 autoridad sobre el archivo `manifest.json`, el ZIP por variante o grupo
 de variantes, sus hashes y las licencias. La revisión de preparación
 Cloud parte de `782bdcf031c5b1114a16a3ed2ae5044f7cc74555` y el repositorio
@@ -56,9 +56,18 @@ productor lo identifique y que el adaptador lo apruebe. La sesión asigna
 rutas persistentes según el perfil del consumidor. Cada objetivo exige
 evidencia y licencias propias aunque comparta los bytes con otro.
 
-`schema_version=1` admite un borrador de productor con campos de
-ejecución todavía sin concretar. La extensión aditiva de ejecutables,
-runtimes y artefactos por objetivo debe quedar en ese mismo manifiesto y
-ser aceptada por el productor antes de admitir una entrega. Este corte
-prepara ese acuerdo y sus referencias. No crea otro esquema, compilador
-ni variante del repositorio productor.
+En el subtipo experimental 2048, `id=masqelec-2048`,
+`engine=libretro`, `core`, `core_sha256`, `profile_sha256`,
+`frontend_required` y `storage` ya tienen representación concreta.
+`payload_files` fija el tamaño y SHA-256 de cada miembro. El
+`port-dependencies.json` externo es la misma representación que el
+`manifest.json` del ZIP. Se contrastaron igualdad y hashes para NG y NE
+con los artefactos R00-D2-E1. El catálogo permanece deshabilitado y el
+manifiesto declara publicación bloqueada. El adaptador necesita
+RetroArch API 1 con contenido vacío y perfil persistente propio. El
+paquete SDL2 es una línea de runtime del mismo productor.
+
+Las variantes con ejecutables o scripts generales amplían esa misma
+fuente de verdad cuando el productor acepte sus campos. Este corte
+prepara ese acuerdo y sus referencias. Se mantiene el esquema único y
+el productor conserva su código y releases.
