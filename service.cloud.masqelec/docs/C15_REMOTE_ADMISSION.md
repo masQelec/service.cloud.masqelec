@@ -33,3 +33,32 @@ bloques futuros. La prueba física y el lector OneDrive siguen pendientes.
 
 Pruebas dirigidas: los tres casos nuevos test_v1_bridge_* en
 tests/test_gaming_range.py. No se repiten benchmarks ni compilaciones.
+
+## C15-B2 — Reserva transaccional de sesión (LAB)
+
+El método interno reserve_v1 usa el mismo lock admission y el documento
+session-v1 existente. Solo se admite en raíces aisladas, con el propietario
+C05-B vivo y la preparación en memoria de B1. Revalida el ID de sesión,
+boot, generación activa y descriptores fijados; exige trabajo drenado,
+ausencia de tareas Kodi pendientes y prueba del servicio Kodi vivo.
+No espera por un lock de rangos mientras tiene admission ni consulta FUSE
+dentro de la transacción. Si el catálogo está cambiando, se rechaza la
+reserva y el llamante debe volver a preparar tras liberar la anterior.
+El rollback manual de catálogo queda fuera de esta interfaz experimental.
+
+La reserva cierra admisión en DRAINING, no concede READY. La ruta pública
+Gaming v1 sigue anunciando LOCAL y USB; status y confirm de una reserva
+CLOUD devuelven CLOUD_RESOURCE_UNVERIFIED. Una reserva superviviente
+a la salida del dueño tampoco concede autorización. Se conserva cancel
+del controlador real y se exige su marcador durable antes de liberar
+el pin reservado, junto a la confirmación de consumidor ausente.
+El acceso experimental a los rangos reservados revalida el estado v1
+antes y después de leer; después de cancelar no se entrega contenido.
+No se modifica el transporte ni el esquema v1.
+
+El supervisor de proyección todavía debe acreditar su proceso vivo y
+cierre real del consumidor, limitar operaciones FUSE bloqueadas y conectar
+el handoff entre procesos. La reserva de B2 no se registra en el daemon
+operativo ni en el CLI. No se autoriza CLOUD ni se inicia Kodi/EmuELEC.
+Los tres casos nuevos test_v1_reservation_* usan el gate v1 real sobre
+un laboratorio aislado. No sustituyen la prueba física.

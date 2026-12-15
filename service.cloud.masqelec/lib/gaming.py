@@ -246,6 +246,12 @@ def dispatch(req, response, root, clock, proof_started, restored, original):
         q.write_state(root, retired_name, {"result": result})
         q.write_state(root, SESSION, {**session, "mode": "NORMAL"})
         return {**response, "mode": "NORMAL", "result": result}
+    # A remote reservation is not a launch authorization. Even after an
+    # owner restart or a surviving lab reservation, v1 must fail closed
+    # until a live projection and its transactional proof are integrated.
+    if session.get("source") == "CLOUD":
+        return {**response, "result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED",
+                "resources": session["resources"]}
     if session["mode"] == "GAMING":
         return {**response, "result": "CONFIRMED"}
     outcome = assess(root, session, clock)

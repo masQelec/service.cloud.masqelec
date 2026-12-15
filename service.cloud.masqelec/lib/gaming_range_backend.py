@@ -1,9 +1,11 @@
 """Candidate Gaming-only VFS profile and C05-B owner adapter. LAB wiring only."""
 from dataclasses import dataclass
 from functools import partial
+import fcntl
 import os
 from pathlib import Path
 import re
+import time
 
 from . import backend_owner, cloud_daemon, gaming, quiesce
 from .gaming_ranges import BLOCKED, MAX_CHUNK, VERSION
@@ -82,6 +84,8 @@ class DaemonRangeAdapter:
         if not isinstance(owner, backend_owner.DaemonLease) or not owner.owned():
             raise ValueError(BLOCKED)
         self.ranges, self.owner, self.boot = ranges, owner, boot
+        self._v1_prepared = None
+        self._v1_reserved = False
 
     def _mode(self):
         return cloud_daemon.operating_mode(self.owner.root, self.boot)
@@ -117,7 +121,68 @@ class DaemonRangeAdapter:
                 self.ranges.release(boot=boot, session=session, generation=generation,
                                     consumer_exited=True)
                 raise
+            self._v1_prepared = (catalog, (boot, session, generation), tuple(resource_ids))
             return required
+
+    def reserve_v1(self, version, *, boot, session, generation):
+        """Reserve the real v1 drain in an isolated lab; never authorize READY.
+
+        Only the live owner holding the exact in-memory prepared descriptors
+        may reserve. The durable session blocks other work if this owner dies.
+        No FUSE, network or blocking range operation under admission.
+        """
+        self._check_session_owner(version, boot)
+        root = self.owner.root
+        if root.resolve() == quiesce.ROOT.resolve() or any(
+                p == Path("/storage") or Path("/storage") in p.parents
+                for p in (root.resolve(), self.owner.path.resolve(),
+                          self.ranges.mount.resolve())):
+            raise ValueError("Remote reservation is restricted to laboratory paths")
+        identity = (boot, session, generation)
+        prepared = self._v1_prepared
+        if prepared is None or prepared[1] != identity or self._v1_reserved:
+            raise ValueError(BLOCKED)
+        catalog, _, resources = prepared
+        # The range lock must not wait on a stuck read while admission is held.
+        if not self.ranges.lock.acquire(blocking=False):
+            raise BlockingIOError(BLOCKED)
+        try:
+            with quiesce._lock("admission", fcntl.LOCK_EX | fcntl.LOCK_NB, root):
+                if (not self.owner.owned()
+                        or backend_owner.selected(self.owner.path) != backend_owner.DAEMON
+                        or quiesce.closed(root) or not quiesce.drained(root)
+                        or quiesce.has_kodi_jobs(root)
+                        or quiesce.read_state(root, "retired-" + session) is not None
+                        or self.ranges.session != identity
+                        or catalog.state()["active"] != generation):
+                    raise ValueError(BLOCKED)
+                # Reuse the same live Kodi service proof as the v1 controller.
+                try:
+                    with quiesce.service(root):
+                        raise ValueError(BLOCKED)
+                except BlockingIOError:
+                    pass
+                quiesce.write_state(root, gaming.SESSION, {
+                    "id": session, "boot_id": boot, "mode": "DRAINING",
+                    "source": "CLOUD", "resources": list(resources),
+                    "started": time.monotonic(), "generation": generation})
+                self._v1_reserved = True
+        finally:
+            self.ranges.lock.release()
+        return "DRAINING"
+
+    def _check_reserved_read(self, boot, session, generation):
+        if not self._v1_reserved:
+            return
+        prepared = self._v1_prepared
+        state = quiesce.read_state(self.owner.root, gaming.SESSION)
+        if (prepared is None or prepared[1] != (boot, session, generation)
+                or not state or state.get("id") != session or state.get("boot_id") != boot
+                or state.get("source") != "CLOUD" or state.get("mode") != "DRAINING"
+                or state.get("generation") != generation
+                or state.get("resources") != list(prepared[2])
+                or quiesce.read_state(self.owner.root, "retired-" + session) is not None):
+            raise ValueError(BLOCKED)
 
     def _check_session_owner(self, version, boot):
         if version != VERSION or not self.owner.owned() or boot != self.boot:
@@ -127,21 +192,45 @@ class DaemonRangeAdapter:
         # The owner authorizes on its own thread. The range lease validates
         # identity again when a worker reaches the pinned descriptors.
         self._check_session_owner(version, request.get("boot"))
+        self._check_reserved_read(request.get("boot"), request.get("session"), request.get("generation"))
         return partial(self.ranges.read, **request)
 
     def finish_read(self, version, *, boot, session, generation):
         self._check_session_owner(version, boot)
+        self._check_reserved_read(boot, session, generation)
         self.ranges.require_session(boot=boot, session=session, generation=generation)
 
     def read(self, version, **request):
-        return self.authorized_read(version, **request)()
+        data = self.authorized_read(version, **request)()
+        if self._v1_reserved:
+            self.finish_read(version, boot=request["boot"], session=request["session"],
+                             generation=request["generation"])
+        return data
 
     def layout(self, version, **request):
         if version != VERSION or not self.owner.owned() or request.get("boot") != self.boot:
             raise ValueError(BLOCKED)
+        self._check_reserved_read(request.get("boot"), request.get("session"), request.get("generation"))
         return self.ranges.layout(**request)
 
     def release(self, version, **request):
         if version != VERSION or not self.owner.owned() or request.get("boot") != self.boot:
             return False
-        return self.ranges.release(**request)
+        if self._v1_reserved:
+            prepared = self._v1_prepared
+            identity = (request.get("boot"), request.get("session"), request.get("generation"))
+            if prepared is None or prepared[1] != identity or request.get("consumer_exited") is not True:
+                return False
+            root = self.owner.root
+            state = quiesce.read_state(root, gaming.SESSION)
+            retired = quiesce.read_state(root, "retired-" + identity[1])
+            # No CLOUD game can be launched by this lab reservation. Require
+            # actual v1 cancellation and absence of our active session.
+            if (retired != {"result": "CANCELLED"} or state is None
+                    or (state.get("id") == identity[1] and state.get("mode") != "NORMAL")):
+                return False
+        released = self.ranges.release(**request)
+        if released:
+            self._v1_reserved = False
+            self._v1_prepared = None
+        return released

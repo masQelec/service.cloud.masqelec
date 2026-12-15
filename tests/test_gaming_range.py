@@ -115,6 +115,78 @@ class RangeCatalogTests(unittest.TestCase):
             self.assertEqual({}, self.sessions.readers)
             self.assertTrue(quiesce.drained(self.root))
 
+    def _reservation_identity(self):
+        return dict(self.publish_selection(),
+                    boot="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    session="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+
+    def _reservation_command(self, identity, op, **args):
+        bootfile = self.home / "reservation-boot"
+        bootfile.write_text(identity["boot"])
+        return gaming.command(dict(version=1, operation=op, boot_id=identity["boot"],
+                                   session_id=identity["session"], **args),
+                              root=self.root, boot=bootfile, instance=lambda: "a"*32)
+
+    def test_v1_reservation_uses_real_drain_and_cancel_never_ready(self):
+        identity = self._reservation_identity()
+        with backend_owner.daemon(self.policy, self.root) as owner, quiesce.service(self.root):
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot=identity["boot"])
+            adapter.prepare_v1(VERSION, self.client, **identity, system="nes", game_id="a",
+                               resource_ids=[self.key])
+            self.assertEqual(adapter.reserve_v1(VERSION, **identity), "DRAINING")
+            self.assertTrue(quiesce.closed(self.root))
+            with self.assertRaises(BlockingIOError):
+                with quiesce.operation(self.root):
+                    pass
+            for op in ("status", "confirm_gaming"):
+                result = self._reservation_command(identity, op)
+                self.assertEqual((result["result"], result["reason"]), ("BLOCKED", BLOCKED))
+            self.assertEqual(adapter.read(VERSION, **identity, resource_id=self.key, offset=0, count=2),
+                             b"AA")
+            self.assertFalse(adapter.release(VERSION, **identity, consumer_exited=True))
+            self.assertEqual(self._reservation_command(identity, "cancel")["result"], "CANCELLED")
+            with self.assertRaises(ValueError):
+                adapter.read(VERSION, **identity, resource_id=self.key, offset=0, count=2)
+            self.assertFalse(adapter.release(VERSION, **identity, consumer_exited=False))
+            self.assertTrue(adapter.release(VERSION, **identity, consumer_exited=True))
+            self.assertTrue(quiesce.drained(self.root))
+            self.assertFalse(quiesce.closed(self.root))
+
+    def test_v1_reservation_rechecks_generation_work_and_kodi(self):
+        identity = self._reservation_identity()
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot=identity["boot"])
+            adapter.prepare_v1(VERSION, self.client, **identity, system="nes", game_id="a",
+                               resource_ids=[self.key])
+            with self.assertRaises(ValueError):
+                adapter.reserve_v1(VERSION, **identity)
+            with quiesce.service(self.root):
+                with quiesce.operation(self.root, worker="catalog_sync"):
+                    with self.assertRaises(ValueError):
+                        adapter.reserve_v1(VERSION, **identity)
+                with patch.object(self.client, "state", return_value={"active": "0"*64}):
+                    with self.assertRaises(ValueError):
+                        adapter.reserve_v1(VERSION, **identity)
+                self.assertIsNone(quiesce.read_state(self.root, gaming.SESSION))
+                self.assertTrue(adapter.release(VERSION, **identity, consumer_exited=True))
+
+    def test_v1_reservation_does_not_restore_authority_after_owner_exit(self):
+        identity = self._reservation_identity()
+        with backend_owner.daemon(self.policy, self.root) as owner, quiesce.service(self.root):
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot=identity["boot"])
+            adapter.prepare_v1(VERSION, self.client, **identity, system="nes", game_id="a",
+                               resource_ids=[self.key])
+            adapter.reserve_v1(VERSION, **identity)
+        # Model process loss: descriptors close, durable v1 reservation stays.
+        self.sessions.release(**identity, consumer_exited=True)
+        with backend_owner.daemon(self.policy, self.root) as new_owner:
+            fresh = DaemonRangeAdapter(self.sessions, owner=new_owner, boot=identity["boot"])
+            with self.assertRaises(ValueError):
+                fresh.reserve_v1(VERSION, **identity)
+            self.assertEqual(self._reservation_command(identity, "confirm_gaming")["reason"], BLOCKED)
+            self.assertEqual(self._reservation_command(identity, "cancel")["result"], "CANCELLED")
+        self.assertFalse(quiesce.closed(self.root))
+
     def test_signed_random_read_and_no_provider_catalog_access(self):
         identity = self.publish_selection()
         with backend_owner.daemon(self.policy, self.root) as owner:
