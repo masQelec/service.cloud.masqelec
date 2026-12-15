@@ -256,6 +256,11 @@ def tick(rpc_call, *, adapter_factory=None, txn_parent=None):
             return "BLOCKED_MEDIA_FIXTURES"
         adapter = maker(rpc_call=rpc_call, live_enabled=True,
                         known_media_files=known)
+        # Boot recovery installation can change systemd even if cutover later
+        # refuses an occupied or unsupported layout. The cutover repeats this
+        # preflight under its transaction lock before changing any mounts.
+        if not adapter.legacy_preflight():
+            return "BLOCKED_LEGACY_PREFLIGHT"
         boot_ready = boot_install.ensure_installed(adapter, authorized=True)
         if boot_ready != "READY":
             return boot_ready if boot_ready in _STATUSES else (

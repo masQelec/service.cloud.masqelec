@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Pruebas del primer arranque: flags desactivados, idle, idempotencia."""
 import sys
+import tempfile
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -268,6 +269,24 @@ class FirstRunTests(unittest.TestCase):
              flags[5], flags[6]:
             self.assertEqual(auto.tick(lambda _: "{}"),
                              "BLOCKED_BOOT_INSTALL_UNVERIFIED")
+        cut.assert_not_called()
+
+    def test_ineligible_legacy_layout_does_not_install_boot_recovery(self):
+        with tempfile.TemporaryDirectory() as parent, \
+             mock.patch.object(auto.os, "geteuid", return_value=0), \
+             mock.patch.object(auto.rollout, "mode", return_value="legacy"), \
+             mock.patch.object(auto.kodi_idle, "is_playback_idle", return_value=True), \
+             mock.patch.object(publication, "available", return_value=True), \
+             mock.patch.object(constants, "RCLONE_TWO_MOUNT_KNOWN_MEDIA_FILES", FILES), \
+             mock.patch.object(auto.boot_install, "ensure_installed") as install, \
+             mock.patch.object(auto.live, "execute_with_local_lock") as cut:
+            adapter = mock.Mock()
+            adapter.legacy_preflight.return_value = False
+            result = auto.tick(lambda _: "{}", adapter_factory=lambda **_: adapter,
+                               txn_parent=parent)
+        self.assertEqual(result, "BLOCKED_LEGACY_PREFLIGHT")
+        adapter.legacy_preflight.assert_called_once_with()
+        install.assert_not_called()
         cut.assert_not_called()
 
     def test_legacy_active_without_cleanup_flag_keeps_old_files(self):

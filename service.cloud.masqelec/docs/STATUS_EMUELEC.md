@@ -90,6 +90,35 @@ recursos remotos concretos y las pruebas NG/NE no se han realizado.
 
 [Contrato](gaming-v1/README.md) · [Traspaso](gaming-v1/EMUELEC_HANDOFF.md).
 
+## R18 · Compatibilidad de Cloud con NG
+
+La inspección de solo lectura cotejó los 189 archivos versionados del
+addon efectivo 2.3.36.1 con `6ebd7e3fdabd1286ffcd853ccd9a4fcf18aba226`
+y su respaldo histórico. Los archivos adicionales eran bytecode
+generado. Kodi veía dos raíces rclone de solo lectura y cuatro binds,
+con marcador y journal `active`. Los binds compartían dispositivo y
+fuente con su raíz y tenían `fsroot` en `/tvshows` o `/movies`.
+La captura mantuvo boot ID, Kodi, Tvheadend, BlueZ, SSH, HDMI y montajes.
+
+El arranque con ese estado usa la supervisión v2 y conserva las raíces
+y binds sanos. El primer cutover vuelve a comprobar la topología legacy
+antes de instalar la unidad y el drop-in de recuperación. El motor
+revalida bajo el lock de transacción antes de cambiar montajes. La
+supervisión de ACTIVE y la recuperación de una transacción interrumpida
+conservan sus propias guardas.
+
+El candidato de coordinación R18 usa versión 2.3.36.3 para distinguirlo
+del overlay NG 2.3.36.1, del paquete C03-R 2.3.36.2 y de producción.
+Gaming v1 conserva el contrato y el bloque LOCAL/USB. La inspección y
+los resultados LAB preparan el piloto, cuya instalación y ciclo físico
+requieren una ventana autorizada. El rollback conserva la topología y
+restaura solo el addon 2.3.36.1 cotejado con NG por hash después de
+reconciliar la sesión y cualquier transacción.
+
+El catálogo firmado sigue disponible localmente en LAB. El piloto de
+catálogo requiere jsonschema en el destino y el invocador del hook
+CLIENT. El lanzamiento remoto conserva `CLOUD_RESOURCE_UNVERIFIED`.
+
 ## C03-R · consolidación incremental
 
 **PARTIAL**, listo para revisión de contrato y piloto futuro condicionado.
