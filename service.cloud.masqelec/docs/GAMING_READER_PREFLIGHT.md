@@ -308,3 +308,48 @@ Un `.url` o un enlace público no entra en el piloto.
 [Backend OneDrive de rclone](https://rclone.org/onedrive/#can-not-access-shared-with-me-files) ·
 [Accesos directos en OneDrive](https://support.microsoft.com/en-gb/onedrive/add-shortcuts-to-shared-folders-in-onedrive) ·
 [Microsoft Graph por ID](https://learn.microsoft.com/en-us/graph/api/driveitem-get?view=graph-rest-1.0).
+
+## C09 · Punto de reanudación del operador
+
+El único fichero que se sube a OneDrive es
+`~/.local/state/masqelec-gaming/c07-a9-reader-pilot/reader-probe.bin`
+(110 bytes cifrados). Desde la sesión propietaria en Ubuntu,
+crear una carpeta OneDrive privada nueva, por ejemplo
+`Cloud-Gaming-C09`, subir el fichero y compartir la carpeta con
+**Personas específicas → Puede ver**. Usar cuentas Microsoft
+Personal independientes para MASTER y CLIENTE. Cada persona
+acepta la invitación en su propio perfil de navegador. Confirmar
+en **Administrar acceso** que las dos identidades solo tienen
+permiso de vista y que el fixture carece de enlaces públicos.
+
+Desde la sesión Graph autorizada del propietario, consultar
+`GET /me/drive/root:/Cloud-Gaming-C09?%24select=id,parentReference`
+(si se eligió otro nombre, codificar esa ruta real). Tomar
+`id` para `FIXTURE_FOLDER_ID` y `parentReference.driveId` para
+`FIXTURE_DRIVE_ID`. El cliente de la aplicación pública de
+laboratorio es `LAB_CLIENT_ID`. Los identificadores se usan
+solo en Ubuntu. Para el piloto Graph por IDs, consultar también
+el fichero con `GET /drives/{drive-id}/items/{folder-id}:/reader-probe.bin`
+y usar su `id`. [Obtener driveItem](https://learn.microsoft.com/en-us/graph/api/driveitem-get?view=graph-rest-1.0).
+
+Ejecutar el bloque del
+[piloto rclone existente](#c07-a9--piloto-nativo-de-rclone-desde-ubuntu)
+desde `/home/ubuntu/GitHub/cloud-lab/C05-C-C07-A/work`.
+Primero `role=master` y luego `role=client`, con el navegador
+correcto en cada consentimiento. `init-role` escribe el perfil
+aislado y fija unidad, raíz y aplicación. `config reconnect
+reader:` abre el consentimiento. `verify` exige listado exacto
+y SHA-256 de los bytes crypt. `refresh` exige un token nuevo.
+Repetir una reconexión explícita y `verify` por rol.
+
+Acreditar una lectura correcta por ambos antes de retirar
+cualquier acceso. Revocar CLIENTE en **Administrar acceso**,
+ejecutar `revoked client` y volver a ejecutar `verify master`.
+Revocar entonces MASTER y ejecutar `revoked master`. Conservar
+resultado y hora sin incluir credenciales, IDs públicos ni
+URLs de descarga. Un 401, error OAuth, timeout o fallo de
+conectividad deja la revocación inconclusa. Si falla la raíz
+autorizada por rclone, registrar el rechazo saneado y probar
+Graph por IDs manteniendo la misma ACL de lectura. El acceso
+directo a «Mis archivos» que exige edición queda fuera del
+piloto. [Accesos directos OneDrive](https://support.microsoft.com/en-gb/onedrive/add-shortcuts-to-shared-folders-in-onedrive).

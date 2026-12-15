@@ -177,3 +177,20 @@ el audio, el guardado y la salida. Los lanzamientos físicos requieren
 el ciclo de servicio y un perfil de seguridad objetivo.
 [VFS y recuperación](CLOUD_GAMING_ARCHITECTURE.md#12-c08-ghi--perfiles-vfs-y-sesiones) ·
 [Piloto compartido](GAMING_MASTER_PREFLIGHT.md#c08-i--secuencia-compartida-ng-y-ne).
+
+## C09 · Continuidad del traspaso
+
+Contratos de referencia sin cambios. Productor Chocolate Doom
+`539b4b3363fab1d7bda4df17ee27d7b11efea5c8`, HEAD observado
+`f678ae8564010cf483b5abcaf791de02d314316b`, EmuELEC
+`7051dda96e3e0fe2d205efb9f68aa9f9eef277c8` y addon
+`71826a133ee7435014d4d3818498a771724a8fc6`.
+Cloud C08 `87a4ae356452f64882c6d6c14000f8e90fcf92d6`.
+El perfil C09-512 mejora el timedemo local con los bloques
+firmados existentes. Se conservan el WAD compartido por ABI,
+las versiones inmutables, el manifiesto productor y Ed25519.
+EmuELEC conserva control de sesión, caché técnica, saves y
+retorno a Kodi. Si el lector queda en EIO, cerrar la sesión
+antes de reabrir rangos. Mantener IPC v1 y
+`CLOUD_RESOURCE_UNVERIFIED` antes de acreditar el objetivo.
+[Resultados y recuperación](CLOUD_GAMING_ARCHITECTURE.md#13-c09--tráfico-verificación-y-recuperación).

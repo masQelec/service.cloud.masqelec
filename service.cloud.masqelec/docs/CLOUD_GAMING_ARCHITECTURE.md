@@ -319,3 +319,90 @@ del daemon y su presupuesto conjunto se validarán en la ventana
 compartida. El laboratorio no acredita tráfico, latencia ni
 throttling de OneDrive. Los contadores RC no se usaron como métricas
 HTTP de proveedor. [RC de rclone](https://rclone.org/rc/).
+
+## 13. C09 · Tráfico, verificación y recuperación
+
+Base `87a4ae356452f64882c6d6c14000f8e90fcf92d6`, documentación
+`8d53b82bc832f55b7bd8332fb6324e9f45cacfe6`. La traza C08 del
+timedemo a 60 ms contenía 50.575.228 bytes de respuesta HTTP 206
+y solo 26.483.268 bytes distintos de ciphertext. El solapamiento
+de 24.091.960 bytes se calcula uniendo los rangos servidos, no
+comparando el archivo disperso con el tráfico HTTP. Los tramos
+crecientes y la anticipación en C coinciden con relecturas tras
+saltos. La traza del motor registró dos aperturas y 3.160
+`read` de la vista, 2.729 de 4 KiB. No se asignó por separado
+una cantidad a cada apertura. El WAD cifrado ocupa 28.794.820 B
+frente a 28.787.748 B de WAD, una diferencia de 7.072 B por
+objeto. Los rangos repetidos dominan sobre esa diferencia.
+
+| Variante verificada a 60 ms | Frío / caliente | HTTP frío / caliente | Tráfico frío | VFS física |
+| --- | --- | --- | --- | --- |
+| C de C08 | 8,409 / 6,559 s | 41 / 0 | 50.575.228 B | 23.805.952 B |
+| C09-256, fuente directa | 12,427 / 7,287 s | 132 / 0 | 27.942.996 B | 16.240.640 B |
+| C09-512, fuente directa | 11,281 / 6,710 s | 66 / 0 | 31.089.620 B | 16.240.640 B |
+| C09-512, páginas del kernel en la fuente y pruebas reutilizadas | 6,678 / 2,373 s | 54 / 0 | 24.927.732 B | 16.863.232 B |
+
+Las variantes 256 y 512 usan buffer 256 KiB y anticipación VFS cero.
+La primera fija tramos de 256 KiB. La segunda comienza en 512 KiB
+y limita el crecimiento a 1 MiB. Son múltiplos de los bloques de
+verificación de 256 KiB. La variante final conserva C09-512, deja
+la caché del kernel habilitada solo en el montaje fuente
+rclone y mantiene `direct_io` en la proyección. Usa
+`--vfs-handle-caching 0s` y cero streams paralelos. La variante
+final reduce aproximadamente un 51 % el tráfico frío y aumenta
+las peticiones de 41 a 54, con 47 GET 206. C es el control y
+D sigue reservado a la comparación de alta latencia. La matriz
+mide combinaciones dirigidas y no estima el efecto aislado de
+cada opción. [Opciones VFS de rclone](https://rclone.org/commands/rclone_mount/).
+
+La proyección sigue autenticando el bloque completo leído en cada
+petición. `preadv` llena memoria de la petición y reduce copias
+intermedias. Se conserva un máximo de 1 MiB de pruebas inmutables
+por sesión. Solo se usan para recursos mayores que ese presupuesto.
+Se puede omitir SHA-256 cuando el bloque **recién leído** coincide
+byte por byte con una copia que ya pasó el hash firmado. Si un
+byte difiere, la lectura falla antes de entregar contenido, incluso
+cuando el cambio está fuera de los bytes pedidos dentro del bloque.
+La prueba no se conserva entre sesiones. Inode, tamaño y mtime
+no autorizan datos. La caché del kernel en la fuente puede servir
+una copia anterior firmada, por lo que versiones inmutables
+siguen siendo condición de publicación. Cualquier bloque que
+llega a la proyección pasa por la autenticación.
+
+En caliente, los 3.182 bloques verificados implicaron releer
+833.949.840 B. Los SHA-256 bajaron de 3.182 a 310 y las otras
+2.872 comprobaciones compararon el bloque completo. CPU de hash:
+1,98 → 0,17 s. Espera acumulada de las lecturas: 1,54 → 0,10 s.
+CPU del proceso dueño: 3,56 → 1,25 s. Ambas mediciones conservan
+la traza del motor para comparación. La diferencia entre los
+0,273 s locales del productor y los 1,344 s de la traza Cloud
+incluye instrumentación y condiciones de ejecución. No se midió
+una cuenta independiente de cambios de contexto. El sobrecoste
+caliente frente a FUSE directo C08, 1,374 s, bajó de 5,186 a
+0,999 s en esta comparación local. PSS frío muestreado:
+101.956 KiB de rclone, 32.636 KiB del dueño con proyección y
+20.573 KiB de Doom. La caché de página requiere medir memoria
+disponible en equipo aunque no aparezca íntegra en PSS.
+
+rclone 1.76.1 retiene los descargadores hasta 5 s tras cerrar el
+último descriptor con la configuración que usó C08. Tras los
+503, sus descargadores habían agotado el umbral interno y
+conservaban el último error. Reabrir de inmediato podía
+recuperar ese mismo estado. El ensayo dirigido con retención
+0 s hizo fallar la lectura, canceló Doom, desmontó la
+proyección y liberó la sesión. Al recuperar HTTP, el
+relanzamiento completó 2.664 tics con el mismo PID de rclone.
+Esto apunta al descargador reutilizado, con la proyección
+cerrada y la caché de disco conservada. La prueba no acredita
+que todos los EIO tengan la misma causa. [Cierre de objetos VFS](https://github.com/rclone/rclone/blob/v1.76.1/vfs/vfscache/item.go) ·
+[Umbral de errores y descargadores](https://github.com/rclone/rclone/blob/v1.76.1/vfs/vfscache/downloaders/downloaders.go).
+
+Tras un fallo, cerrar la admisión de esa sesión, reaprovechar
+el guardado válido y comprobar salida real, desmontaje de la
+vista, cierre de descriptores y liberación de la sesión. Solo
+entonces, con conectividad restaurada, abrir un rango autorizado
+y comprobar su SHA-256 de bloque. Si falla con el mismo estado
+interno, usar el procedimiento reversible del supervisor para
+reiniciar únicamente el lector Gaming inactivo, conservando
+su caché. El montaje administrativo Ubuntu queda fuera de
+este procedimiento. [Piloto y presupuesto](GAMING_MASTER_PREFLIGHT.md#c09--presupuesto-conjunto-y-prueba-real).
