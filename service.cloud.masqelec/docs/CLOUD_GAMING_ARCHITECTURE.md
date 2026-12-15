@@ -178,3 +178,54 @@ GDI en dispositivo espera un Flycast compatible.
 [Inventario y pruebas de publicación](GAMING_CACHE_AND_INVENTORY.md#c08--publicación-por-correspondencia-verificable) ·
 [Traspaso Ports](GAMING_PORTS_HANDOFF.md#c08--entrega-r00-g1-y-piloto-2048) ·
 [Catálogo firmado](catalog-v2-draft/README.md).
+
+## 11. C08-D/E/F · Bytes consumidos por el núcleo
+
+El PCSX acreditado requiere rutas y el binario NG/NE pasa por stdio
+para medios. La opción de compilación `USE_LIBRETRO_VFS` está disponible
+en fuentes, pero este ensayo conserva el core acreditado. Rutas inmutables,
+FUSE lector y un SHA-256 cotejado por fuera son condiciones insuficientes
+para autenticar los bytes entregados por una lectura posterior.
+[ABI de contenido Libretro](https://docs.libretro.com/development/cores/developing-cores/).
+
+Se justifica una vista POSIX FUSE por sesión para consumidores que abren
+rutas. Es pequeña y efímera. Solo publica la clausura autenticada.
+Carece de archivos técnicos y de caché propia. `direct_io` evita que la
+caché de páginas de la proyección sirva bytes sin pasar otra vez por el
+verificador. Usa los descriptores del montaje rclone ya existente.
+Cada lectura devuelve solo el bloque comprobado de la generación
+fijada. M3U se deriva localmente de los discos firmados. CUE/GDI validan
+los bytes y los destinos exactos antes de montar. Cualquier apertura
+exterior, escritura o ejecución queda fuera de esta vista de solo
+lectura y `noexec`. La prueba POSIX acreditó tanto sustitución del
+nombre conservando el inode fijado como modificación sobre el mismo
+inode con rechazo antes de devolver bytes.
+
+El adaptador del propietario C05-B autoriza cada petición. Un trabajador
+acotado realiza la lectura con la identidad fijada. El dueño comprueba
+de nuevo la sesión antes de contestar. Se admiten lecturas en DRAINING y
+GAMING. La prueba ejecuta la llamada del consumidor y el montaje en el
+proceso de laboratorio propietario. La conexión con el bucle y la
+recuperación del daemon del dispositivo, el supervisor de grupos de
+procesos y la ventana real de Tvheadend requieren validación objetivo.
+
+El núcleo puede completar su prueba de cambio de disco aun recibiendo
+EIO. La proyección invalida la ejecución ante el primer fallo de
+integridad o de lectura. El supervisor detiene el proceso y desmonta la
+vista antes de liberar. El laboratorio conserva una copia local separada
+de la SRAM para el ensayo fallido y relanza desde el save confirmado.
+En destino, el perfil de sesión debe recuperar el save previo y ascender
+las escrituras nuevas solo tras una salida confirmada de toda la sesión.
+Sin esta garantía se usa exclusivamente el fallback local autorizado
+o se bloquea con `CLOUD_RESOURCE_UNVERIFIED`.
+
+El laboratorio reutilizó RetroArch y PCSX NG/NE sobre QEMU user. Probó
+EXE PS-X pequeño, CUE/BIN remoto, cambio M3U, CHD sintético, pérdida de
+conectividad durante el cambio y relanzamiento. El transporte fue HTTP
+loopback con crypt. Los perfiles Gaming quedan separados de multimedia.
+El candidato usa 32 KiB de buffer, 32 KiB de lectura anticipada, tramos
+rclone de 64 KiB, verificación de 64 KiB en el fixture y un trabajador.
+Las cifras no certifican el presupuesto de KodiELEC. El próximo perfil
+solo se compara si la línea base física muestra latencia, memoria o
+throttling limitantes. GDI/Flycast queda pendiente en el consumidor.
+[Piloto físico coordinado](GAMING_MASTER_PREFLIGHT.md#c08-f--ventana-reversible-ng).

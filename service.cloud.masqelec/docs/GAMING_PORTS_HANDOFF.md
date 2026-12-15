@@ -96,3 +96,25 @@ sin ROM. Acreditar arranque y cierre, caché técnica y save en ambas
 variantes. Usar un fixture sintético independiente para comprobar
 lectura remota por rangos. La aprobación de publicación del port y
 sus licencias sigue bajo custodia del productor.
+
+## C08-F · Piloto conjunto 2048 en laboratorio
+
+Con el productor `8e2aba2dc8d3083e80d9ec13be1eda3350df8526`, fijar
+la generación R00-G1
+`544373c2cd0ea8e593df0fc43eec164fe0abb54d82a038eb61b9a2a35e6c125d`.
+La prueba consume el catálogo local por ID y autentica los manifiestos
+originales de NG/NE contra el índice y la referencia del productor.
+La selección `LOCAL_TECHNICAL` verifica cada núcleo antes de incorporarlo
+a la caché. El frontend RetroArch de EmuELEC lo abre sin ROM. El
+directorio de guardado nativo es privado y se mantiene al cerrar
+y liberar la sesión. En QEMU user el directorio se creó dentro del
+árbol de raíz del invitado para respetar el recorrido `openat` de 2048.
+El segundo lanzamiento de cada variante reutiliza su caché técnica.
+Se guardaron 40 bytes en ambas variantes. Esta evidencia acredita el
+flujo local de preparación. La publicación y el frontend físico
+conservan sus puertas.
+
+El HEAD verificado del productor avanzó a
+`539b4b3363fab1d7bda4df17ee27d7b11efea5c8` durante el ensayo.
+Ese commit prepara Chocolate Doom. El manifiesto de 2048, sus fuentes
+y la evidencia R00-G1 de referencia son idénticos entre ambas revisiones.
