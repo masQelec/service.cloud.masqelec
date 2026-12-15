@@ -91,3 +91,21 @@ para recuperación con una lectura directa del remoto por el rclone
 existente, fuera de FUSE. Registrar cantidades y resultados sin rutas
 de contenido ni datos OAuth. Para probar futuras interrupciones, usar
 otra caché y otro origen local con una escritura sintética pendiente.
+
+## C07-A8 · Cierre y referencia KodiELEC
+
+Se cierra el incidente de readiness FUSE con las evidencias C07-A7.
+El supervisor permanente y el procedimiento reversible siguen vigentes.
+La causa del cuelgue original de Ubuntu continúa indeterminada.
+
+El tercer montaje Gaming de KodiELEC puede adoptar la separación entre
+arranque, recuperación, FUSE disponible y fallo. Tendrá una unidad,
+credencial lectora, lease, punto FUSE y caché exclusivos. Solo publicará
+readiness tras comprobar su propio origen FUSE. Mantendrá un presupuesto
+de arranque para el caso sin recuperación. Su política de caché lectora
+se validará por separado; Ubuntu conserva toda escritura en OneDrive.
+La referencia se aplica solo al tercer montaje. Los supervisores y las
+unidades de los dos montajes multimedia quedan bajo su contrato actual.
+
+El cierre del montaje es independiente de las revisiones del inventario.
+[Reconciliación acotada del inventario](GAMING_CACHE_AND_INVENTORY.md#c07-a8--recibos-de-recuperación).

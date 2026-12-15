@@ -80,6 +80,30 @@ class InventoryJournal:
             self.write(state)
             return intent
 
+    def record_recovered(self, identifier, resource):
+        """Resume an explicit historical write without overtaking live events."""
+        if not isinstance(identifier, str) or not IDENTIFIER.fullmatch(identifier) or not isinstance(resource, Resource):
+            raise ValueError("Invalid Gaming recovery receipt")
+        with locked(str(self.root / "transaction")):
+            state = self.read()
+            fields = asdict(resource)
+            pending = state["pending"].get(identifier)
+            latest = next((row for row in reversed(state["confirmed"]) if row["id"] == identifier), None)
+            if resource.path in state.get("observed", {}):
+                return "review", None
+            if latest and (latest["operation"] == "remove" or any(latest.get(k) != v for k, v in fields.items())):
+                return "review", None
+            if pending:
+                if pending.get("recovery") and all(pending.get(k) == v for k, v in fields.items()):
+                    return "pending", pending["intent"]
+                return "review", None
+            if latest:
+                return "unchanged", None
+            state["intent"] += 1
+            state["pending"][identifier] = {"intent": state["intent"], "operation": "add", "recovery": True, **fields}
+            self.write(state)
+            return "pending", state["intent"]
+
     def confirm(self, identifier, intent, *, quiet, probe, observation=None):
         """Check one exact remote path through an injected authenticated reader."""
         if quiet is not True:
@@ -103,6 +127,8 @@ class InventoryJournal:
             if state["pending"].get(identifier) != pending:
                 return False
             observations = state.get("observed", {})
+            if pending.get("recovery") and pending["path"] in observations:
+                return False
             if observation is not None:
                 if observations.get(pending["path"]) != observation:
                     return False
@@ -111,7 +137,8 @@ class InventoryJournal:
             state["revision"] += 1
             parts = pending["path"].split("/")
             system = parts[1] if parts[0] == "roms" else parts[0]
-            state["confirmed"].append({**pending, "id": identifier, "revision": state["revision"],
+            committed = {key: value for key, value in pending.items() if key != "recovery"}
+            state["confirmed"].append({**committed, "id": identifier, "revision": state["revision"],
                                        "platform": system})
             self.write(state)
             return True

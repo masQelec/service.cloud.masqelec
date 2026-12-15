@@ -166,3 +166,59 @@ piloto tendrá su propia concesión de lectura y deberá superar la prueba
 de revocación sin afectar MASTER. Sin identidad, invitación y
 consentimiento, ambos roles permanecen pendientes. Ubuntu es el único
 escritor de Gaming en OneDrive.
+
+## C07-A8 · Consentimiento del operador en un piloto sintético
+
+1. En Ubuntu crea una carpeta local temporal de prueba y un texto
+   `reader-probe`. Calcula su SHA-256. Usa un perfil crypt desechable del
+   escritor con `filename_encryption=off` y `directory_name_encryption=false`
+   sobre otro directorio **local**. `rclone --config <perfil-local> copyto
+   <texto> writer:reader-probe` produce `reader-probe.bin`. Desde OneDrive
+   web en Ubuntu, el propietario sube ese fichero cifrado a una carpeta
+   privada de prueba. Compartir con **Personas específicas → Puede ver**
+   a una identidad lectora MASTER de ensayo y una identidad CLIENTE de
+   ensayo, ambas separadas del propietario. Cada una acepta su invitación
+   desde un perfil de navegador separado. No usar la biblioteca real.
+2. Desde la sesión del propietario, obtener los tres IDs de Graph de esa
+   carpeta sintética, su unidad y `reader-probe.bin`, por metadatos exactos
+   de la carpeta y su fichero. Entregar solo esos IDs, el SHA-256 esperado
+   y un perfil crypt local 0600 para el **fixture**. Su única sección es
+   `[probe]`, con `type=crypt`, `remote=/nonexistent`, los dos modos de
+   nombres anteriores y las claves desechables del fixture. El perfil
+   administrativo y las claves de Gaming permanecen en Ubuntu.
+3. En una aplicación pública de laboratorio para cuentas personales,
+   habilitar el flujo de dispositivo y configurar Microsoft Graph con
+   permiso delegado `Files.Read`. En un entorno Python aislado con MSAL,
+   desde el worktree Cloud, ejecutar una vez por identidad:
+
+   ```bash
+   PYTHONPATH="$PWD/service.cloud.masqelec" /ruta/venv/bin/python -B \
+     tools/gaming_reader_oauth_lab.py --client-id "$LAB_CLIENT_ID" \
+     --account "$READER_ACCOUNT" --drive "$FIXTURE_DRIVE_ID" \
+     --folder "$FIXTURE_FOLDER_ID" --item "$FIXTURE_ITEM_ID" \
+     --crypt-profile "$FIXTURE_CRYPT_CONFIG" --sha256 "$FIXTURE_SHA256"
+   ```
+
+   Usar una terminal privada. Abrir la URL de dispositivo mostrada por el
+   comando con la identidad lectora seleccionada y cotejar el permiso de
+   lectura. El comando realiza listado de una página, lectura por ID,
+   descifrado local, hash y renovación. Para certificar ausencia de
+   escritura, conservar los scopes devueltos en forma de lista de nombres
+   y cotejar **Puede ver** en Administrar acceso del propietario. El
+   cliente no tiene operaciones de escritura. El bearer solo va a Graph;
+   el CDN del piloto es `*.files.1drv.com`. Si el proveedor usa otro
+   destino, verificarlo antes de ampliar la lista.
+4. Cuando lo solicite la consola, retirar a esa identidad el acceso a la
+   carpeta sintética y continuar. Un `403` o `404` de Graph confirma
+   revocación del acceso a la carpeta. Un fallo de transporte o un `401`
+   del token no se acepta como prueba de revocación. Verificar por
+   separado que retirar CLIENTE no cambia el acceso de MASTER. Los
+   informes solo guardan el rol, número de consultas y estados PASS/FAIL.
+
+El transporte, la renovación, la reconexión y la revocación se probaron
+con respuestas sintéticas. La lectura crypt y el hash se comprobaron con
+rclone local y perfiles desechables. La concesión efectiva en OneDrive
+requiere los pasos interactivos anteriores.
+[Flujo de dispositivo](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code) ·
+[Listado autorizado](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0) ·
+[Descarga Graph](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).

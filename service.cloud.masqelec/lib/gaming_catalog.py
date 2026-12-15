@@ -17,6 +17,8 @@ from tempfile import NamedTemporaryFile
 import zipfile
 
 from . import catalog_workspace, firmware_signature, persistent_scheduler
+from .gaming_discs import disc_dependencies
+from .gaming_resources import relative_path
 from .rclone_two_mount_journal import _private_dir, _sync, locked
 
 MANIFEST = "gaming/manifest.json"
@@ -116,12 +118,10 @@ class Contract:
             raise ValueError("Active and retired Gaming entry")
         resources = catalog["resources"]
         for item in resources.values():
-            parts = item["path"].split("/")
+            parts = relative_path(item["path"]).split("/")
             kind = item["kind"]
             prefix = {"bios": "bios", "port_data": "ports", "port_script": "ports_scripts"}.get(kind, "roms")
-            if (parts[0] != prefix or len(parts) < 2 or any(p in ("", ".", "..") for p in parts)
-                    or any(char in item["path"] for char in "\\:%?#")
-                    or (prefix == "roms" and (len(parts) < 3 or parts[1] != system))):
+            if parts[0] != prefix or (prefix == "roms" and parts[1] != system):
                 raise ValueError("Unsafe Gaming resource path")
         for game in catalog["games"].values():
             launch = game["launch"]
@@ -138,6 +138,7 @@ class Contract:
                     raise ValueError("Unknown Gaming port dependency")
             elif resources.get(launch["primary"], {}).get("kind") not in ("rom", "disc", "port_data"):
                 raise ValueError("Unknown Gaming launch resource")
+            disc_dependencies(launch, resources)
         return catalog
 
 
@@ -424,6 +425,24 @@ class LocalCatalog:
             return {}
         return catalogs_and_media(self.contract, self.load_manifest(sha), self.package)[0]
 
+    def verified_view(self):
+        """Snapshot a complete signed generation with no transport fallback."""
+        with self.lock():
+            sha = self.state()["active"]
+            if sha is None:
+                raise ValueError("No Gaming catalog is active")
+            manifest = self._authenticate_generation(sha)
+            catalogs, media = catalogs_and_media(self.contract, manifest, self.package)
+            images = {item["sha256"]: check_media(self.path("image", item["sha256"]).read_bytes(), item)
+                      for item in media.values()}
+            return sha, manifest["library_id"], catalogs, images
+
+    def _authenticate_generation(self, sha):
+        raw = self.path("manifest", sha).read_bytes()
+        if digest(raw) != sha:
+            raise ValueError("Damaged active Gaming manifest")
+        return self.contract.authenticate(raw, self.path("signature", sha).read_bytes())
+
     def verified_selection(self, system, game_id, *, expected_generation=None):
         """Read a signed active platform from disk with no network fallback."""
         with self.lock():
@@ -432,10 +451,7 @@ class LocalCatalog:
                 raise ValueError("No Gaming catalog is active")
             if expected_generation is not None and sha != expected_generation:
                 raise ValueError("Gaming catalog generation changed")
-            raw = self.path("manifest", sha).read_bytes()
-            if digest(raw) != sha:
-                raise ValueError("Damaged active Gaming manifest")
-            manifest = self.contract.authenticate(raw, self.path("signature", sha).read_bytes())
+            manifest = self._authenticate_generation(sha)
             entry = manifest["systems"].get(system)
             if not entry or entry["state"] != "active":
                 raise ValueError("Gaming platform is unavailable")

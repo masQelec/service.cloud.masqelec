@@ -8,6 +8,7 @@ import shutil
 import stat
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
+from .gaming_discs import verify_descriptors
 from .gaming_resources import IDENTIFIER, Resource, SHA256
 from .rclone_two_mount_journal import _private_dir, _sync, locked
 
@@ -128,7 +129,7 @@ class GamingCache:
             _private_dir(path)
             shutil.rmtree(path)
 
-    def prepare(self, boot, session, resources, fetch, *, discs=()):
+    def prepare(self, boot, session, resources, fetch, *, discs=(), descriptors=None):
         """Return a complete immutable view. Only fetch the listed exact paths."""
         self._identity(boot, session)
         resources = tuple(resources)
@@ -140,6 +141,10 @@ class GamingCache:
                       or not set(discs).issubset(item.path for item in resources)):
             raise ValueError("Invalid Gaming playlist")
         playlist = "".join(f"./{path}\n" for path in discs).encode("utf-8")
+        descriptors = {key: list(paths) for key, paths in (descriptors or {}).items()}
+        paths = {item.path for item in resources}
+        if any(key not in paths or not set(files).issubset(paths) for key, files in descriptors.items()):
+            raise ValueError("Gaming descriptor outside the verified dependency set")
         unique = {}
         for item in resources:
             previous = unique.setdefault(item.sha256, item)
@@ -149,6 +154,8 @@ class GamingCache:
         desired = {"boot": boot, "session": session, "resources": [asdict(item) for item in resources]}
         if playlist:
             desired["discs"] = list(discs)
+        if descriptors:
+            desired["descriptors"] = descriptors
         with self.lock():
             self._discard_interrupted()
             if folder.exists():
@@ -157,11 +164,21 @@ class GamingCache:
                     self._verified(self.objects / item.sha256, item) for item in unique.values()
                 ):
                     raise ValueError("Gaming session collision or damaged object")
+                tree = folder / "tree"
+                tree_info = tree.lstat()
+                if (not stat.S_ISDIR(tree_info.st_mode) or tree_info.st_uid != os.geteuid()
+                        or tree_info.st_mode & 0o022):
+                    raise ValueError("Unsafe Gaming session tree")
+                for item in resources:
+                    link = tree / item.path
+                    if not link.is_symlink() or link.readlink() != self.objects / item.sha256:
+                        raise ValueError("Damaged Gaming session resource link")
                 if playlist:
-                    entry = folder / "tree" / DISC_PLAYLIST
+                    entry = tree / DISC_PLAYLIST
                     if not stat.S_ISREG(entry.lstat().st_mode) or entry.read_bytes() != playlist:
                         raise ValueError("Damaged Gaming playlist")
-                return folder / "tree"
+                verify_descriptors(tree, descriptors)
+                return tree
             pins = self._pins()
             missing = []
             for item in unique.values():
@@ -179,10 +196,12 @@ class GamingCache:
                 os.utime(self.objects / item.sha256, None)
             with TemporaryDirectory(dir=self.sessions, prefix=".stage-") as directory:
                 pending = Path(directory)
+                (pending / "tree").mkdir(mode=0o700)
                 for item in resources:
                     link = pending / "tree" / item.path
                     link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     link.symlink_to(self.objects / item.sha256)
+                verify_descriptors(pending / "tree", descriptors)
                 if playlist:
                     with (pending / "tree" / DISC_PLAYLIST).open("xb") as stream:
                         stream.write(playlist)

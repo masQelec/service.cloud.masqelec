@@ -4,11 +4,11 @@ from pathlib import Path
 from threading import BoundedSemaphore
 
 from .gaming_cache import DISC_PLAYLIST
+from .gaming_discs import DESCRIPTORS, SELF_CONTAINED, disc_dependencies
 from .gaming_resources import IDENTIFIER, SHA256, Resource
 
 REASON = "CLOUD_RESOURCE_UNVERIFIED"
 V1_MAX_RESOURCES = 16
-SELF_CONTAINED_DISCS = frozenset((".chd", ".iso", ".pbp"))
 
 
 @dataclass(frozen=True)
@@ -31,18 +31,9 @@ class LaunchBudget:
         self.slots = BoundedSemaphore(max_concurrent)
 
 
-def _selection(catalog, *, boot, session, system, game_id, resource_ids, max_files, generation=None):
-    if not all(isinstance(value, str) and IDENTIFIER.fullmatch(value)
-               for value in (boot, session, system, game_id)):
-        raise ValueError(REASON)
-    if (not isinstance(resource_ids, (list, tuple)) or not 1 <= len(resource_ids) <= max_files
-            or not all(isinstance(value, str) and IDENTIFIER.fullmatch(value) for value in resource_ids)
-            or len(set(resource_ids)) != len(resource_ids)):
-        raise ValueError(REASON)
-    generation_guard = {} if generation is None else {"expected_generation": generation}
-    launch, descriptors = catalog.verified_selection(system, game_id, **generation_guard)
-    port = "port_script" in launch
-    if port:
+def launch_resource_ids(launch):
+    """The signed closure, in launch order with shared resources counted once."""
+    if "port_script" in launch:
         primary = launch["port_script"]
         required = (primary, *launch["dependencies"], *launch["bios"])
     elif "discs" in launch:
@@ -51,10 +42,32 @@ def _selection(catalog, *, boot, session, system, game_id, resource_ids, max_fil
     else:
         primary = launch["primary"]
         required = (primary, *launch["bios"])
-    if set(resource_ids) != set(required):
+    sidecars = launch.get("disc_files", {})
+    unique = dict.fromkeys(required)
+    for key in required:
+        unique.update(dict.fromkeys(sidecars.get(key, ())))
+    return tuple(unique)
+
+
+def _selection(catalog, *, boot, session, system, game_id, resource_ids, max_files, generation=None):
+    if not all(isinstance(value, str) and IDENTIFIER.fullmatch(value)
+               for value in (boot, session, system, game_id)):
         raise ValueError(REASON)
+    if resource_ids is not None and (not isinstance(resource_ids, (list, tuple))
+            or not 1 <= len(resource_ids) <= max_files
+            or not all(isinstance(value, str) and IDENTIFIER.fullmatch(value) for value in resource_ids)
+            or len(set(resource_ids)) != len(resource_ids)):
+        raise ValueError(REASON)
+    generation_guard = {} if generation is None else {"expected_generation": generation}
+    launch, descriptors = catalog.verified_selection(system, game_id, **generation_guard)
+    if generation is None and (resource_ids is None or "disc_files" in launch):
+        raise ValueError(REASON)
+    required = launch_resource_ids(launch)
+    if len(required) > max_files or (resource_ids is not None and set(resource_ids) != set(required)):
+        raise ValueError(REASON)
+    primary = launch["discs"][0] if "discs" in launch else launch.get("port_script", launch.get("primary"))
     resources = tuple(Resource(descriptors[key]["path"], descriptors[key]["bytes"], descriptors[key]["sha256"])
-                      for key in dict.fromkeys(required))
+                      for key in required)
     return launch, descriptors, primary, resources
 
 
@@ -68,7 +81,7 @@ def prepare_cloud(catalog, cache, fetch, *, boot, session, system, game_id, reso
 
 
 def prepare_catalog_launch(catalog, cache, fetch, *, budget, boot, session, generation, system, game_id,
-                           resource_ids):
+                           resource_ids=None):
     """Prepare a v2 LAB launch without altering gaming-v1 or starting an engine."""
     if not isinstance(generation, str) or not SHA256.fullmatch(generation) or not budget.slots.acquire(blocking=False):
         raise ValueError(REASON)
@@ -81,10 +94,11 @@ def prepare_catalog_launch(catalog, cache, fetch, *, budget, boot, session, gene
         discs = tuple(descriptors[key]["path"] for key in launch.get("discs", ()))
         port = "port_script" in launch
         primary_path = descriptors[primary]["path"]
-        if (any(Path(path).suffix.lower() not in SELF_CONTAINED_DISCS for path in discs)
-                or not port and Path(primary_path).suffix.lower() in (".cue", ".gdi", ".m3u")):
+        verified_descriptors = disc_dependencies(launch, descriptors)
+        if (any(Path(path).suffix.lower() not in SELF_CONTAINED | DESCRIPTORS for path in discs)
+                or not port and Path(primary_path).suffix.lower() == ".m3u"):
             raise ValueError(REASON)
-        view = cache.prepare(boot, session, resources, fetch, discs=discs)
+        view = cache.prepare(boot, session, resources, fetch, discs=discs, descriptors=verified_descriptors)
         return VerifiedResources(boot, session, view, DISC_PLAYLIST if discs else primary_path, port, generation)
     finally:
         budget.slots.release()

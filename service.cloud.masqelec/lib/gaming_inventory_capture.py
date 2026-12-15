@@ -3,6 +3,7 @@ import ctypes
 import hashlib
 import os
 from pathlib import Path
+from itertools import islice
 import struct
 import stat
 import uuid
@@ -191,6 +192,25 @@ class InventoryCapture:
             else:
                 results[path] = "unavailable"
         return results
+
+    def recover_page(self, receipts, remote_probe, *, quiet, limit=MAX_BATCH):
+        """Reconcile a bounded page of pre-crash file fingerprints by exact path."""
+        if type(limit) is not int or not 1 <= limit <= MAX_BATCH:
+            raise ValueError("Invalid Gaming recovery page budget")
+        page = tuple(islice(receipts, limit + 1))
+        if (len(page) > limit or any(not isinstance(item, Resource) for item in page)
+                or len({item.path for item in page}) != len(page)):
+            raise ValueError("Invalid Gaming recovery page")
+        counts = {}
+        for resource in page:
+            status = "pending"
+            if quiet is True:
+                identifier = self._identity(resource.path)
+                status, intent = self.journal.record_recovered(identifier, resource)
+                if intent is not None and self.journal.confirm(identifier, intent, quiet=True, probe=remote_probe):
+                    status = "confirmed"
+            counts[status] = counts.get(status, 0) + 1
+        return counts
 
 
 def local_fingerprint(root, path):

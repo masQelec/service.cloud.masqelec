@@ -351,3 +351,31 @@ cifrado, compilaciones ni pruebas de decodificador.
   Pasaron 20 comprobaciones dirigidas, nueve nuevas y once de la
   superficie modificada, más dos ensayos aislados de systemd. Los 38
   artefactos R02 y 13 evidencias R12 se reutilizaron sin compilación.
+
+## C07-A8 / C07-B5 / C07-C3
+
+- **GamingCloud cerrado.** Se conserva el supervisor permanente y el
+  procedimiento reversible de C07-A7. Se incorpora como referencia para
+  la futura unidad lectora del tercer montaje. Se verificaron tres
+  recibos de recuperación en un diario local privado con pruebas remotas
+  exactas y reintento idempotente. [Operación](GAMING_UBUNTU_MOUNT.md).
+- **Lector LAB parcial.** PASS para transporte GET con concesiones
+  simuladas, separación de bearer/CDN, renovación, reconexión y revocación
+  simuladas, y rclone crypt local con SHA-256 sintético. Sigue pendiente
+  el consentimiento de las dos identidades y la prueba real de Microsoft
+  Personal. MASTER y CLIENTES no se tocaron. [Guía del operador](GAMING_READER_PREFLIGHT.md#c07-a8--consentimiento-del-operador-en-un-piloto-sintético).
+- **Catálogo y consumidor LAB.** CUE/GDI, sidecars firmados, vista
+  local, LRU y M3U validados. El adaptador EmuELEC seleccionó desde
+  gamelist local. RetroArch 1.22.2 x86_64 con núcleo fixture cambió
+  0→1→0 y recuperó SRAM sin red. Proveedor simulado con HTTP real:
+  navegación 0, primer lanzamiento 7, segundo lanzamiento 0. Quedan
+  el enganche del EmulationStation objetivo y los núcleos físicos.
+  `gaming-v1`, LOCAL/USB y `CLOUD_RESOURCE_UNVERIFIED` siguen vigentes.
+  [Contrato v2](catalog-v2-draft/README.md).
+- **Ports.** Propuesta documental sobre el manifiesto productor
+  `schema_version=1`, con revisión del productor pendiente. [Contrato](GAMING_PORTS_HANDOFF.md).
+- **Evidencias.** Pasaron 11 comprobaciones nuevas (seis Cloud, tres
+  EmuELEC, una crypt local y una de inventario recuperado) y 11
+  regresiones dirigidas. Se aceptaron las 79 evidencias anteriores sin
+  repetir la recuperación VFS, compilar firmware o tocar producción.
+  El contrato v2 queda en una rama documental local independiente.
