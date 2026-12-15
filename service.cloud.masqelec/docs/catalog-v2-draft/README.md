@@ -187,3 +187,16 @@ La propuesta de publicación documental C07-A7 incluye la
 [extensión de presupuesto y multidisco](../GAMING_CACHE_AND_INVENTORY.md#c07-a7--acuerdo-de-laboratorio-para-el-lanzamiento-v2)
 y las [puertas lectoras](../GAMING_READER_PREFLIGHT.md#c07-a7--puertas-separadas-para-master-y-clientes).
 Las pruebas de catálogo y los fixtures firmados anteriores se conservan.
+
+## C07-B5 · Revisión documental independiente
+
+La revisión de `f75bdfe` conserva distribución incremental, generación
+firmada, descriptores de recursos, imágenes estáticas y el candidato
+C03-R. La publicación documental contiene únicamente especificación,
+esquemas y fixtures sintéticos. Las previews de vídeo quedan fuera del
+contrato. `gaming-v1`, LOCAL y USB conservan sus protocolos.
+
+- [Inventario incremental y recuperación](../GAMING_CACHE_AND_INVENTORY.md#c07-a8--recibos-de-recuperación)
+- [Cupo configurable, reserva, CUE/GDI, M3U, caché y pins LRU](../GAMING_CACHE_AND_INVENTORY.md#c07-a7--acuerdo-de-laboratorio-para-el-lanzamiento-v2)
+- [Ports, scripts, partición de responsabilidades y saves](../GAMING_PORTS_HANDOFF.md)
+- [Identidades lectoras y revocación en una carpeta sintética](../GAMING_READER_PREFLIGHT.md#c07-a8--consentimiento-del-operador-en-un-piloto-sintético)

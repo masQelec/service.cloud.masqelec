@@ -145,17 +145,42 @@ se acredite la conexión efectiva, CLOUD sigue en `CLOUD_RESOURCE_UNVERIFIED`.
   El adaptador debe usar un directorio de partidas por ID estable del
   juego, ya que el M3U generado comparte el nombre `launch.m3u` con
   otras sesiones. [Control de discos de Libretro](https://docs.libretro.com/guides/disc-swapping/).
-- CUE/GDI y otros formatos con ficheros auxiliares requieren una revisión
-  de catálogo que firme `disc_files` por disco. El consumidor deberá
-  verificar que cada referencia interna del descriptor coincide con esa
-  clausura, que se resuelve dentro de la vista y que el motor admite el
-  formato. La implementación actual rechaza estos formatos multidisco.
+- C07-C3 añade `disc_files` a las selecciones CUE/GDI simples y múltiples.
+  Las claves son IDs de discos seleccionados y los valores son listas
+  ordenadas de IDs `disc_file` del mismo catálogo firmado. El verificador
+  compara las referencias internas después de comprobar hash y tamaño y
+  antes de activar la vista. Solo admite rutas relativas dentro del
+  directorio del descriptor, respeta nombres y orden y reconoce BIN, IMG,
+  pistas de audio, CDTEXT y sidecars SBI/SUB del mismo nombre base. CHD
+  sigue disponible como disco autocontenido. Las referencias comunes
+  entre discos comparten ID, objeto y pin. No seguir referencias fuera
+  de la vista ni M3U aportados como contenido. Cuando un motor requiera
+  una variante de sintaxis o de sidecar fuera de este perfil, certificar
+  primero esa variante con una extensión del perfil verificado.
 - Todos los discos, BIOS y dependencias permanecen fijados por sesión y
   boot hasta confirmar la salida del motor y sus descendientes. El M3U
   se activa en la misma transacción que la vista. EmuELEC conserva por
   separado partidas, mandos, configuración y datos de escritura del port.
 
-Prueba conjunta pendiente: apertura offline del PSX sintético con una
-vista verificada, cambio ida/vuelta y recarga de estado en el motor
-objetivo, presión de LRU con sesión activa, liberación tras salida y
-comprobación de cero accesos al origen durante la emulación.
+La prueba del consumidor abre el catálogo firmado offline, genera
+gamelist y marcadores locales y resuelve la selección en Cloud antes de
+entrar en el motor. Una sesión fallida conserva sus pins hasta acreditar
+la salida. Los resultados del host no validan por sí mismos los núcleos
+PSX/Dreamcast ni el frontend integrado en NG/NE. La publicación de
+entradas `disc_files` requiere que el consumidor anuncie esta extensión
+del borrador y que el adaptador del motor acepte los formatos elegidos.
+
+## C07-A8 · Recibos de recuperación
+
+El inventario acepta páginas acotadas de huellas locales anteriores a
+la interrupción. Cada ruta exige una prueba de contenido remoto con
+tamaño y SHA-256. Una observación actual o una baja posterior prevalece
+sobre la huella antigua. Las ausencias y los fallos de lectura no
+publican bajas a partir de esos recibos.
+
+Se incorporaron los tres recibos conservados de C07-A7 en un diario
+privado de laboratorio, con tres lecturas exactas por RC, sin solicitar
+listados y sin duplicar revisiones al repetir la página. El contador de
+1.258 transferencias carece del historial individual duradero necesario
+para reconstruir el resto sin una fuente de rutas. El tráfico interno
+de rclone hacia OneDrive queda fuera de esta medición.
