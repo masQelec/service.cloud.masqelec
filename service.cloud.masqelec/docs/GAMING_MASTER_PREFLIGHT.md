@@ -189,3 +189,42 @@ CPU, PSS/RSS, temperatura, espacio y latencia. En NG, evaluar
 AArch64 separado únicamente si la comparación con ARMv7 cambia
 la compatibilidad o el presupuesto. Reutilizar el rollback C08-F
 sin limpiar la caché. Piloto preparado y pendiente de autorización.
+
+## C09 · Presupuesto conjunto y prueba real
+
+Con el consentimiento y la ACL acreditados, y autorización para
+la prueba real, usar una carpeta sintética o Freedoom autorizado.
+Medir C, D y C09-512 únicamente, con una pasada fría y una
+caliente por perfil. Registrar tiempos, bytes, 206, 429 y
+`Retry-After` desde instrumentación saneada. Mantener por
+separado contadores RC y peticiones HTTP del backend. No
+capturar tokens, URLs de descarga ni cabeceras de autorización.
+Si aparece throttling, detener la ampliación y conservar el
+resultado antes de explorar otra variante.
+
+En la ventana física NG y después NE, registrar muestras con
+el mismo reloj, antes de Gaming, con el frontend, durante
+Doom/PCSX y tras volver a Kodi. Usar
+`/proc/<pid>/smaps_rollup` para RSS/PSS, `/proc/<pid>/stat`
+para CPU acumulada y `/proc/meminfo` para MemAvailable.
+Si el cgroup de sesión está disponible, registrar
+`memory.current`, `memory.stat` y `memory.events` para
+observar también las páginas de archivo. Medir a la vez el
+rclone Gaming, auxiliares Cloud, motor, frontend, procesos de
+montajes multimedia y Tvheadend. Una serie a 1 s es suficiente
+para la comparación inicial. Obtener el total de la sesión
+por muestra, no sumar máximos tomados en momentos distintos.
+El laboratorio de Ubuntu no fija umbrales de RAM válidos
+para NG/NE. El límite se decide con MemAvailable, presión de
+memoria, CPU y grabaciones del dispositivo.
+
+Registrar `statvfs` o `df` del filesystem de la caché,
+bloques físicos `st_blocks × 512`, tamaño aparente,
+latencia de la lectura Gaming y estado de grabaciones.
+Conservar el margen de almacenamiento aun con archivos
+abiertos. Validar retorno tras terminar juego y proyección,
+con C03-R/C05-B, Tvheadend y montajes multimedia activos.
+El perfil C09-512 permite 1 MiB de pruebas por sesión sin
+materializar los recursos. Se conserva la ventana coordinada
+de C08-I y el mismo rollback. La intervención sigue pendiente
+de autorización.

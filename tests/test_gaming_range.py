@@ -1,6 +1,7 @@
 import errno
 import hashlib
 from io import BytesIO
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -11,7 +12,8 @@ import zipfile
 from lib import backend_owner, gaming, gaming_catalog as catalog, quiesce
 from lib.gaming_inventory import RemoteProof
 from lib.gaming_range_backend import CacheProfile, DaemonRangeAdapter, read_only_gaming
-from lib.gaming_ranges import BLOCKED, MIN_CHUNK, VERSION, RangeSessions, build_integrity, evidence_state
+from lib.gaming_ranges import (BLOCKED, MIN_CHUNK, PROOF_BYTES, VERSION, BlockProofs, RangeIntegrity,
+                               RangeReader, RangeSessions, RangeWork, build_integrity, evidence_state)
 from lib.gaming_resources import Resource
 
 import test_gaming_catalog_v2 as prior
@@ -87,7 +89,7 @@ class RangeCatalogTests(unittest.TestCase):
                 adapter.prepare("gaming-v1", self.client, **identity, system="nes", game_id="a")
             adapter.prepare(VERSION, self.client, **identity, system="nes", game_id="a")
             request = dict(identity, resource_id=self.key, offset=0, count=2)
-            with patch("lib.gaming_ranges.os.pread", side_effect=OSError(errno.EIO, "offline")):
+            with patch("lib.gaming_ranges.os.preadv", side_effect=OSError(errno.EIO, "offline")):
                 with self.assertRaises(OSError):
                     adapter.read(VERSION, **request)
             self.assertEqual(adapter.read(VERSION, **request), b"AA")
@@ -136,6 +138,38 @@ class RangeCatalogTests(unittest.TestCase):
 
 
 class RangeRulesTests(unittest.TestCase):
+    def test_proof_reuse_compares_full_fresh_block_and_is_bounded(self):
+        chunks = PROOF_BYTES // MIN_CHUNK + 2
+        data = b"".join(bytes([index]) * MIN_CHUNK for index in range(chunks))
+        resource = Resource("roms/nes/test.nes", len(data), hashlib.sha256(data).hexdigest())
+        descriptor = build_integrity(BytesIO(data), resource, RemoteProof("present", resource.size, resource.sha256),
+                                     chunk_bytes=MIN_CHUNK)
+        integrity = RangeIntegrity.parse(resource, descriptor)
+        proofs, work = BlockProofs(), RangeWork()
+        with tempfile.TemporaryFile() as backing:
+            backing.write(data)
+            backing.flush()
+            reader = RangeReader(os.dup(backing.fileno()), resource, integrity, proofs=proofs, work=work)
+            try:
+                preadv = os.preadv
+                def short_read(fd, buffers, offset):
+                    return preadv(fd, [buffers[0][:8192]], offset)
+                with patch("lib.gaming_ranges.os.preadv", side_effect=short_read):
+                    self.assertEqual(reader.pread(0, 7), data[:7])
+                self.assertEqual(reader.pread(1, 7), data[1:8])
+                self.assertEqual((work.sha_checks, work.proof_matches), (1, 1))
+                backing.seek(MIN_CHUNK - 1)
+                backing.write(b"X")
+                backing.flush()
+                with self.assertRaisesRegex(ValueError, BLOCKED):
+                    reader.pread(1, 7)
+                for index in range(1, chunks):
+                    self.assertEqual(reader.pread(index * MIN_CHUNK, 1), bytes([index]))
+                self.assertLessEqual(proofs.bytes, PROOF_BYTES)
+                self.assertNotIn(integrity.digests[0], proofs.items)
+            finally:
+                reader.close()
+
     def test_inventory_evidence_and_signed_chunk_provenance(self):
         size = RESOURCE.size
         self.assertEqual(evidence_state(size), "INVENTORIED")
@@ -163,5 +197,12 @@ class RangeRulesTests(unittest.TestCase):
             command = profile.command("/opt/gaming/rclone", mount, "/run/gaming-reader.conf")
             for flag in ("--read-only", "--vfs-read-ahead", "--vfs-cache-min-free-space"):
                 self.assertIn(flag, command)
+            tuned = CacheProfile(Path(folder), 2**21, 4096, chunk_bytes=512*1024,
+                                 buffer_bytes=256*1024, ahead_bytes=0, chunk_limit_bytes=2**20,
+                                 handle_cache_seconds=0)
+            tuned_command = tuned.command("/opt/gaming/rclone", mount, "/run/gaming-reader.conf")
+            for flag, value in (("--vfs-read-ahead", "0"), ("--vfs-read-chunk-size-limit", "1048576"),
+                                ("--vfs-handle-caching", "0s")):
+                self.assertEqual(tuned_command[tuned_command.index(flag) + 1], value)
             with self.assertRaises(ValueError):
                 profile.command("/usr/bin/rclone", mount, "/run/gaming-reader.conf")

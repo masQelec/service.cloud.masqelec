@@ -1,6 +1,7 @@
 """Measure the producer's existing Chocolate Doom demo on isolated crypt/VFS."""
 import argparse
 from contextlib import contextmanager, nullcontext
+from dataclasses import asdict
 import hashlib
 from http.server import ThreadingHTTPServer
 import json
@@ -10,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 from threading import Event, Thread
-from time import monotonic, sleep, time
+from time import monotonic, process_time, sleep, time
 
 import trio
 
@@ -18,7 +19,7 @@ from gaming_vfs_range_lab import Origin, metrics
 from lib import backend_owner, gaming, quiesce
 from lib.gaming_projection import Projection, ProjectionIOError, run_projected
 from lib.gaming_range_backend import DaemonRangeAdapter, read_only_gaming
-from lib.gaming_ranges import RangeSessions, VERSION
+from lib.gaming_ranges import RangeSessions, RangeWork, VERSION
 
 PORTS_COMMIT = "539b4b3363fab1d7bda4df17ee27d7b11efea5c8"
 SHIM_SHA256 = "c1e613d4b6083bf15b5b1eb1f5d5966e3161c0ad59b2160c53bb619d83693353"
@@ -27,6 +28,8 @@ PROFILES = {
     "B": ("full", "1Mi", "256Ki", "1Mi", "256Ki"),
     "C": ("full", "2Mi", "1Mi", "4Mi", "1Mi"),
     "D": ("full", "2Mi", "2Mi", "8Mi", "4Mi"),
+    "C09-256": ("full", "256Ki", "256Ki", "256Ki", "0"),
+    "C09-512": ("full", "256Ki", "512Ki", "1Mi", "0"),
 }
 READ = re.compile(r"^MQ_WAD_READ (-?\d+) (\d+) (\d+) (OK|EIO)$", re.M)
 TIME = re.compile(r"timed (\d+) gametics in (\d+) realtics")
@@ -116,13 +119,15 @@ def profile_flags(profile):
 
 
 @contextmanager
-def mount_backend(case, prefix, env, profile, *, direct=True):
+def mount_backend(case, prefix, env, profile, *, direct=True, handle_caching=None):
     mount, cache = case / "fuse", case / "cache"
     for path in (mount, cache):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     flags = [*profile_flags(profile), "--read-only", "--vfs-cache-max-size", "96Mi",
              "--vfs-cache-min-free-space", "64Mi", "--poll-interval", "0", "--timeout", "3s",
              "--low-level-retries", "1", "--retries", "1", *(["--direct-io"] if direct else [])]
+    if handle_caching is not None:
+        flags.extend(("--vfs-handle-caching", handle_caching))
     with (case / "rclone.log").open("ab") as log, subprocess.Popen(
             [*prefix, "mount", "gaming_crypt:", str(mount), "--cache-dir", str(cache), *flags],
             stderr=log, env=env) as proc:
@@ -234,13 +239,14 @@ def phase(case, host, shim, descriptor, origin, provider, mode, owner=None, name
     wad = directory / descriptor["path"]
     before = len(origin.events)
     cpu = metrics(proc, cache, origin)["cpu_seconds"]
-    fsview, adapter, identity = None, None, {}
+    fsview, adapter, identity, work = None, None, {}, None
     if mode == "verified":
         view = case / "view"
         view.mkdir(mode=0o700, exist_ok=True)
+        work = RangeWork()
         sessions = RangeSessions(directory, read_only_mount=read_only_gaming,
                                  has_reserve=lambda: os.statvfs(cache).f_bavail * os.statvfs(cache).f_frsize >= 64 * 1024**2,
-                                 max_resources=1)
+                                 max_resources=1, work=work)
         adapter = DaemonRangeAdapter(sessions, owner=owner, boot="doom-lab")
         identity = dict(boot="doom-lab", session="timedemo-" + name, generation=descriptor["sha256"])
         quiesce.write_state(owner.root, gaming.SESSION, {"boot_id": "doom-lab", "mode": "NORMAL"})
@@ -276,6 +282,7 @@ def phase(case, host, shim, descriptor, origin, provider, mode, owner=None, name
     monitor = Thread(target=memory, daemon=True)
     monitor.start()
     try:
+        started_cpu = process_time()
         result = run_doom(case / name, host, shim, wad, projection=fsview, mount=view if fsview is not None else None, timeout=80, startup_probe=startup_probe)
     finally:
         done.set()
@@ -288,6 +295,8 @@ def phase(case, host, shim, descriptor, origin, provider, mode, owner=None, name
                   physical_bytes=end["physical_cache_bytes"], apparent_bytes=end["logical_cache_bytes"])
     if fsview is not None:
         result["projection_reads"], result["projection_io_failures"] = fsview.reads, fsview.failures
+        result["range_work"] = asdict(work)
+        result["owner_cpu_s"] = round(process_time() - started_cpu, 3)
     return result
 
 
@@ -297,7 +306,8 @@ def compare(args):
     help_text = subprocess.check_output([args.rclone, "mount", "--help"], text=True)
     assert all(flag in help_text for profile in PROFILES for flag in profile_flags(profile) if flag.startswith("--"))
     assert "--direct-io" in help_text
-    report = {"artifacts": artifacts, "latency_ms": args.delay, "results": {}}
+    report = {"artifacts": artifacts, "latency_ms": args.delay, "source_kernel_cache": args.kernel_cache,
+              "handle_caching": args.handle_caching, "results": {}}
     if args.baseline:
         report["local"] = run_doom(args.output / "local", host, shim, wad)
     base = args.output / "owner"
@@ -309,14 +319,16 @@ def compare(args):
             for mode in args.modes:
                 case = args.output / (profile + "-" + mode)
                 phases = report["results"][profile + "-" + mode] = {"flags": profile_flags(profile)}
-                with mount_backend(case, prefix, env, profile, direct=not args.kernel_cache) as provider, (
+                with mount_backend(case, prefix, env, profile, direct=not args.kernel_cache,
+                                   handle_caching=args.handle_caching) as provider, (
                         backend_owner.daemon(policy, state) if mode == "verified" else nullcontext()) as owner:
                     for name in ("cold", "warm"):
                         phases[name] = phase(case, host, shim, descriptor, origin, provider, mode, owner, name, startup_probe=args.startup_probe)
                         if not phases[name]["ok"]:
                             break
                 if args.remount and phases.get("warm", {}).get("ok"):
-                    with mount_backend(case, prefix, env, profile, direct=not args.kernel_cache) as provider, (
+                    with mount_backend(case, prefix, env, profile, direct=not args.kernel_cache,
+                                   handle_caching=args.handle_caching) as provider, (
                             backend_owner.daemon(policy, state) if mode == "verified" else nullcontext()) as owner:
                         phases["remount"] = phase(case, host, shim, descriptor, origin, provider, mode, owner, "remount")
                 (args.output / "summary.json").write_text(json.dumps(report, indent=2))
@@ -330,10 +342,11 @@ if __name__ == "__main__":
     for name in ("ports", "lab", "rclone", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--delay", type=int, default=60)
-    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=list(PROFILES))
+    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=["A", "B", "C", "D"])
     parser.add_argument("--modes", nargs="+", choices=("raw", "verified"), default=["raw"])
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--remount", action="store_true")
     parser.add_argument("--kernel-cache", action="store_true")
+    parser.add_argument("--handle-caching")
     parser.add_argument("--startup-probe", action="store_true")
     compare(parser.parse_args())

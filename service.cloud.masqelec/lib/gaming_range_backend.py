@@ -17,11 +17,18 @@ class CacheProfile:
     chunk_bytes: int = 128 * 1024
     buffer_bytes: int = 64 * 1024
     ahead_bytes: int = 64 * 1024
+    chunk_limit_bytes: int | None = None
+    handle_cache_seconds: int | None = None
 
     def __post_init__(self):
         if (not self.cache.is_absolute() or any(type(value) is not int or value <= 0 for value in (
-                self.soft_bytes, self.reserve, self.chunk_bytes, self.buffer_bytes, self.ahead_bytes))
-                or self.chunk_bytes > self.soft_bytes):
+                self.soft_bytes, self.reserve, self.chunk_bytes, self.buffer_bytes))
+                or type(self.ahead_bytes) is not int or self.ahead_bytes < 0
+                or self.chunk_bytes > self.soft_bytes
+                or (self.chunk_limit_bytes is not None and (type(self.chunk_limit_bytes) is not int
+                    or not self.chunk_bytes <= self.chunk_limit_bytes <= self.soft_bytes))
+                or (self.handle_cache_seconds is not None and (type(self.handle_cache_seconds) is not int
+                    or self.handle_cache_seconds < 0))):
             raise ValueError("Invalid Gaming cache profile")
 
     def available(self):
@@ -38,13 +45,17 @@ class CacheProfile:
                 or any(path.is_relative_to(target) or path.is_relative_to(cache) for path in (binary, settings))
                 or target.is_relative_to(cache) or cache.is_relative_to(target)):
             raise ValueError("Gaming requires isolated candidate paths")
-        return [str(executable), "mount", "gaming_crypt:", str(mount), "--config", str(config),
+        command = [str(executable), "mount", "gaming_crypt:", str(mount), "--config", str(config),
                 "--read-only", "--vfs-cache-mode", "full", "--cache-dir", str(self.cache),
                 "--default-permissions", "--file-perms", "0440", "--dir-perms", "0550",
                 "--log-level", "ERROR", "--vfs-cache-max-size", str(self.soft_bytes),
                 "--vfs-cache-min-free-space", str(self.reserve), "--buffer-size", str(self.buffer_bytes),
                 "--vfs-read-ahead", str(self.ahead_bytes), "--vfs-read-chunk-size", str(self.chunk_bytes),
-                "--vfs-read-chunk-size-limit", str(self.chunk_bytes), "--poll-interval", "0"]
+                "--vfs-read-chunk-size-limit", str(self.chunk_limit_bytes or self.chunk_bytes),
+                "--vfs-read-chunk-streams", "0", "--poll-interval", "0"]
+        if self.handle_cache_seconds is not None:
+            command.extend(("--vfs-handle-caching", f"{self.handle_cache_seconds}s"))
+        return command
 
 
 def read_only_gaming(mount, table=None):
@@ -93,7 +104,7 @@ class DaemonRangeAdapter:
 
     def finish_read(self, version, *, boot, session, generation):
         self._check_session_owner(version, boot)
-        self.ranges.layout(boot=boot, session=session, generation=generation)
+        self.ranges.require_session(boot=boot, session=session, generation=generation)
 
     def read(self, version, **request):
         return self.authorized_read(version, **request)()

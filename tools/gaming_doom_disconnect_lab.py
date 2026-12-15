@@ -142,18 +142,18 @@ def run(args):
     result = {}
     ranges = sections(wad)
     with sandbox(args.output, args.rclone, wad, descriptor, 60) as (prefix, env, origin), wad.open("rb") as source:
-        for section in ("before-open", *ranges):
+        for section in (() if args.timedemo_only else ("before-open", *ranges)):
             case = args.output / section
-            with mount_backend(case, prefix, env, args.profile) as backend:
+            with mount_backend(case, prefix, env, args.profile, handle_caching=args.handle_caching) as backend:
                 result[section] = probe_mount(descriptor, source.fileno(), backend, origin, section, ranges)
         case = args.output / "timedemo"
-        with mount_backend(case, prefix, env, args.profile) as backend:
+        with mount_backend(case, prefix, env, args.profile, handle_caching=args.handle_caching) as backend:
             result["timedemo"] = consumer_cut(case, descriptor, host, shim, backend, origin, ("cut", "relaunch"))
         if not result["timedemo"]["relaunch"]["ok"]:
             # The failed game has exited and released the lease and projection.
             # Restart only this independent reader, retaining its on-disk cache.
             started = monotonic()
-            with mount_backend(case, prefix, env, args.profile) as backend:
+            with mount_backend(case, prefix, env, args.profile, handle_caching=args.handle_caching) as backend:
                 recovery = consumer_cut(case, descriptor, host, shim, backend, origin, ("retained-remount",))
             recovery["retained-remount"]["recovery_s"] = monotonic() - started
             result["timedemo"].update(recovery)
@@ -166,4 +166,6 @@ if __name__ == "__main__":
     for name in ("ports", "lab", "rclone", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--profile", default="C")
+    parser.add_argument("--timedemo-only", action="store_true")
+    parser.add_argument("--handle-caching")
     run(parser.parse_args())

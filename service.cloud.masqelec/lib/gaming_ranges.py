@@ -1,10 +1,12 @@
 """LAB gaming-range/1 admission and verification over a read-only mount."""
+from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
 import stat
 from threading import RLock
+from time import monotonic_ns, thread_time_ns
 
 from .gaming_cache import DISC_PLAYLIST
 from .gaming_discs import MAX_DESCRIPTOR_BYTES, disc_dependencies, verify_descriptor
@@ -17,6 +19,7 @@ BLOCKED = "CLOUD_RESOURCE_UNVERIFIED"
 MIN_CHUNK = 64 * 1024
 MAX_CHUNK = 4 * 1024 * 1024
 MAX_READ = MAX_CHUNK
+PROOF_BYTES = 1024 * 1024
 STRATEGIES = frozenset(("REMOTE_READ", "LOCAL_TECHNICAL", "LOCAL_PREPARATION", "FULL_LOCAL_FALLBACK"))
 
 
@@ -111,10 +114,56 @@ def open_resource(mount, resource):
         os.close(directory)
 
 
+@dataclass
+class RangeWork:
+    requests: int = 0
+    bytes_returned: int = 0
+    block_checks: int = 0
+    block_bytes: int = 0
+    pread_calls: int = 0
+    pread_elapsed_ns: int = 0
+    sha_cpu_ns: int = 0
+    sha_checks: int = 0
+    proof_matches: int = 0
+    worker_cpu_ns: int = 0
+
+
+class BlockProofs:
+    """Bounded immutable proofs, shared only by the readers of one session."""
+    def __init__(self):
+        self.items = OrderedDict()
+        self.bytes = 0
+
+    def authenticate(self, current, expected, work):
+        # The current full block was reread. Use bytearray/bytes equality
+        # rather than memoryview equality, which compares element by element.
+        if expected in self.items:
+            if current != self.items[expected]:
+                return False
+            self.items.move_to_end(expected)
+            if work is not None:
+                work.proof_matches += 1
+            return True
+
+        start = thread_time_ns() if work is not None else 0
+        valid = hashlib.sha256(current).hexdigest() == expected
+        if work is not None:
+            work.sha_checks += 1
+            work.sha_cpu_ns += thread_time_ns() - start
+        if valid and len(current) <= PROOF_BYTES:
+            while self.bytes + len(current) > PROOF_BYTES:
+                _, oldest = self.items.popitem(last=False)
+                self.bytes -= len(oldest)
+            self.items[expected] = bytes(current)
+            self.bytes += len(current)
+        return valid
+
+
 class RangeReader:
     """A descriptor is pinned for the session. No bytes escape before verification."""
-    def __init__(self, fd, resource, integrity):
+    def __init__(self, fd, resource, integrity, *, work=None, proofs=None):
         self.fd, self.resource, self.integrity = fd, resource, integrity
+        self.work, self.proofs = work, proofs
 
     def pread(self, offset, count):
         if (type(offset) is not int or type(count) is not int or offset < 0 or not 0 <= count <= MAX_READ):
@@ -123,20 +172,58 @@ class RangeReader:
         if offset >= end:
             return b""
         width = self.integrity.chunk_bytes
-        verified = bytearray()
-        for index in range(offset // width, (end - 1) // width + 1):
+        work = self.work
+        started = thread_time_ns() if work is not None else 0
+        # Request-scoped scratch. The previous request never authorizes
+        # bytes from this one, even when both refer to the same inode.
+        first, last = offset // width, (end - 1) // width
+        scratch = memoryview(bytearray(min(width, self.resource.size - first * width)))
+        verified = bytearray(end - offset) if first != last else None
+        for index in range(first, last + 1):
             start = index * width
             length = min(width, self.resource.size - start)
-            data = bytearray()
-            while len(data) < length:
-                piece = os.pread(self.fd, length - len(data), start + len(data))
-                if not piece:
+            read = 0
+            before = monotonic_ns() if work is not None else 0
+            calls = 0
+            while read < length:
+                size = os.preadv(self.fd, [scratch[read:length]], start + read)
+                calls += 1
+                if size == 0:
                     break
-                data.extend(piece)
-            if len(data) != length or hashlib.sha256(data).hexdigest() != self.integrity.digests[index]:
+                read += size
+            if work is not None:
+                work.pread_calls += calls
+                work.pread_elapsed_ns += monotonic_ns() - before
+            if work is not None:
+                work.block_checks += 1
+                work.block_bytes += read
+            if read != length:
                 raise ValueError(BLOCKED)
-            verified.extend(data[max(0, offset - start):min(length, end - start)])
-        return bytes(verified)
+            expected = self.integrity.digests[index]
+            if self.proofs is None:
+                start_sha = thread_time_ns() if work is not None else 0
+                valid = hashlib.sha256(scratch[:length]).hexdigest() == expected
+                if work is not None:
+                    work.sha_checks += 1
+                    work.sha_cpu_ns += thread_time_ns() - start_sha
+            else:
+                current = scratch.obj if length == len(scratch) else bytes(scratch[:length])
+                valid = self.proofs.authenticate(current, expected, work)
+            if not valid:
+                raise ValueError(BLOCKED)
+            left, right = max(offset, start), min(end, start + length)
+            span = scratch[left - start:right - start]
+            if verified is None:
+                result = bytes(span)
+            else:
+                verified[left - offset:right - offset] = span
+        if verified is not None:
+            result = bytes(verified)
+        if work is not None:
+            work.requests += 1
+            work.bytes_returned += len(result)
+            work.worker_cpu_ns += thread_time_ns() - started
+        return result
 
     def close(self):
         os.close(self.fd)
@@ -144,11 +231,12 @@ class RangeReader:
 
 class RangeSessions:
     """In-process extension for the existing Cloud owner; no network endpoint."""
-    def __init__(self, mount, *, read_only_mount, has_reserve, max_resources):
+    def __init__(self, mount, *, read_only_mount, has_reserve, max_resources, work=None):
         self.mount, self.read_only_mount, self.has_reserve = Path(mount), read_only_mount, has_reserve
         if type(max_resources) is not int or max_resources <= 0:
             raise ValueError(BLOCKED)
         self.max_resources = max_resources
+        self.work = work
         self.session = None
         self.readers = {}
         self.entrypoint = None
@@ -182,9 +270,12 @@ class RangeSessions:
             if self.session is not None or not self.read_only_mount(self.mount) or not self.has_reserve():
                 raise ValueError(BLOCKED)
             try:
+                proofs = BlockProofs()
                 for item, (resource, integrity) in selected.items():
                     fd = open_resource(self.mount, resource)
-                    self.readers[item] = RangeReader(fd, resource, integrity)
+                    # A proof budget must never be able to hold a full resource.
+                    reuse = proofs if resource.size > PROOF_BYTES else None
+                    self.readers[item] = RangeReader(fd, resource, integrity, work=self.work, proofs=reuse)
                 for path, sidecars in descriptions.items():
                     data = self.readers[by_path[path]].pread(0, MAX_DESCRIPTOR_BYTES + 1)
                     verify_descriptor(path, sidecars, data)
@@ -196,10 +287,17 @@ class RangeSessions:
             self.playlist = "".join(f"./{path}\n" for path in discs).encode() if discs else None
         return required
 
+    def _require_session(self, boot, session, generation):
+        if self.session != (boot, session, generation):
+            raise ValueError(BLOCKED)
+
+    def require_session(self, *, boot, session, generation):
+        with self.lock:
+            self._require_session(boot, session, generation)
+
     def layout(self, *, boot, session, generation):
         with self.lock:
-            if self.session != (boot, session, generation):
-                raise ValueError(BLOCKED)
+            self._require_session(boot, session, generation)
             return self.entrypoint, self.playlist, tuple(
                 (reader.resource.path, item, reader.resource.size) for item, reader in self.readers.items())
 

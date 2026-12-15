@@ -448,3 +448,13 @@ presupuesto conjunto y arranque efectivo en MASTER, sin cambiar
 el bloqueo de recursos de Gaming v1.
 [Contrato EmuELEC y Ports](GAMING_PORTS_HANDOFF.md#c08-g--aceptación-de-r00-g2-y-chocolate-doom) ·
 [Preflight compartido](GAMING_MASTER_PREFLIGHT.md#c08-i--secuencia-compartida-ng-y-ne).
+
+## C09 · Optimización dirigida
+
+C09-512 redujo tráfico y tiempo de Doom en HTTP local con
+crypt. La proyección relee y verifica cada bloque completo
+y puede reutilizar pruebas mediante igualdad de bytes.
+El ensayo de recuperación relanzó con el mismo PID del
+rclone experimental tras desactivar la retención del
+descriptor. Pendientes consentimiento OneDrive, benchmark
+real y ventana física autorizada. Véase [arquitectura C09](CLOUD_GAMING_ARCHITECTURE.md#13-c09--tráfico-verificación-y-recuperación).
