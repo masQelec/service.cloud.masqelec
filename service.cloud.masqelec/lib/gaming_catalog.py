@@ -343,6 +343,8 @@ def publish(contract, transport, raw, envelope, objects, *, transport_ports=Fals
             changed[path] = check_media(objects[path], descriptor)
         elif old_media[path] != descriptor:
             raise ValueError("Gaming media metadata changed under a fixed hash")
+        else:
+            check_media(fetch(transport, path, MEDIA_LIMIT), descriptor)
     if transport_ports:
         previous_ports = {item["path"]: item for _, _, _, item in producer_objects(old_catalogs)}
         for game_id, binding, arch, item in producer_objects(platforms):
@@ -360,6 +362,7 @@ def publish(contract, transport, raw, envelope, objects, *, transport_ports=Fals
         transport.put_immutable(path, data)
         if fetch(transport, path, len(data)) != data:
             raise ValueError("Gaming publication readback")
+    before_commit()
     sig_path = signature_path(current)
     transport.put_immutable(sig_path, envelope)
     if fetch(transport, sig_path, 1024) != envelope:

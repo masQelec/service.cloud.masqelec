@@ -338,3 +338,107 @@ propias raíces. CLIENTES no ejecutan scraping. Se mantienen Gaming v1,
 `CLOUD_RESOURCE_UNVERIFIED` y la política sin previews de vídeo. El
 exportador MASTER y la recarga real de EmulationStation requieren el
 traspaso a EmuELEC. No se requieren llamadas privadas entre addons.
+
+## C13 · Entrega a EmuELEC y apertura del canal
+
+### Exportador editorial MASTER
+
+El ejecutable de traspaso es `tools/gaming_emuelec_editorial.py`. Usa
+el contrato C12 y los esquemas v2 existentes. Espera una instantánea
+de recursos y lanzamientos preparada por el coordinador MASTER y
+confirmada por Ubuntu. EmuELEC proporciona el gamelist completo por
+plataforma, incluidas las entradas sin cambios, y guarda las carátulas
+dentro de la raíz de la exportación. El coordinador invoca el ejecutable
+después de que EmulationStation y el scraper hayan cerrado sus ficheros.
+
+```sh
+PYTHONPATH=service.cloud.masqelec python3 -m tools.gaming_emuelec_editorial \
+  --plan "$GAMING_EDITORIAL_PLAN" --scrapes "$EMUELEC_SCRAPE_STAGING" \
+  --inbox "$GAMING_INBOX" --library-id "$GAMING_LIBRARY_ID"
+```
+
+`GAMING_INBOX` es literalmente el valor `inbox` de la configuración privada
+C12, con modo 0700. El exportador lee
+`$EMUELEC_SCRAPE_STAGING/<sistema>/gamelist.xml`. Cada `<path>` se expresa
+como `./<id-estable>.cloud`. La identidad estable es la tupla
+`library_id / sistema / id` y se conserva si cambian el título, las
+carátulas o la generación. El plan usa los campos de `editorial.json` C12.
+El exportador traslada `name`, `desc`, `genre` e imágenes al plan y conserva
+las referencias de lanzamiento e inventario. Las imágenes de entrada
+son relativas al gamelist de su plataforma, sin segmentos `..` ni
+enlaces. Las referencias de salida son los descriptores v2 con SHA-256,
+tamaño y tipo estático. Los manifiestos Ports referenciados se leen
+desde `$EMUELEC_SCRAPE_STAGING/gaming/ports/`.
+
+El exportador verifica la cobertura completa. Escribe y sincroniza
+`$GAMING_INBOX/generations/<sha256>/` antes de reemplazar
+`$GAMING_INBOX/ready.json` con `{"schema":1,"sha256":"<sha256>"}`.
+El hash identifica los bytes de `editorial.json`. Una segunda ejecución
+con la misma entrada conserva el mismo marcador. Se rechazan cierres
+parciales y revisiones anteriores. El binario y la llamada de fin de
+scraping del EmulationStation objetivo quedan a cargo de EmuELEC.
+En C13 se ejecutó el exportador por separado con XML sintético en el
+formato que lee y escribe el frontend.
+
+### Notificación, recarga y estado personal
+
+Cloud notifica con el reemplazo atómico de
+`<perfil Cloud>/gaming-catalog-v2/state.json`. El valor `active` es el
+hash del manifiesto firmado, distinto del hash del cierre editorial.
+`accepted` mantiene la marca monotónica y `previous` identifica el
+catálogo anterior. EmuELEC observa el directorio padre o relee el puntero
+al volver a su vista. Resuelve la generación por `verified_view()`,
+materializa su proyección local y solo cambia la vista cuando la nueva
+proyección esté completa. Una sesión conserva su generación y sus
+recursos hasta el cierre. Los archivos de generaciones previas se
+conservan. Antes de reanudar la navegación se puede reaprovechar la
+proyección anterior si Cloud no tiene una nueva generación válida.
+
+En el fork EmulationStation `57e183b3f0585384261bb2b4eba37d3254d1d702`,
+el punto de recarga existente es
+`ViewController::reloadAllGames` en el hilo de UI. El enlace propuesto es
+al volver a la vista con Cloud en NORMAL y sin juego activo. Evita
+recargar en mitad de la interacción y mantiene la selección por ID
+estable. Los favoritos, historial, guardados y ajustes se aplican desde
+el perfil personal, separado de `gamelist.xml` y de las imágenes
+generadas. El frontend debe persistir los cambios personales por ID
+estable antes de recargar. Ese enlace y la recuperación real de la
+selección todavía requieren prueba con EmulationStation. No cambia
+Gaming v1 ni el IPC.
+
+### Firma y GitHub
+
+El mantenedor de Cloud designa al operador de firma. La clave operativa
+reside en un puesto de firma controlado por Ubuntu, fuera del daemon,
+los repositorios, el inbox y los dispositivos. El operador recibe el
+manifiesto exacto del spool MASTER, comprueba los metadatos de la
+generación y firma el prefijo `masqelec-cloud-catalog-draft2\n`
+seguido por los bytes originales. Devuelve únicamente
+`<sha256>.sig.json` al spool. MASTER y CLIENTES reciben la clave pública
+fijada fuera del catálogo. La clave de laboratorio es independiente
+y se conserva solo su parte pública con la evidencia C12. El token
+de Contents del publicador, cuando se autorice, permanece separado
+de la clave de firma. No se presupone que una credencial de GitHub
+restrinja los permisos a una sola rama.
+
+El primer push preparado usa un único commit para crear la referencia
+con sus nueve objetos completos. El commit es
+`a078e4317c1fff5d72adef2ac99d5e0a6f48cba3`, sobre
+`acb15c92c7d02fc41365f3a60f9f1ef9452b54c5`. El diff contiene
+exclusivamente `gaming/`. La consulta real de GitHub en C13 confirmó
+que `lab/gaming-catalog-v2` aún no existe y Contents devuelve 404.
+Solo al recibir autorización, confirmar de nuevo la ausencia de esa rama,
+la identidad del commit y la inalteración de los recursos, y ejecutar
+desde el worktree de distribución:
+
+```sh
+git push origin a078e4317c1fff5d72adef2ac99d5e0a6f48cba3:refs/heads/lab/gaming-catalog-v2
+```
+
+Para las actualizaciones mediante Contents, Cloud comprueba ZIP,
+imágenes, manifiestos Ports y el sobre antes de cambiar el manifiesto.
+La revisión de imágenes reutilizadas en el publicador detecta objetos
+borrados en el canal. El consumidor sigue descargando solo lo que le
+falta y descarta cualquier generación con referencias incompletas.
+El canal debe preservar objetos inmutables y tener un solo publicador
+autorizado. No se programó limpieza de objetos ni se publicó contenido.

@@ -21,6 +21,61 @@ def read_file(path, limit=FILE_LIMIT):
     return raw
 
 
+def read_handoff(root, name, limit=FILE_LIMIT):
+    """Read one bounded regular file below a local staging root, without symlinks."""
+    if not isinstance(name, str) or any(
+            part in ("", ".", "..") or any(ord(char) < 32 or char in "\\:%?#" for char in part)
+            for part in name.split("/")):
+        raise ValueError("Invalid Gaming handoff path")
+    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, directory)
+    try:
+        *parents, filename = name.split("/")
+        for part in parents:
+            next_fd = os.open(part, directory, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        with os.fdopen(os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Invalid Gaming handoff file")
+            raw = stream.read(limit + 1)
+    finally:
+        os.close(fd)
+    if not 0 < len(raw) <= limit:
+        raise ValueError("Invalid Gaming handoff file size")
+    return raw
+
+
+def editorial_snapshot(raw):
+    snapshot = catalog.decode(raw)
+    if (not isinstance(snapshot, dict)
+            or set(snapshot) != {"schema", "inventory_generation", "inventory_revision", "revision",
+                                 "updated_at", "key_id", "platforms", "retired_systems"}
+            or type(snapshot["schema"]) is not int or snapshot["schema"] != 1
+            or type(snapshot["inventory_revision"]) is not int
+            or not isinstance(snapshot["platforms"], dict)
+            or not isinstance(snapshot["retired_systems"], list)):
+        raise ValueError("Invalid Gaming editorial snapshot")
+    return snapshot
+
+
+def schema_validator():
+    from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+
+    schemas = Path(__file__).resolve().parents[1] / "docs" / "catalog-v2-draft"
+    validators = {name: Draft202012Validator(catalog.decode(read_file(schemas / (name + ".schema.json"))),
+                                            format_checker=FormatChecker())
+                  for name in ("catalog", "manifest", "signature")}
+
+    def validate(name, value):
+        try:
+            validators[name].validate(value)
+        except ValidationError:
+            raise ValueError("Gaming catalogue schema rejected") from None
+
+    return validate
+
+
 class MasterPublication:
     """Consume only complete editorial snapshots and Ubuntu confirmations."""
 
@@ -34,7 +89,7 @@ class MasterPublication:
 
     def __call__(self):
         try:
-            ready = catalog.decode(read_file(self.inbox / "ready.json", 4096))
+            ready = catalog.decode(read_handoff(self.inbox, "ready.json", 4096))
         except FileNotFoundError:
             return persistent_scheduler.Deferred("gaming_waiting_for_scrape")
         if not isinstance(ready, dict):
@@ -44,18 +99,11 @@ class MasterPublication:
                 or ready["schema"] != 1 or not isinstance(generation, str)
                 or not catalog.SHA.fullmatch(generation)):
             raise ValueError("Invalid Gaming scrape completion")
-        source = self.inbox / "generations" / generation
-        raw_snapshot = read_file(source / "editorial.json")
+        source = "generations/" + generation
+        raw_snapshot = read_handoff(self.inbox, source + "/editorial.json")
         if catalog.digest(raw_snapshot) != generation:
             raise ValueError("Gaming editorial snapshot changed")
-        snapshot = catalog.decode(raw_snapshot)
-        if not isinstance(snapshot, dict) or set(snapshot) != {"schema", "inventory_generation", "inventory_revision", "revision",
-                             "updated_at", "key_id", "platforms", "retired_systems"} or (
-                type(snapshot["schema"]) is not int or snapshot["schema"] != 1
-                or type(snapshot["inventory_revision"]) is not int
-                or not isinstance(snapshot["platforms"], dict)
-                or not isinstance(snapshot["retired_systems"], list)):
-            raise ValueError("Invalid Gaming editorial snapshot")
+        snapshot = editorial_snapshot(raw_snapshot)
         baseline = catalog.decode(read_file(self.baseline))
         if (baseline["generation"] != generation_digest(baseline)
                 or snapshot["inventory_generation"] != baseline["generation"]):
@@ -114,12 +162,12 @@ class MasterPublication:
                     path = catalog.media_path(desc)
                     if path not in old_media and path not in objects:
                         objects[path] = catalog.check_media(
-                            read_file(source / path, catalog.MEDIA_LIMIT), desc)
+                            read_handoff(self.inbox, source + "/" + path, catalog.MEDIA_LIMIT), desc)
         old_ports = {item["path"] for _, _, _, item in catalog.producer_objects(old_catalogs)}
         for game_id, binding, arch, item in catalog.producer_objects(inventories):
             path = item["path"]
             data = (catalog.fetch(self.transport, path, MAX_MANIFEST) if path in old_ports
-                    else read_file(source / path, MAX_MANIFEST))
+                    else read_handoff(self.inbox, source + "/" + path, MAX_MANIFEST))
             producer = catalog.bound_manifest(game_id, binding, arch, data)
             allowed = ("blocked", "approved") if self.transport.branch == gaming_github.LAB_BRANCH else ("approved",)
             if producer.get("publication") not in allowed:
@@ -138,7 +186,7 @@ class MasterPublication:
         except FileNotFoundError:
             return persistent_scheduler.Deferred("gaming_waiting_for_signature")
         def recheck_handoff():
-            if (catalog.decode(read_file(self.inbox / "ready.json", 4096)) != ready
+            if (catalog.decode(read_handoff(self.inbox, "ready.json", 4096)) != ready
                     or self.confirmed(baseline["journal_revision"]) != changes):
                 raise BlockingIOError("Gaming editorial or inventory head changed")
 
@@ -184,8 +232,6 @@ class Runtime:
 
 def configured(root, profile, path, stopping):
     """Private, explicitly supplied, local config. Only the lab ref can write."""
-    from jsonschema import Draft202012Validator, FormatChecker, ValidationError
-
     info = path.lstat()
     if info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         raise PermissionError("Gaming runtime requires a private configuration")
@@ -195,20 +241,9 @@ def configured(root, profile, path, stopping):
     if config["role"] not in ("MASTER", "CLIENT"):
         raise ValueError("Unsupported Gaming catalogue role")
 
-    schemas = Path(__file__).resolve().parents[1] / "docs" / "catalog-v2-draft"
-    validators = {name: Draft202012Validator(catalog.decode(read_file(schemas / (name + ".schema.json"))),
-                                            format_checker=FormatChecker())
-                  for name in ("catalog", "manifest", "signature")}
-
-    def validate(name, value):
-        try:
-            validators[name].validate(value)
-        except ValidationError:
-            raise ValueError("Gaming catalogue schema rejected") from None
-
     contract = catalog.Contract(config["library_id"], {
         name: read_file(path.parent / filename, 4096) for name, filename in config["public_keys"].items()
-    }, validate)
+    }, schema_validator())
     local = catalog.LocalCatalog(profile, contract)
     token = config.get("publish_token")
     if token and (config["role"] != "MASTER" or config["branch"] != gaming_github.LAB_BRANCH):

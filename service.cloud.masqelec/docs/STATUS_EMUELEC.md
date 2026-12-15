@@ -512,3 +512,12 @@ y la recarga local entre sesiones según el
 [traspaso del catálogo v2](catalog-v2-draft/README.md#c12--ciclo-operativo-y-traspaso-a-emuelec).
 Referencia del addon EmuELEC `71826a133ee7435014d4d3818498a771724a8fc6`.
 Las pruebas operativas fueron locales y el IPC Gaming v1 se conserva.
+
+## C13 · Cierre editorial MASTER y recarga
+
+[Entrega C13 para EmuELEC](catalog-v2-draft/README.md#c13--entrega-a-emuelec-y-apertura-del-canal).
+El ejecutable de traspaso cierra el gamelist y los objetos de una entrega
+C12 en el inbox de Cloud y publica `ready.json` al final. El enlace
+desde el fin del scrape y la recarga nativa por ID estable siguen
+pendientes en el fork EmulationStation
+`57e183b3f0585384261bb2b4eba37d3254d1d702`.
