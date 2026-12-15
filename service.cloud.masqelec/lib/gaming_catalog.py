@@ -25,6 +25,7 @@ DOMAIN = b"masqelec-cloud-catalog-draft2\n"
 MANIFEST_LIMIT = firmware_signature.MAX_MANIFEST_BYTES - len(DOMAIN)
 PACKAGE_LIMIT = 16 * 1024 * 1024
 MEDIA_LIMIT = 8 * 1024 * 1024
+MEDIA_GENERATION_LIMIT = 128 * 1024 * 1024
 SHA = re.compile(r"[a-f0-9]{64}")
 
 
@@ -242,6 +243,8 @@ def catalogs_and_media(contract, manifest, packages, previous_catalogs=None):
                 if path in media and media[path] != descriptor:
                     raise ValueError("Gaming media metadata inconsistent")
                 media[path] = descriptor
+    if sum(descriptor["bytes"] for descriptor in media.values()) > MEDIA_GENERATION_LIMIT:
+        raise ValueError("Gaming generation exceeds the static media budget")
     return catalogs, media
 
 
@@ -386,9 +389,16 @@ class LocalCatalog:
             raw = fetch(transport, MANIFEST, MANIFEST_LIMIT)
             sha = digest(raw)
             if sha == state["accepted"]:
+                target = self.path("signature", sha)
+                if not target.exists():
+                    candidate = self.contract.manifest(raw)
+                    envelope = fetch(transport, signature_path(candidate), 1024)
+                    self.contract.authenticate(raw, envelope)
+                    self.save(target, envelope)
                 return "UNCHANGED"
             candidate = self.contract.manifest(raw)
-            current = self.contract.authenticate(raw, fetch(transport, signature_path(candidate), 1024))
+            envelope = fetch(transport, signature_path(candidate), 1024)
+            current = self.contract.authenticate(raw, envelope)
             previous, old_catalogs = None, {}
             if state["accepted"] is not None:
                 previous = self.load_manifest(state["accepted"])
@@ -402,6 +412,7 @@ class LocalCatalog:
                 except (FileNotFoundError, ValueError):
                     self.save(target, check_media(fetch(transport, path, MEDIA_LIMIT), descriptor))
             self.save(self.path("manifest", sha), raw)
+            self.save(self.path("signature", sha), envelope)
             self.save(self.path("version", sha), version_stamp(raw, current))
             self.save(self.root / "state.json", encode({"active": sha, "accepted": sha, "previous": state["active"]}))
             return "ACTIVATED"
@@ -412,6 +423,24 @@ class LocalCatalog:
         if sha is None:
             return {}
         return catalogs_and_media(self.contract, self.load_manifest(sha), self.package)[0]
+
+    def verified_selection(self, system, game_id):
+        """Read a signed active platform from disk with no network fallback."""
+        with self.lock():
+            sha = self.state()["active"]
+            if sha is None:
+                raise ValueError("No Gaming catalog is active")
+            raw = self.path("manifest", sha).read_bytes()
+            if digest(raw) != sha:
+                raise ValueError("Damaged active Gaming manifest")
+            manifest = self.contract.authenticate(raw, self.path("signature", sha).read_bytes())
+            entry = manifest["systems"].get(system)
+            if not entry or entry["state"] != "active":
+                raise ValueError("Gaming platform is unavailable")
+            catalog = self.contract.platform(self.package(entry["package"]), manifest, system)
+            if game_id not in catalog["games"]:
+                raise ValueError("Gaming selection is unavailable")
+            return catalog["games"][game_id]["launch"], catalog["resources"]
 
     def rollback(self):
         with self.lock():

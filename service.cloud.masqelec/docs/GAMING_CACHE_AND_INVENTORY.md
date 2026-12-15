@@ -50,3 +50,61 @@ C07-C1 usa almacenamiento simulado. Falta integrar transporte real,
 medir peticiones y latencia, y acreditar en EmulationStation navegación
 desde catálogo local y lanzamiento desde caché válida. gaming-v1 conserva
 `CLOUD_RESOURCE_UNVERIFIED`. LOCAL y USB siguen bajo su flujo vigente.
+
+## C07-D · Captura acotada y recuperación
+
+`LocalEvents` observa directorios registrados explícitamente en Linux.
+El cierre, movimiento o borrado produce una intención duradera, incluso
+antes de tener prueba de la subida. `capture_tick` reúne intenciones y
+procesa como máximo 32 rutas por lote. El cursor rota para que un fallo
+en una ruta no impida procesar las demás. Directorios nuevos, eventos
+perdidos o reinicios se reconcilian por páginas de rutas conocidas y
+discrepancias para revisión. La interfaz previa emite cambios confirmados
+con revisión, ID, plataforma, ruta, tamaño y SHA-256 cuando corresponde.
+El ID provisional de captura es UUIDv5 de biblioteca y ruta conocida.
+Un cambio de ruta aparece como baja y alta en este diario. La identidad
+estable de juego se conserva en el catálogo, con mapeo acordado con
+EmuELEC en lugar de inferir renombres solo por nombre o por hash.
+
+Ubuntu rclone 1.60.1-DEV expone `vfs/stats`, `core/stats` y
+`core/transferred`. La última RC devuelve historial reciente, no una
+bitácora duradera. El endpoint `vfs/queue` devuelve 404. La cola VFS
+distingue pendientes y activos; el historial puede señalar el final
+de un intento o un error. Los bytes de caché incluyen objetos que ya
+pueden estar subidos, y `core/stats` no abarca toda la cola VFS.
+La confirmación fuerte compara la huella de un fichero local estable
+con la lectura exacta desde un lector remoto autorizado ajeno a la
+caché de escritura. Si falta esa prueba se conserva la intención.
+Una ausencia solo confirma una baja solicitada cuando el lector
+acredita ausencia de la ruta exacta. La reconciliación externa no
+publica bajas. Los cambios fuera de las rutas conocidas necesitan
+un aviso incremental del proveedor o un registro explícito de rutas.
+
+El worker y las integraciones se han ejecutado contra datos sintéticos.
+El observador no se instaló en el montaje real ni inició lecturas de ROMs.
+Antes de activarlo falta acreditar el lector remoto y el presupuesto de
+hash/transferencia con archivos reales autorizados.
+
+## C07-C2 · Conexión propuesta con gaming-v1
+
+`LocalCatalog.verified_selection` abre solo la plataforma necesaria de
+la generación firmada y activa localmente. `prepare_cloud` exige la
+clausura exacta de IDs solicitados, verifica ROM o discos, BIOS y
+dependencias de un port mediante tamaño y SHA-256 e incorpora el conjunto
+completo a una vista local anclada a sesión y boot ID. Usa exactamente
+el mismo límite de 16 IDs de v1. El objeto devuelto describe recursos
+locales. No otorga READY ni autoriza ejecución.
+
+La preparación podrá ir antes de solicitar `prepare_gaming`, fuera del
+plazo de drenaje de 15 segundos. El controlador de confianza debe
+comprobar la misma identidad de sesión y boot, revocar al cancelar,
+retener los pins durante el juego y liberarlos solo tras confirmar el
+cierre de procesos. La devolución de una ruta local no autoriza a
+ejecutar scripts recibidos por el catálogo. Se necesita aprobación del
+lanzador, un runtime confiable y permisos mínimos por SoC. La caché
+protegida sigue separada de saves, savestates y configuraciones.
+
+El adaptador no está conectado al controlador v1. Se conserva
+`CLOUD_RESOURCE_UNVERIFIED` y el comportamiento LOCAL/USB. Quedan
+pendientes el transporte remoto autorizado, el IPC entre ambos
+proyectos y el piloto coordinado.

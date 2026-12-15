@@ -33,6 +33,34 @@ class InventoryJournal:
     def write(self, data):
         _replace_private(self.file, (json.dumps(data, sort_keys=True) + "\n").encode())
 
+    def current(self, identifier):
+        for item in reversed(self.read()["confirmed"]):
+            if item["id"] == identifier:
+                return item if item["operation"] != "remove" else None
+        return None
+
+    def observe(self, events):
+        if not events:
+            return
+        with locked(str(self.root / "transaction")):
+            state = self.read()
+            observed = state.setdefault("observed", {})
+            for path, action in events.items():
+                relative_path(path)
+                if action not in ("write", "remove"):
+                    raise ValueError("Invalid Gaming observation")
+                state["intent"] += 1
+                observed[path] = {"intent": state["intent"], "action": action}
+            self.write(state)
+
+    def complete_observation(self, path, expected):
+        with locked(str(self.root / "transaction")):
+            state = self.read()
+            observations = state.get("observed", {})
+            if observations.get(path) == expected:
+                del observations[path]
+                self.write(state)
+
     def record(self, identifier, operation, path, *, size=None, sha256=None):
         """Record a local action; do not treat VFS acceptance as remote commit."""
         if not isinstance(identifier, str) or not IDENTIFIER.fullmatch(identifier):
@@ -52,7 +80,7 @@ class InventoryJournal:
             self.write(state)
             return intent
 
-    def confirm(self, identifier, intent, *, quiet, probe):
+    def confirm(self, identifier, intent, *, quiet, probe, observation=None):
         """Check one exact remote path through an injected authenticated reader."""
         if quiet is not True:
             return False
@@ -74,9 +102,17 @@ class InventoryJournal:
             state = self.read()
             if state["pending"].get(identifier) != pending:
                 return False
+            observations = state.get("observed", {})
+            if observation is not None:
+                if observations.get(pending["path"]) != observation:
+                    return False
+                del observations[pending["path"]]
             del state["pending"][identifier]
             state["revision"] += 1
-            state["confirmed"].append({**pending, "id": identifier, "revision": state["revision"]})
+            parts = pending["path"].split("/")
+            system = parts[1] if parts[0] == "roms" else parts[0]
+            state["confirmed"].append({**pending, "id": identifier, "revision": state["revision"],
+                                       "platform": system})
             self.write(state)
             return True
 

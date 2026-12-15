@@ -106,7 +106,8 @@ class DirectOnly(urllib.request.HTTPRedirectHandler):
 
 
 def rpc(method, args=None):
-    if method not in ("vfs/stats", "operations/about", "operations/stat"):
+    if method not in ("vfs/stats", "operations/about", "operations/stat",
+                      "core/stats", "core/transferred"):
         raise ValueError("Unsupported GamingCloud control method")
     secret = STATE / "rc.password"
     protected(STATE, directory=True)

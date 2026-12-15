@@ -96,3 +96,54 @@ En la futura ventana MASTER, usar únicamente la credencial lectora
 acreditada. Comprobar lectura del archivo sintético preparado desde
 Ubuntu, hash, recuperación, renovación natural, exclusión de propietario
 y continuidad multimedia. Retirar el archivo exclusivamente desde Ubuntu.
+
+## C07-A6 · Consentimiento lector y descarga directa
+
+Ruta prioritaria de laboratorio: una identidad Microsoft Personal
+lectora dedicada, invitada como **personas específicas** con permiso
+**puede ver** sobre una carpeta sintética. La cuenta administrativa de
+Ubuntu mantiene su autenticación y su configuración. OneDrive Personal
+no permite otorgar permisos sobre el elemento raíz del drive. Para
+conservar el layout activo, se ensayará primero con una carpeta de
+laboratorio y luego se evaluará una concesión privada por carpeta
+`roms`, `bios`, `ports` y `ports_scripts`. Evitar enlaces públicos.
+[Invitaciones Graph](https://learn.microsoft.com/en-us/graph/api/driveitem-invite?view=graph-rest-1.0).
+
+1. En OneDrive web, desde la sesión propietaria, abrir **Compartir** en
+   la carpeta sintética, elegir **Personas específicas**, desactivar
+   la edición e invitar a la cuenta lectora. En un perfil de navegador
+   separado, iniciar sesión con la lectora y aceptar la invitación.
+   Usar únicamente una muestra propia en la ventana autorizada.
+2. En Ubuntu LAB, preparar una autorización delegada separada con
+   `Files.Read` y `offline_access` si la aplicación necesita
+   renovación. Revisar la pantalla de consentimiento y los scopes
+   concedidos. Si el cliente requiere un scope de escritura, cancelar.
+   El equipo que prepara el lector conservará los IDs de unidad y
+   carpeta por un canal privado. Resolver directamente con
+   `GET /drives/{drive-id}/items/{item-id}` y descargar el recurso
+   conocido mediante `/content`. Verificar lectura, denegación de
+   recursos no compartidos, renovación y revocación. No registrar el
+   token, URLs temporales de descarga ni IDs de cuenta.
+   [Metadatos](https://learn.microsoft.com/en-us/graph/api/driveitem-get?view=graph-rest-1.0) ·
+   [Descarga](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0).
+3. El endpoint de descubrimiento `/shares` documenta `Files.ReadWrite`
+   como mínimo delegado para cuentas personales, por lo que queda
+   fuera de la ruta lectora. rclone moderno permite `access_scopes`,
+   `drive_id` y `root_folder_id`, pero el acceso a «Shared with me»
+   tiene limitaciones y no se acreditó lectura cruzada con IDs directos.
+   rclone 1.52.2, el del último MASTER, no ofrece `access_scopes` en la
+   receta del backend. Ensayar primero Graph y rclone moderno aislado,
+   conservando el rclone global. Una prueba criptográfica incluirá
+   descifrado en Cloud y comparación del hash esperado.
+   [Shares](https://learn.microsoft.com/en-us/graph/api/shares-get?view=graph-rest-1.0) ·
+   [rclone OneDrive](https://rclone.org/onedrive/#can-not-access-shared-with-me-files) ·
+   [rclone 1.52.2](https://github.com/rclone/rclone/blob/v1.52.2/backend/onedrive/onedrive.go).
+
+Si el acceso directo queda acreditado, usar identidad y token separados
+por lector autorizado cuando la administración lo permita. Si falla con
+la menor concesión, evaluar un plano de entrega autenticado. Cada cliente
+obtiene solo el recurso solicitado y se prefiere descarga directa del
+proveedor tras autorización, siempre que sea compatible con las
+condiciones del proveedor y su confidencialidad. Una pasarela remota
+de solo lectura queda como alternativa. Ubuntu y MASTER no actuarán
+como retransmisores permanentes. No distribuir credenciales de escritura.

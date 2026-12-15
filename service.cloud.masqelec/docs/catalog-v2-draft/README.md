@@ -142,3 +142,43 @@ Elimina las previews de vídeo del alcance Gaming, sin
 > Mantén gaming-v1, CLOUD_RESOURCE_UNVERIFIED y el candidato C03-R.
 > Devuelve discrepancias y plan de validación conjunta antes de
 > congelar esquema, activar un transporte real o cambiar el consumidor.
+
+## C07-B4 · Canal y presupuesto de laboratorio
+
+`lib/gaming_github.py` ofrece un transporte HTTPS de Contents para
+`lab/gaming-catalog-v2` en `masQelec/cloud.masqelec`. Se conecta al
+publicador y consumidor incrementales existentes. Usa credenciales
+inyectadas por rol, límites de respuesta y rechaza redirecciones.
+El canal queda preparado como nombre de laboratorio, sin crear el
+ref remoto. Para el piloto, aprovisionar una credencial propia para el
+publicador y proteger el canal. La autorización del código sobre el
+namespace complementa la política del repositorio. El cliente opera
+solo con lectura. No se conectó el transporte al addon instalado.
+
+Presupuesto provisional por generación activa: 128 MiB de imágenes
+estáticas únicas por SHA-256, 8 MiB como límite de aceptación por
+objeto y 1 MiB como objetivo de creación de imágenes. El exceso bloquea
+publicación y activación hasta que la generación cumpla el presupuesto.
+Retener activa y anterior, más los objetos referenciados por ambas.
+Conservar 30 días los objetos sin referencia para permitir reintentos y
+clientes retrasados. Antes de retirar, reconstruir referencias desde
+manifiestos firmados, verificar que no hay publicación en curso y
+autorizar una operación separada. No se implementó borrado remoto.
+La baja de un objeto de la rama no reduce por sí misma el historial Git.
+Revisar el crecimiento al llegar a 512 MiB de objetos Git Gaming y
+aprobar con el operador el siguiente límite antes de ampliar el piloto.
+[GitHub, límites del repositorio](https://docs.github.com/en/repositories/creating-and-managing-repositories/repository-limits).
+
+## C07-B4/C07-C2 · Entrega a EmuELEC
+
+Confirmar con los esquemas y fixtures firmados de este directorio
+la representación local de descriptores CLOUD y gamelist, su recarga
+atómica y las rutas de imágenes estáticas. Mantener el ID estable de
+juego entre cambios de catálogo y cuenta. Solicitar IDs de la clausura
+exacta, resolver la ruta de cada dependencia con la plataforma firmada
+y preparar la caché antes del drenaje. Resolver `ports_scripts/` y
+`ports/` localmente y asignar a los ports una ruta personal permanente
+distinta del árbol de caché. Conservar LOCAL/USB, partidas y favoritos.
+Acreditar que la navegación y los juegos en caché no consultan OneDrive
+y que la sesión no libera un pin hasta la salida confirmada. Mantener
+v1 congelado y `CLOUD_RESOURCE_UNVERIFIED` hasta validar el piloto conjunto.

@@ -107,3 +107,50 @@ class GamingGitHub:
         if status not in (200, 201):
             raise OSError("Cannot commit Gaming manifest")
         return True
+
+
+def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
+    """Build the Contents request used by the Gaming lab channel.
+
+    The caller supplies scoped credentials privately. The factory has no
+    knowledge of Kodi, production tokens or a OneDrive profile.
+    """
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    def request(method, url, headers, body, limit):
+        if method not in ("GET", "PUT") or not url.startswith(API):
+            raise ValueError("Unexpected Gaming Contents operation")
+        if method == "PUT" and not publish_token:
+            raise PermissionError("Missing scoped Gaming publisher credential")
+        token = publish_token if method == "PUT" else read_token or publish_token
+        request_headers = {**headers, "User-Agent": "masQelec-Gaming-LAB"}
+        if token:
+            request_headers["Authorization"] = "Bearer " + token
+        message = urllib.request.Request(url, data=body, headers=request_headers, method=method)
+        try:
+            with opener.open(message, timeout=timeout) as response:
+                return response.status, response.read(limit + 1)
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            return status, b""
+        except (OSError, ValueError):
+            raise OSError("Gaming Contents request unavailable") from None
+
+    return request
+
+
+LAB_BRANCH = "lab/gaming-catalog-v2"
+
+
+def lab_transport(*, read_token=None, publish_token=None):
+    """Use the existing incremental catalog flow against an isolated channel."""
+    return GamingGitHub(branch=LAB_BRANCH, publish_authorized=bool(publish_token),
+                        request=https_contents_request(read_token=read_token, publish_token=publish_token))

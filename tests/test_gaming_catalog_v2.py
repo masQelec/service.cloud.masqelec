@@ -117,6 +117,24 @@ class CatalogV2Tests(unittest.TestCase):
         raw = catalog.encode(manifest)
         return catalog.publish(self.contract, self.remote, raw, self.sign(raw), objects)
 
+    def test_resource_selection_requires_intact_signed_local_generation(self):
+        self.push(1)
+        self.client.sync(self.remote)
+        catalogs = self.client.local_view()
+        system, platform = next(iter(catalogs.items()))
+        game = next(iter(platform["games"]))
+        self.remote.reads.clear()
+        launch, resources = self.client.verified_selection(system, game)
+        self.assertEqual(platform["games"][game]["launch"], launch)
+        self.assertEqual(platform["resources"], resources)
+        self.assertEqual([], self.remote.reads)
+        signature = self.client.path("signature", self.client.state()["active"])
+        signature.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.client.verified_selection(system, game)
+        self.assertEqual("UNCHANGED", self.client.sync(self.remote))
+        self.assertTrue(signature.exists())
+
     def test_publisher_changes_only_nes_and_client_fetches_only_changed_objects(self):
         self.assertEqual(self.push(1), "PUBLISHED")
         self.assertEqual(self.client.sync(self.remote), "ACTIVATED")

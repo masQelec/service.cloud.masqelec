@@ -286,3 +286,40 @@ Se reutiliza evidencia previa de 159 pruebas para los componentes sin
 cambios. Se preservan C03-R, C05-B y gaming-v1. LOCAL/USB conservan su
 funcionamiento offline y `CLOUD_RESOURCE_UNVERIFIED` sigue vigente.
 No se ejecutaron pruebas en decodificadores ni se publicó contenido GitHub.
+
+## C07-A6 / C07-B4 / C07-C2 / C07-D
+
+- **Ubuntu en recuperación tras el cuelgue.** Antes del incidente se
+  observaron subidas activas, progreso confirmado por rclone y cero
+  errores en la muestra. Posteriormente systemd entró en reintentos
+  por timeout de arranque y RC dejó de responder. Se conserva intacta
+  la caché VFS. [Operación Ubuntu](GAMING_UBUNTU_MOUNT.md).
+- **C07-A6 pendiente de consentimiento y prueba.** Plan lector directo
+  independiente con Graph y carpeta privada. Se descarta ampliar scope
+  para resolver enlaces compartidos y se conserva la vía de entrega
+  autenticada como alternativa. [Preflight lector](GAMING_READER_PREFLIGHT.md).
+- **C07-D PASS LAB.** Captura Linux, estados RC, diario persistente,
+  confirmación fuerte por ruta, detección de carreras y reconciliación
+  acotada. Instalación del observador y prueba real pendientes del
+  lector autorizado y de la recuperación del montaje.
+  [Inventario y caché](GAMING_CACHE_AND_INVENTORY.md).
+- **C07-B4 PASS LAB.** Transporte Contents acotado y con roles
+  separados, presupuesto de imágenes y política de retención. Canal
+  propuesto `lab/gaming-catalog-v2`. Se preparó un traspaso documental
+  local por separado, sin publicar la rama de trabajo.
+  [Borrador v2](catalog-v2-draft/README.md).
+- **C07-C2 PASS LAB de selección y caché.** Firma y plataforma locales,
+  dependencias exactas y pins por sesión. La integración con el
+  controlador y la ejecución física siguen pendientes. Se mantiene
+  `CLOUD_RESOURCE_UNVERIFIED`, gaming-v1 y la ruta LOCAL/USB.
+  [Conexión propuesta](GAMING_CACHE_AND_INVENTORY.md#c07-c2--conexión-propuesta-con-gaming-v1).
+
+Base funcional `c01b404968aa6f149de28119a8608b31e33e9637`.
+Traspaso local `docs/gaming-catalog-v2-handoff` en
+`d232b156eea0ef55a7002db19ae60a812dbf3c94`, sobre
+`c249255ff46fb528651d63a1f5c0b75ae2bf1840`. El commit de traspaso
+contiene únicamente documentación, esquemas y datos de prueba sintéticos.
+28 comprobaciones selectivas PASS, con 11 nuevas y 17 regresiones.
+Se reutilizan 159 comprobaciones históricas y 7 del corte anterior
+que no se volvieron a ejecutar. No se repitieron desktop OAuth,
+cifrado, compilaciones ni pruebas de decodificador.
