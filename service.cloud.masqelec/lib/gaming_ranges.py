@@ -243,7 +243,7 @@ class RangeSessions:
         self.playlist = None
         self.lock = RLock()
 
-    def admit(self, catalog, *, boot, session, generation, system, game_id):
+    def admit(self, catalog, *, boot, session, generation, system, game_id, resource_ids=None):
         from .gaming_verifier import launch_resource_ids
 
         if (not all(isinstance(item, str) and IDENTIFIER.fullmatch(item) for item in (boot, session, system, game_id))
@@ -254,6 +254,14 @@ class RangeSessions:
             raise ValueError(BLOCKED)
         required = launch_resource_ids(launch)
         if not 0 < len(required) <= self.max_resources:
+            raise ValueError(BLOCKED)
+        # Explicit v1 bridge: verify the exact signed closure before opening
+        # any FUSE resource. The older in-process lab entry remains unchanged.
+        if resource_ids is not None and (
+                not isinstance(resource_ids, (list, tuple))
+                or len(resource_ids) != len(required)
+                or not all(isinstance(item, str) and IDENTIFIER.fullmatch(item) for item in resource_ids)
+                or set(resource_ids) != set(required)):
             raise ValueError(BLOCKED)
         selected = {item: range_descriptor(resources[item]) for item in required}
         by_path = {resource.path: item for item, (resource, _) in selected.items()}
@@ -279,6 +287,14 @@ class RangeSessions:
                 for path, sidecars in descriptions.items():
                     data = self.readers[by_path[path]].pread(0, MAX_DESCRIPTOR_BYTES + 1)
                     verify_descriptor(path, sidecars, data)
+                if resource_ids is not None:
+                    # An opened inode and matching size are not content proof.
+                    # Authenticate one initial block per remaining resource;
+                    # every later read still authenticates all consumed blocks.
+                    for item, reader in self.readers.items():
+                        if reader.resource.path not in descriptions:
+                            if len(reader.pread(0, 1)) != 1:
+                                raise ValueError(BLOCKED)
             except BaseException:
                 self._close()
                 raise

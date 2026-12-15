@@ -63,6 +63,58 @@ class RangeCatalogTests(unittest.TestCase):
         self.remote.reads.clear()
         return dict(boot="boot", session="one", generation=self.client.state()["active"])
 
+    def test_v1_bridge_checks_exact_resources_before_opening(self):
+        identity = dict(self.publish_selection(),
+                        boot="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        session="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot=identity["boot"])
+            with patch("lib.gaming_ranges.open_resource") as opening:
+                for resources in ([], ["unrelated"], [self.key, "unrelated"], [self.key, self.key]):
+                    with self.assertRaises(ValueError):
+                        adapter.prepare_v1(VERSION, self.client, **identity, system="nes",
+                                           game_id="a", resource_ids=resources)
+                with self.assertRaises(ValueError):
+                    adapter.prepare_v1(VERSION, self.client, **dict(identity, generation="0"*64),
+                                       system="nes", game_id="a", resource_ids=[self.key])
+                opening.assert_not_called()
+            self.assertIsNone(self.sessions.session)
+            self.assertEqual([], self.remote.reads)
+
+    def test_v1_bridge_authenticates_initial_content_and_releases_on_failure(self):
+        identity = dict(self.publish_selection(),
+                        boot="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        session="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot=identity["boot"])
+            args = dict(identity, system="nes", game_id="a", resource_ids=[self.key])
+            self.path.write_bytes(b"X" + CONTENT[1:])
+            with self.assertRaisesRegex(ValueError, BLOCKED):
+                adapter.prepare_v1(VERSION, self.client, **args)
+            self.assertIsNone(self.sessions.session)
+            self.assertEqual({}, self.sessions.readers)
+            self.assertTrue(quiesce.drained(self.root))
+            self.path.write_bytes(CONTENT)
+            self.assertEqual(adapter.prepare_v1(VERSION, self.client, **args), (self.key,))
+            self.assertEqual(adapter.read(VERSION, **identity, resource_id=self.key, offset=0, count=2),
+                             b"AA")
+            self.assertTrue(adapter.release(VERSION, **identity, consumer_exited=True))
+            self.assertEqual([], self.remote.reads)
+
+    def test_v1_bridge_releases_if_draining_begins_during_preparation(self):
+        identity = dict(self.publish_selection(),
+                        boot="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        session="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        with backend_owner.daemon(self.policy, self.root) as owner:
+            adapter = DaemonRangeAdapter(self.sessions, owner=owner, boot=identity["boot"])
+            with patch.object(adapter, "_mode", side_effect=["NORMAL", "DRAINING"]):
+                with self.assertRaisesRegex(ValueError, BLOCKED):
+                    adapter.prepare_v1(VERSION, self.client, **identity, system="nes",
+                                       game_id="a", resource_ids=[self.key])
+            self.assertIsNone(self.sessions.session)
+            self.assertEqual({}, self.sessions.readers)
+            self.assertTrue(quiesce.drained(self.root))
+
     def test_signed_random_read_and_no_provider_catalog_access(self):
         identity = self.publish_selection()
         with backend_owner.daemon(self.policy, self.root) as owner:

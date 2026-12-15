@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 
-from . import backend_owner, cloud_daemon
+from . import backend_owner, cloud_daemon, gaming, quiesce
 from .gaming_ranges import BLOCKED, MAX_CHUNK, VERSION
 
 
@@ -91,6 +91,33 @@ class DaemonRangeAdapter:
                 or self._mode() != "NORMAL"):
             raise ValueError(BLOCKED)
         return self.ranges.admit(catalog, **selection)
+
+    def prepare_v1(self, version, catalog, *, boot, session, generation, system,
+                   game_id, resource_ids):
+        """LAB bridge candidate; prepare pinned resources, never emit v1 READY.
+
+        Called by the current owner thread before the v1 drain. The caller
+        still needs the transactional session handoff and bounded I/O
+        supervisor before this can be exposed by the device runtime.
+        """
+        self._check_session_owner(version, boot)
+        gaming.validate({"version": 1, "operation": "prepare_gaming",
+                         "boot_id": boot, "session_id": session,
+                         "source": "CLOUD", "resources": resource_ids})
+        with quiesce.operation(self.owner.root, worker="gaming_remote_prepare", fresh=True):
+            required = self.prepare(version, catalog, boot=boot, session=session,
+                                    generation=generation, system=system,
+                                    game_id=game_id, resource_ids=resource_ids)
+            # If a concurrent prepare has begun draining, no remote consumer
+            # has been launched: close only our candidate range lease.
+            try:
+                if self._mode() != "NORMAL":
+                    raise ValueError(BLOCKED)
+            except BaseException:
+                self.ranges.release(boot=boot, session=session, generation=generation,
+                                    consumer_exited=True)
+                raise
+            return required
 
     def _check_session_owner(self, version, boot):
         if version != VERSION or not self.owner.owned() or boot != self.boot:
