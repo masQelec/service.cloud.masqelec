@@ -117,7 +117,7 @@ class Contract:
         for item in resources.values():
             parts = item["path"].split("/")
             kind = item["kind"]
-            prefix = {"bios": "bios", "port_data": "ports"}.get(kind, "roms")
+            prefix = {"bios": "bios", "port_data": "ports", "port_script": "ports_scripts"}.get(kind, "roms")
             if (parts[0] != prefix or len(parts) < 2 or any(p in ("", ".", "..") for p in parts)
                     or any(char in item["path"] for char in "\\:%?#")
                     or (prefix == "roms" and (len(parts) < 3 or parts[1] != system))):
@@ -129,6 +129,12 @@ class Contract:
             if "discs" in launch:
                 if any(resources.get(entry, {}).get("kind") != "disc" for entry in launch["discs"]):
                     raise ValueError("Unknown Gaming disc")
+            elif "port_script" in launch:
+                if resources.get(launch["port_script"], {}).get("kind") != "port_script":
+                    raise ValueError("Unknown Gaming port script")
+                if any(resources.get(entry, {}).get("kind") not in ("port_data", "port_script")
+                       for entry in launch["dependencies"]):
+                    raise ValueError("Unknown Gaming port dependency")
             elif resources.get(launch["primary"], {}).get("kind") not in ("rom", "disc", "port_data"):
                 raise ValueError("Unknown Gaming launch resource")
         return catalog

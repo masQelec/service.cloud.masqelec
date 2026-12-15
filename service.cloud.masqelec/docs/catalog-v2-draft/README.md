@@ -8,7 +8,7 @@ Aún requiere acuerdo de ambos proyectos. No modifica gaming-v1.
 
 ## Proveedores y responsabilidades
 
-- **OneDrive Gaming** contiene únicamente ROMs, BIOS y ports autorizados.
+- **OneDrive Gaming** contiene únicamente ROMs, BIOS, ports y sus scripts autorizados.
   Ubuntu es su único escritor. MASTER y CLIENTES usarán credenciales
   lectoras acreditadas, por separado del administrador.
 - **MASTER** edita en local. EmuELEC realiza scraping incremental y
@@ -39,6 +39,12 @@ hash conservan la semántica del borrador anterior. UTC informa la
 fecha de publicación. La revisión y la huella determinan cambios y
 protegen frente a vueltas atrás. La representación local de la
 gamelist de EmulationStation sigue pendiente de acordar con su consumidor.
+El formato aditivo para ports usa `launch.port_script` bajo `ports_scripts/`,
+`launch.dependencies` para datos descargables y `launch.bios` para BIOS
+autorizadas. Los datos de ports residen bajo `ports/`. Cada recurso lleva
+tamaño y SHA-256. El descriptor local CLOUD no es un comando procedente
+del catálogo. El consumidor verifica procedencia, permisos, compatibilidad
+y rutas y lanza exclusivamente desde una copia local validada.
 
 | Objeto GitHub | Ruta |
 |---|---|
@@ -90,7 +96,12 @@ concurrente del punto de commit. La inspección pública de la distribución
 mostró `21`, `develop`, `master` y un canal R45. El canal Gaming no se
 creó ni se eligió una rama de producción. La autorización del publicador
 debe estar limitada al repositorio de distribución y a un canal protegido.
-El adaptador hará cumplir el namespace `gaming/`; no se presupone que
+`lib/gaming_github.py` hace cumplir el namespace `gaming/` con un
+transporte inyectado, GET de contenido y actualización con el SHA de
+GitHub como precondición. Se valida solo frente a HTTP simulado. La
+integración real requiere el transporte autenticado y canal autorizados.
+[GitHub Contents API](https://docs.github.com/en/rest/repos/contents).
+El namespace en el adaptador no cambia los permisos del servidor y no se presupone que
 un token con escritura Contents esté limitado a ese subdirectorio.
 Los CLIENTES nunca reciben credenciales de escritura.
 
@@ -101,7 +112,9 @@ en el consumidor. Las comprobaciones de salud se contabilizarán por
 separado. La selección futura de un juego CLOUD usará solo su ruta y
 dependencias conocidas, caché atómica, tamaño/hash y pin de sesión.
 Las peticiones internas de rclone y la LRU de recursos Gaming siguen
-pendientes. `CLOUD_RESOURCE_UNVERIFIED` no se habilita como READY.
+pendientes de medir en físico. La [caché simulada](../GAMING_CACHE_AND_INVENTORY.md)
+ya comprueba LRU, reserva y sesiones activas. `CLOUD_RESOURCE_UNVERIFIED`
+no se habilita como READY.
 
 ## Fixtures y traspaso para Codex EmuELEC
 
@@ -119,7 +132,10 @@ referenciada. No contienen ROMs, BIOS ni credenciales.
 > directorio. Propón el formato de generación local
 > completa y su señal, IDs con fuentes LOCAL/USB/CLOUD, adaptación
 > gamelist o descriptor local, recarga atómica y persistencia de datos
-> personales. Elimina las previews de vídeo del alcance Gaming, sin
+> personales. Revisa `launch.port_script` y `ports_scripts/` independientes
+de los datos `ports/`. Verifica las rutas nativas de datos personales y
+la persistencia local de los ports que escriban fuera de la caché.
+Elimina las previews de vídeo del alcance Gaming, sin
 > borrar contenido personal ni cambiar Kodi. Acredita apertura,
 > navegación, búsqueda e imágenes desde local y define cómo medir
 > cero accesos a OneDrive, incluida ejecución de caché ya válida.

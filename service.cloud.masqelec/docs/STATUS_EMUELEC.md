@@ -254,3 +254,35 @@ transporte simulado a OneDrive. Once pruebas nuevas PASS. No se
 activó transporte real, daemon ni consumidor EmuELEC. El esquema
 queda pendiente de revisión conjunta. Se conservan gaming-v1, C03-R,
 C05-B y el comportamiento multimedia. No hubo prueba física ni push.
+
+## C07-A5 / C07-B3 / C07-C1 · Montaje Ubuntu y continuidad
+
+- **C07-A5 PASS Ubuntu.** `gaming-cloud.service` activo y habilitado en
+  `/home/ubuntu/GamingCloud`, en lectura/escritura con `gaming_crypt:`.
+  Perfil administrativo y claves existentes, propietario único,
+  VFS writes con cola consultable y marcador GTK. Cinco carpetas
+  preparadas, incluido `ports_scripts/`. Una muestra sintética confirmó
+  subida FUSE, tamaño y SHA-256 de lectura. Se eliminó solo esa muestra.
+  El desmontaje seguro se probó en LAB y el montaje permanece disponible.
+  [Operación Ubuntu](GAMING_UBUNTU_MOUNT.md).
+- **C07-A5 lector pendiente.** Se documentaron la identidad lectora
+  independiente y el servicio de entrega de solo lectura como alternativa.
+  Sin OAuth lector provisionado ni prueba MASTER/CLIENT.
+  [Preflight lector](GAMING_READER_PREFLIGHT.md).
+- **C07-B3 PASS LAB.** Adaptador GitHub Contents con HTTP simulado,
+  namespace Gaming, lectura y publicación incremental verificada,
+  firma Ed25519 y activación transaccional del prototipo conservadas.
+  V2 incorpora `ports_scripts/` y conserva los fixtures firmados previos.
+  [Borrador v2 y traspaso](catalog-v2-draft/README.md). Pendientes el
+  transporte real, canal protegido y acuerdo con EmuELEC.
+- **C07-C1 PASS LAB.** Diario local con prueba de destino y carrera de
+  cambios, caché atómica de recursos conocidos, reserva, LRU con pins,
+  recuperación de descargas incompletas y saves sintéticos fuera de
+  caché. Sin integración de navegador ni evaluación real de acceso a
+  OneDrive desde EmulationStation. [Inventario y caché](GAMING_CACHE_AND_INVENTORY.md).
+
+24 pruebas selectivas PASS, 13 nuevas y 11 regresiones del borrador v2.
+Se reutiliza evidencia previa de 159 pruebas para los componentes sin
+cambios. Se preservan C03-R, C05-B y gaming-v1. LOCAL/USB conservan su
+funcionamiento offline y `CLOUD_RESOURCE_UNVERIFIED` sigue vigente.
+No se ejecutaron pruebas en decodificadores ni se publicó contenido GitHub.

@@ -176,6 +176,22 @@ class CatalogV2Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)["reason"], "MASTER_READ_ONLY_POLICY")
 
+    def test_port_scripts_are_separate_known_resources(self):
+        platform = {
+            "schema": catalog.FORMAT, "library_id": self.contract.library_id, "revision": 1, "system": "ports",
+            "games": {"synthetic-port": {"title": "Synthetic", "media": {},
+                                        "launch": {"port_script": "launch", "dependencies": ["data"], "bios": []}}},
+            "resources": {
+                "launch": {"kind": "port_script", "path": "ports_scripts/start.sh", "bytes": 1, "sha256": "a" * 64},
+                "data": {"kind": "port_data", "path": "ports/demo/data.bin", "bytes": 1, "sha256": "b" * 64},
+            },
+            "retired_games": [],
+        }
+        self.assertEqual(self.contract.catalog(catalog.encode(platform), "ports", 1), platform)
+        platform["resources"]["launch"]["path"] = "ports/start.sh"
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            self.contract.catalog(catalog.encode(platform), "ports", 1)
+
     def test_interrupted_publication_commits_manifest_last_and_reuses_uploaded_objects(self):
         self.push(1)
         previous = self.remote.files[MANIFEST]
