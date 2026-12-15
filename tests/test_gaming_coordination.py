@@ -93,6 +93,21 @@ class GamingTest(unittest.TestCase):
             pending.unlink()
             self.assertEqual(self.request("confirm_gaming")["result"], "CONFIRMED")
 
+    def test_v1_status_keeps_storage_schema_closed(self):
+        original = {"link": "UP", "route": "AVAILABLE", "internet": "UNKNOWN",
+                    "dns": "UNKNOWN", "config_https": "UNKNOWN",
+                    "onedrive_https": "UNKNOWN", "oauth": "UNKNOWN",
+                    "presence": "PRESENT", "mount_health": "UNVERIFIED"}
+        internal = dict(original, gaming_presence="PRESENT_READ_ONLY",
+                        gaming_mount_health="UNVERIFIED")
+        with patch.object(gaming.storage_observation, "read", return_value=internal):
+            self.assertEqual(self.request("status")["storage"], original)
+            with quiesce.service(self.root):
+                self.assertEqual(self.request("prepare_gaming", source="LOCAL",
+                                              resources=[])["result"], "READY")
+                self.assertEqual(self.request("status")["storage"], original)
+                self.assertEqual(self.request("cancel")["result"], "CANCELLED")
+
     def test_cloud_resources_and_boot_fail_closed(self):
         with quiesce.service(self.root):
             result = self.request("prepare_gaming", source="CLOUD", resources=["game-data"])

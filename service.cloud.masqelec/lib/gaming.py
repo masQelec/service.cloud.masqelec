@@ -173,7 +173,14 @@ def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_saf
     if req["boot_id"] != boot_id:
         return {**response, "reason": "BOOT_MISMATCH"}
     if op == "status":
-        response["storage"] = storage_observation.read(root)
+        # The daemon's internal observation may grow independently. The
+        # published v1 storage schema forbids additional properties.
+        observed = storage_observation.read(root)
+        response["storage"] = {
+            key: observed[key] for key in (
+                "link", "route", "internet", "dns", "config_https",
+                "onedrive_https", "oauth", "presence", "mount_health")
+        }
     # Read-only external proof must not hold the admission lock. A confirm/release
     # race is fenced by re-reading the session under admission below.
     proof_started = clock() if op in ("release", "reconcile") else None

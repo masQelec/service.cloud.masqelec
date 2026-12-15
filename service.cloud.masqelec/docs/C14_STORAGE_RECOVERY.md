@@ -43,3 +43,12 @@ test_cloud_daemon. Comprobar la independencia de los tres slots,
 offline, topologías inválidas, mounts apilados y compatibilidad
 legacy. No iniciar servicios ni hacer pruebas de escritura en el host.
 La observación física bajo systemd sigue pendiente.
+
+## C14-C1 · Compatibilidad con R14 EmuELEC
+
+Los campos gaming_presence y gaming_mount_health son exclusivos de la
+observación interna C05-B. Gaming v1 status conserva exactamente los
+nueve campos storage del esquema publicado; no exporta las extensiones.
+La prueba dirigida test_v1_status_keeps_storage_schema_closed cubre
+status sin sesión y con sesión LOCAL. CLOUD sigue bloqueado hasta la
+integración operativa del verificador, sin anunciar nuevas capacidades.
