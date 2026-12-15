@@ -71,3 +71,28 @@ Ubuntu elimina solo su objeto de prueba tras la lectura. Si falla el
 montaje, retirar solo el slot 3 y comprobar los dos FUSE y cuatro binds.
 La herramienta histórica de escritura en MASTER tiene su CLI retirado.
 No se habilita el arranque permanente sin superar los requisitos.
+
+## C07-A5 · Alternativas de acceso lector
+
+Candidato preferente: identidad independiente y concesión lectora al
+contenido Gaming, con OAuth *delegado* y mínimo privilegio. Microsoft
+documenta `Files.Read` para cuentas personales y para descarga de
+contenido con un elemento conocido y autorizado. El descubrimiento
+por enlaces compartidos debe comprobarse por separado. El backend
+OneDrive de rclone documenta limitaciones en «Shared with me» y en
+accesos directos que remiten a otra unidad.
+[Permisos Graph](https://learn.microsoft.com/en-us/graph/permissions-reference#filesread) ·
+[Descarga Graph](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0) ·
+[OneDrive en rclone](https://rclone.org/onedrive/#can-not-access-shared-with-me-files).
+
+Si no puede acreditarse esa concesión con OneDrive Personal y el rclone
+del dispositivo, evaluar un servicio autenticado de entrega de solo
+lectura. Entregaría únicamente bytes de recursos autorizados por ID y
+revisión, con cuotas y sin entregar el token administrativo. Sigue
+pendiente de acuerdo e implementación. `--read-only` permanece como
+defensa adicional y no acredita el alcance del token.
+
+En la futura ventana MASTER, usar únicamente la credencial lectora
+acreditada. Comprobar lectura del archivo sintético preparado desde
+Ubuntu, hash, recuperación, renovación natural, exclusión de propietario
+y continuidad multimedia. Retirar el archivo exclusivamente desde Ubuntu.
