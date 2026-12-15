@@ -244,8 +244,9 @@ alcance antes de habilitar el slot 3.
    lector y preparar exclusivamente la unidad Gaming del slot 3.
    Confirmar en `/proc/self/mountinfo` el destino
    `/storage/.mnt/cloud/3`, el origen `gaming_crypt:`
-   y el montaje de solo lectura. Ejecutar `sha256sum` sobre
-   `/storage/.mnt/cloud/3/Cloud-Gaming-C10/C10-GamingCloud-original.bin`
+   y el montaje de solo lectura. El perfil C10 fija
+   `Cloud-Gaming-C10` como raíz remota. Ejecutar `sha256sum` sobre
+   `/storage/.mnt/cloud/3/C10-GamingCloud-original.bin`
    y comparar con `4657d9701b3d8c19c5549074a78b91463d2ba05ef40b06bd2364ea5feab47267`.
    Tras cerrar lectores, renovar y reconectar únicamente el
    perfil Gaming. Comprobar de nuevo la huella y la ACL efectiva.
@@ -283,7 +284,7 @@ Ventanas C10 de 4.096 bytes para validar las lecturas parciales
 antes de calcular la huella completa:
 
 ```bash
-object=/storage/.mnt/cloud/3/Cloud-Gaming-C10/C10-GamingCloud-original.bin
+object=/storage/.mnt/cloud/3/C10-GamingCloud-original.bin
 for block in 0 2816 7680; do
     dd if="$object" bs=4096 skip="$block" count=1 2>/dev/null | sha256sum
 done
@@ -299,3 +300,41 @@ La autorización recibida para C10 cubre MASTER una vez acreditado
 el perfil lector. El paso de CLIENTE queda como referencia de
 compatibilidad y se omite de la ventana física por decisión del
 mantenedor.
+
+### C10-B · Sonda de aceptación
+
+Usar solo tras acreditar el lector, enlazar el canal autorizado
+y confirmar la ventana ya concedida para MASTER. La sonda no
+arranca ni detiene unidades. El perfil lector fija
+`Cloud-Gaming-C10` como raíz. La ruta que lee el dispositivo es
+`/storage/.mnt/cloud/3/C10-GamingCloud-original.bin`. La ruta de
+Ubuntu conserva el prefijo `Cloud-Gaming-C10/`.
+
+Desde el candidato Cloud autorizado, ejecutar la sonda de
+`partial` antes de calcular la huella completa, y repetir
+`partial` en caliente. `--pid` acepta solo el proceso rclone de
+ese montaje y añade PSS/RSS, CPU y memoria disponible en ambos
+extremos. Conservar evidencia del origen FUSE, la ACL o el
+grant efectivo, el estado multimedia y Tvheadend. La sonda
+rechaza una ruta sin montaje Gaming de solo lectura.
+
+```bash
+export PYTHONPATH=service.cloud.masqelec:.
+python3 -B -m tools.gaming_c10_master_probe probe --phase partial --pid "$GAMING_PID"
+python3 -B -m tools.gaming_c10_master_probe probe --phase partial --pid "$GAMING_PID"
+python3 -B -m tools.gaming_c10_master_probe probe --phase sha256 --pid "$GAMING_PID"
+```
+
+El subcomando `command` imprime argv de C09-512 o C para el
+rclone separado. El supervisor autorizado debe suministrar
+las claves Gaming mediante su custodia existente y exigir
+readiness. Los límites de capacidad y reserva son entradas
+del preflight físico. Comparar únicamente C09-512 y C con
+directorios de caché Gaming propios y estado de los dos
+montajes multimedia observado antes y después. Para
+renovación/reconexión, confirmar primero que no hay sesión
+Gaming activa y que el hash vuelve a coincidir después del
+cambio. Si hay EIO, cerrar la sesión y comprobar el rango de
+nuevo con la retención de descriptores a cero. Usar el
+rollback exclusivo del slot 3 si falla. CLIENTE queda fuera
+de la ventana.
