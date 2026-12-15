@@ -294,3 +294,8 @@ done
 | 0 | `abf93d2b14db375796fa8bc51616ee676f6a6ceb2e5c6bb8c49d637890ae78b7` |
 | 2816 | `043be1549b4e0b6412be51ae0240eacd45132cfa1f6fdbe6843467a974308810` |
 | 7680 | `0d843e9a892901e35c29247a47187bd93a71af2780b42bfc5e634f5d29866227` |
+
+La autorización recibida para C10 cubre MASTER una vez acreditado
+el perfil lector. El paso de CLIENTE queda como referencia de
+compatibilidad y se omite de la ventana física por decisión del
+mantenedor.

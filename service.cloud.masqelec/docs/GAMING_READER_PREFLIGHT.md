@@ -409,3 +409,52 @@ de Microsoft. Un veto de mantenimiento bloquea el uso
 administrativo en el dispositivo. Para invalidar el acceso
 OAuth compartido, usar los controles del proveedor y rotar el
 perfil lector. Ese cambio puede afectar a todos sus dispositivos.
+
+### C10 · Consentimiento único tras el readback
+
+El original de 33.554.432 B ya fue acreditado en OneDrive.
+Si no hay lector reutilizable, compartir **la carpeta existente**
+`Cloud-Gaming-C10` con una sola cuenta mediante **Personas
+específicas → Puede ver** y aceptar desde esa cuenta. Usar el ID
+de la aplicación pública OneDrive de lectura. El preparador
+obtiene unidad y carpeta sin imprimir sus IDs. El perfil se
+guarda en el directorio privado `~/.local/state/masqelec-gaming/c10-reader`.
+Conserva las claves crypt de Gaming y carece del token de Ubuntu.
+
+```bash
+cd /home/ubuntu/GitHub/cloud-lab/C05-C-C07-A/work
+export PYTHONPATH=service.cloud.masqelec:.
+read -r -p 'ID de la aplicación lectora: ' LAB_CLIENT_ID
+python3 -B -m tools.gaming_c10_reader prepare --client-id "$LAB_CLIENT_ID"
+rclone --config "$HOME/.local/state/masqelec-gaming/c10-reader/account3.conf" config reconnect gaming:
+python3 -B -m tools.gaming_c10_reader verify --acl-confirmed
+```
+
+Ejecutar el último comando tras comprobar **Puede ver** en
+OneDrive. La comprobación remota coteja el SHA-256 descifrado
+y deja una atestación privada ligada al perfil exacto. Si el
+lector ya está preparado, omitir `prepare`. Si la renovación
+cambia el perfil, volver a atestiguar la configuración renovada
+antes de distribuirla. Ningún token, secreto crypt ni URL
+de descarga se registra.
+
+### C10 · Recepción automática preparada
+
+`gaming_slot3_delivery.py` reutiliza MQC2, la comprobación
+`gaming_storage.prepare_account` y la escritura privada
+transaccional. MASTER empaqueta el par lector atestiguado con
+destino y revisión. El receptor consulta exclusivamente su
+ruta lógica `gaming/config/slot3/<dispositivo>.mqc2` a través
+del canal privado autorizado. Comprueba la admisión del addon
+de mantenimiento antes de recibir y antes de guardar. La pareja
+queda en un único sobre 0600 para aplicar en ventana autorizada.
+El sobre se conserva como marca contra retrocesos. El receptor
+queda deshabilitado por defecto y el ensayo no escribe en los
+perfiles activos.
+
+Queda por enlazar el proveedor real de admisión con el obtentor
+privado del canal Cloud y su clave confidencial. La derivación
+legacy del primer elemento de `authorized_keys` usa material
+público y no se toma como clave confidencial de este perfil.
+No publicar la ruta lógica ni sobres reales hasta confirmar
+los controles del canal. El piloto físico es solo MASTER.
