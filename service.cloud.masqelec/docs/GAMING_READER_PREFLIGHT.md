@@ -353,3 +353,59 @@ autorizada por rclone, registrar el rechazo saneado y probar
 Graph por IDs manteniendo la misma ACL de lectura. El acceso
 directo a «Mis archivos» que exige edición queda fuera del
 piloto. [Accesos directos OneDrive](https://support.microsoft.com/en-gb/onedrive/add-shortcuts-to-shared-folders-in-onedrive).
+
+## C10 · Un lector compartido y admisión de dispositivos
+
+C10 sustituye para este piloto la preparación anterior de dos
+identidades lectoras. Ubuntu sigue siendo el único escritor.
+MASTER y CLIENTE pueden usar **una cuenta Microsoft lectora común**.
+Si ya hay un perfil lector Gaming con acceso efectivo acreditado,
+reutilizarlo. Si hace falta, desde Ubuntu, compartir solo
+`Cloud-Gaming-C10` con esa única cuenta mediante **Personas
+específicas → Puede ver** y consentir una vez el perfil Gaming
+aislado usando el scope `Files.Read` y renovación OAuth. Fijar
+unidad y raíz autorizadas. Mantener el wrapper crypt de la
+biblioteca Gaming y las dos claves ya instaladas. El material
+del fixture cifrado C07 pertenece al piloto histórico.
+
+El Cloud actual descarga configuración multimedia por HTTPS,
+autentica MQC2 y pasa el resultado por guardas de identidad,
+layout y aplicación transaccional. En `rclone_token_sync.py`
+y `rclone_two_mount_config_routes.py` las rutas existentes
+pertenecen a multimedia. `rclone_two_mount_client_apply.py`
+acepta solo los índices 0/1. `gaming_storage.prepare_account`
+ya valida el slot 3 y sus claves separadas. Reutilizar la
+recepción autenticada, la validación y la custodia privada,
+con entrega Gaming separada bajo el canal autorizado existente.
+El instalador de multimedia queda fuera del camino Gaming.
+No se ha encontrado una ruta de entrega automática Gaming en
+este checkout. Confirmar el punto de entrega privado y probar
+la aplicación del slot 3 antes de declarar recepción automática.
+La confidencialidad de MQC2 por sí sola no concede un permiso
+lector ni decide la admisión del dispositivo. No publicar
+el perfil escritor, la configuración privada ni claves en Git.
+
+Preflight de seguridad del perfil lector: comprobar el permiso
+efectivo en **Administrar acceso**, el scope real del token de
+la sesión y el acceso crypt a la raíz fijada. El montaje
+`--read-only` añade una defensa local. Renovar mediante el
+mismo titular lector y la misma raíz, con la custodia del perfil
+Gaming como referencia para redistribución autorizada. Acreditar
+que una renovación en MASTER y la recepción o reconexión de
+CLIENTE mantienen ambos accesos sin competencia con la
+configuración escritora de Ubuntu. Si el backend restringe la
+carpeta compartida, seguir el acceso por IDs de C08-D bajo la
+ACL de lectura. [OneDrive en rclone](https://rclone.org/onedrive/#can-not-access-shared-with-me-files).
+
+El addon de mantenimiento conserva la decisión por MAC eth0.
+Cloud consume el estado autorizado del dispositivo desde su
+canal de confianza, junto con el rol local. Antes de recibir
+la configuración o admitir una sesión Gaming, exigir decisión
+vigente y permitir solo el estado autorizado. Estado ausente,
+caducado o bloqueado cierra la admisión. El punto de entrega de
+ese estado debe confirmarse en la integración con mantenimiento.
+Cloud no replica listas ni convierte la MAC en autorización
+de Microsoft. Un veto de mantenimiento bloquea el uso
+administrativo en el dispositivo. Para invalidar el acceso
+OAuth compartido, usar los controles del proveedor y rotar el
+perfil lector. Ese cambio puede afectar a todos sus dispositivos.

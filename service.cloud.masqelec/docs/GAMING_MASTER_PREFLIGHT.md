@@ -228,3 +228,69 @@ El perfil C09-512 permite 1 MiB de pruebas por sesión sin
 materializar los recursos. Se conserva la ventana coordinada
 de C08-I y el mismo rollback. La intervención sigue pendiente
 de autorización.
+
+## C10 · Secuencia Ubuntu, MASTER y CLIENTE
+
+Tras el [readback de Ubuntu](GAMING_UBUNTU_MOUNT.md#c10--copia-del-original-y-verificación-de-onedrive),
+pedir autorización para la ventana física conjunta. Capturar
+estado inicial de multimedia, sus binds, Tvheadend y
+grabaciones. Usar el perfil lector común y el
+[canal Cloud aislado](GAMING_READER_PREFLIGHT.md#c10--un-lector-compartido-y-admisión-de-dispositivos).
+Validar ambas configuraciones en staging 0700 con archivos 0600
+y guardar copia del par Gaming anterior. Verificar identidad y
+alcance antes de habilitar el slot 3.
+
+1. MASTER. Con admisión de mantenimiento vigente, recibir el par
+   lector y preparar exclusivamente la unidad Gaming del slot 3.
+   Confirmar en `/proc/self/mountinfo` el destino
+   `/storage/.mnt/cloud/3`, el origen `gaming_crypt:`
+   y el montaje de solo lectura. Ejecutar `sha256sum` sobre
+   `/storage/.mnt/cloud/3/Cloud-Gaming-C10/C10-GamingCloud-original.bin`
+   y comparar con `4657d9701b3d8c19c5549074a78b91463d2ba05ef40b06bd2364ea5feab47267`.
+   Tras cerrar lectores, renovar y reconectar únicamente el
+   perfil Gaming. Comprobar de nuevo la huella y la ACL efectiva.
+2. CLIENTE. En un único dispositivo autorizado, comprobar que
+   Cloud entrega automáticamente la revisión aprobada del perfil
+   lector Gaming. Comprobar origen, destino, solo lectura, huella y
+   recuperación de acceso. Repetir la verificación desde MASTER
+   tras la reconexión de CLIENTE. El permiso efectivo se acredita
+   con ACL y scope, además del montaje de solo lectura. El permiso
+   de edición no se concede para resolver acceso compartido.
+3. Medición. Antes del `sha256sum` completo, usar un arranque frío
+   del perfil Gaming del piloto y leer tres ventanas dispersas
+   del fixture. El fixture está fuera del catálogo. Cotejar su
+   huella por ventana con el original mediante el comando de
+   abajo. Repetir en caliente, medir tráfico y comprobar que
+   el primer acceso no materializa todo el archivo. Inyectar
+   la desconexión solo en la ruta Gaming.
+   Confirmar salida y liberación de la sesión antes de cualquier
+   reapertura. El benchmark posterior usa C09-512 y C con
+   Freedoom autorizado, D solamente si la latencia lo justifica.
+   Reutilizar los artefactos C08/C09 y la medición del presupuesto
+   conjunto C09. Medir también HTTP real, latencia, PSS/RSS, CPU,
+   caché física y recuperación.
+4. Si falla recepción, ACL, integridad o recuperación, cerrar
+   el slot 3 y aplicar su rollback. Conservar cachés y el par
+   anterior. Cotejar antes y después los montajes multimedia,
+   sus binds y el estado de Tvheadend. No ejecutar el rollback
+   sobre una sesión Gaming activa.
+
+Esta secuencia sustituye la exclusión histórica del perfil
+Gaming **lector** en CLIENTE para el piloto C10. La etapa de
+recepción automática sigue pendiente de acreditar.
+
+Ventanas C10 de 4.096 bytes para validar las lecturas parciales
+antes de calcular la huella completa:
+
+```bash
+object=/storage/.mnt/cloud/3/Cloud-Gaming-C10/C10-GamingCloud-original.bin
+for block in 0 2816 7680; do
+    dd if="$object" bs=4096 skip="$block" count=1 2>/dev/null | sha256sum
+done
+```
+
+| Bloque | SHA-256 esperado |
+| --- | --- |
+| 0 | `abf93d2b14db375796fa8bc51616ee676f6a6ceb2e5c6bb8c49d637890ae78b7` |
+| 2816 | `043be1549b4e0b6412be51ae0240eacd45132cfa1f6fdbe6843467a974308810` |
+| 7680 | `0d843e9a892901e35c29247a47187bd93a71af2780b42bfc5e634f5d29866227` |
