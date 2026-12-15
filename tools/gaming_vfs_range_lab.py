@@ -25,8 +25,10 @@ SIZE = 64 * MiB
 
 
 class Origin:
-    def __init__(self, ciphertext, names=NAMES):
+    def __init__(self, ciphertext, names=NAMES, *, latency_ms=0):
         self.offline = False
+        self.latency_ms = latency_ms
+        self.blocked = None
         self.events = []
         self.lock = Lock()
         self.ciphertext = ciphertext
@@ -59,8 +61,13 @@ class Origin:
             def serve(self, body):
                 sent = 0
                 status = 200
+                request = self.headers.get("Range")
+                start, end = None, None
+                started = time.monotonic()
                 try:
-                    if origin.offline:
+                    if origin.latency_ms:
+                        time.sleep(origin.latency_ms / 1000)
+                    if origin.offline or (origin.blocked and origin.blocked(request)):
                         status = 503
                         self.send_error(status)
                         return
@@ -80,7 +87,6 @@ class Origin:
                         return
                     size = file.stat().st_size
                     start, end = 0, size - 1
-                    request = self.headers.get("Range")
                     if request:
                         match = re.fullmatch(r"bytes=(\d+)-(\d*)", request)
                         if match is None or int(match[1]) >= size:
@@ -108,7 +114,8 @@ class Origin:
                     pass
                 finally:
                     with origin.lock:
-                        origin.events.append((self.command, status, sent))
+                        origin.events.append((self.command, status, sent, self.path in origin.listing,
+                                              start, end, started, time.monotonic()))
 
             def log_message(self, *_):
                 pass

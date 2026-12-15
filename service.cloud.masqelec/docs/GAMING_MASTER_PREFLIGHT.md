@@ -167,3 +167,25 @@ retorno antes de cambiar el estado.
    preparadas. Recuperar Kodi y verificar multimedia, red y
    grabaciones. Dejar las cachés VFS intactas y registrar el
    resultado de retorno. LOCAL y USB deben poder lanzarse al cerrar.
+
+## C08-I · Secuencia compartida NG y NE
+
+Prioridad MASTER NG, después NE. Utilizar una sola ventana por equipo.
+Antes de autorizar, cerrar el piloto lector de Ubuntu y fijar los
+hashes, la ACL de lectura, el catálogo firmado, el perfil reversible
+y la reserva de espacio. Las capacidades objetivo permanecen
+bloqueadas con `CLOUD_RESOURCE_UNVERIFIED` hasta acreditar cada una.
+
+Aplicar el preflight C08-F. Probar montaje Gaming lector,
+recuperación automática, catálogo offline y LOCAL/USB. Lanzar
+2048 con caché técnica local, Chocolate Doom con WAD compartido
+y, después, PCSX CUE/M3U/CHD. Mantener GDI/Flycast pendiente.
+Inyectar una desconexión acotada solo en Gaming. Confirmar
+finalización de procesos, persistencia, salida a Kodi, multimedia
+y Tvheadend. Medir si la carga simultánea de Gaming, proyección,
+frontend, motores, multimedia y grabaciones deja margen
+suficiente. Registrar ABI, Mali/EGL/GLES, SDL2, audio, mandos,
+CPU, PSS/RSS, temperatura, espacio y latencia. En NG, evaluar
+AArch64 separado únicamente si la comparación con ARMv7 cambia
+la compatibilidad o el presupuesto. Reutilizar el rollback C08-F
+sin limpiar la caché. Piloto preparado y pendiente de autorización.

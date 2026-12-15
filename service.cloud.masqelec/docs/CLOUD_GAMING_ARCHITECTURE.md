@@ -229,3 +229,93 @@ Las cifras no certifican el presupuesto de KodiELEC. El próximo perfil
 solo se compara si la línea base física muestra latencia, memoria o
 throttling limitantes. GDI/Flycast queda pendiente en el consumidor.
 [Piloto físico coordinado](GAMING_MASTER_PREFLIGHT.md#c08-f--ventana-reversible-ng).
+
+## 12. C08-G/H/I · Perfiles VFS y sesiones
+
+La biblioteca Gaming permanece descomprimida. Ubuntu conserva la
+escritura. MASTER y CLIENTES leen mediante perfiles Gaming aislados
+de sus montajes multimedia. GitHub distribuye metadatos, catálogos
+firmados, referencias de versiones, gamelists e imágenes estáticas.
+Cloud mantiene disponibilidad, OAuth y rangos verificados. EmuELEC
+administra frontend, caché técnica, mandos, audio, saves y retorno a
+Kodi. El productor mantiene código, runtimes, variantes y licencias.
+El fallback de materialización completa sigue requiriendo decisión
+explícita. [Vinculación de manifiestos](GAMING_PORTS_HANDOFF.md#c08-g--aceptación-de-r00-g2-y-chocolate-doom).
+
+El timedemo `demo1` en Chocolate Doom 3.1.1 completó 2.664 tics,
+2.556 lecturas lógicas y 332 desplazamientos hacia atrás. La fase
+sin instrumentación pesada del productor costó 0,273 s. La línea
+local comparable con la traza Cloud costó 1,344 s. Las medidas
+de arranque y tiempo total no son FPS de una partida real.
+
+| Perfil | Configuración buffer / tramo / límite / anticipación | Frío / caliente a 60 ms | HTTP frío / caliente | Caché física fría |
+| --- | --- | --- | --- | --- |
+| A `off` | 1 MiB / 256 KiB / 1 MiB / 0 | 44,80 / 44,03 s | 632 / 625 | 0 |
+| B `full` | 1 MiB / 256 KiB / 1 MiB / 256 KiB | 5,78 / 1,46 s | 121 / 2 | 17.526.784 B |
+| C `full` | 2 MiB / 1 MiB / 4 MiB / 1 MiB | 3,99 / 1,35 s | 53 / 0 | 21.827.584 B |
+| D `full` | 2 MiB / 2 MiB / 8 MiB / 4 MiB | 4,04 / 1,41 s | 45 / 0 | 24.973.312 B |
+
+La criba usa FUSE rclone sin página del kernel y HTTP loopback con
+crypt. Cada timedemo se ejecuta en un proceso nuevo. `minimal` y
+`writes` no aportan caché dispersa para este patrón exclusivamente
+lector. No se repitieron. Streams paralelos quedan a cero. La
+comparación con y sin página del kernel se hizo solo con C. El
+montaje experimental se reinició de forma controlada sin limpiar
+su caché. El relanzamiento tras remontar volvió a generar tráfico.
+No se promete persistencia caliente entre montajes.
+[rclone mount y modos VFS](https://rclone.org/commands/rclone_mount/).
+
+C es el candidato general provisional para contrastar en equipo. Con
+proyección verificada a 60 ms completó en 8,41 s en frío y 6,56 s
+en caliente. El segundo lanzamiento mantuvo cero peticiones al origen.
+Una repetición con el último marcador de inicialización `ST_Init`
+registró 6,88 s en frío y 5,65 s en caliente hasta ese marcador.
+Los percentiles p50/p95/p99 de lectura fría fueron 1,49/3,20/6,79 ms
+en la serie principal. El rclone del fixture alcanzó
+102.088 KiB RSS y 102.080 KiB PSS. Los picos muestreados de PSS del
+dueño con proyección y del motor fueron 32.579 y 20.461 KiB,
+respectivamente. Corresponden a procesos y momentos distintos.
+El coste observado en caliente frente a FUSE directo fue de 5,19 s,
+incluida la proyección y la autenticación por bloques. C y D se
+contrastaron verificados a 20 y 120 ms. D reduce peticiones y tiempo
+frío a 120 ms, a costa de más tráfico, disco y memoria en la
+medición. Conservar D como comparador en WAN. Mantener el perfil
+PCSX ya acreditado hasta medir ese patrón en hardware. No extender
+la elección Doom a CHD, ISO, PSP, Dreamcast ni SMG.
+
+La vista de sesión no tiene disco propio. Para C, el WAD conservó
+28.787.748 B aparentes con 23.805.952 B físicos tras la ejecución
+verificada. Hubo 41 peticiones en frío, 34 respuestas 206 y 7
+operaciones de metadatos. Los bytes servidos por el origen fueron
+50.575.228, con peticiones solapadas y lectura anticipada. Las
+peticiones del origen no representan aciertos ni fallos exactos de
+bloque. La vista usa un trabajador acotado y conserva sus archivos
+abiertos. Limitar sesiones concurrentes, comprobar espacio antes
+de leer y medir peak RSS/PSS con frontend y servicios activos.
+El tamaño máximo VFS es un objetivo de limpieza con archivos
+abiertos. La reserva de 64 MiB y el máximo de 96 MiB son parámetros
+del fixture, con presupuesto de destino pendiente.
+
+En el corte del origen local, la apertura fría falló y recuperó en
+el mismo montaje. La cabecera recuperó en el mismo descriptor.
+El directorio y un lump frío necesitaron reabrir, con la cabecera
+caliente disponible durante el corte. Un corte en la partida
+instrumentada paró el consumidor y liberó la vista. El siguiente
+intento recibió EIO en el rclone todavía abierto. Un reinicio
+del rclone experimental dedicado con su caché intacta permitió
+completar el demo. La política en destino debe esperar el cierre de
+los procesos y recursos y acreditar el estado del montaje. Mantener
+el controlador v1 y recuperar exclusivamente el lector Gaming.
+La salida guarda fuera de la vista. Las pruebas de SRAM y saves
+anteriores se reutilizan.
+
+C05-B admite la selección en NORMAL y conserva lecturas de una
+sesión fijada durante DRAINING y GAMING. Mantener las rutas de
+trabajo C03-R/C05-B y el montaje Gaming vivos con Kodi detenido.
+Posponer STRM, escaneos, firmware, addons, limpieza pesada y
+sincronización no urgente. Preservar Tvheadend, grabaciones, SSH,
+ZeroTier, BlueZ, conectividad y multimedia. El enlace al bucle real
+del daemon y su presupuesto conjunto se validarán en la ventana
+compartida. El laboratorio no acredita tráfico, latencia ni
+throttling de OneDrive. Los contadores RC no se usaron como métricas
+HTTP de proveedor. [RC de rclone](https://rclone.org/rc/).

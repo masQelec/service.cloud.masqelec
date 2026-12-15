@@ -18,6 +18,7 @@ import zipfile
 
 from . import catalog_workspace, firmware_signature, persistent_scheduler
 from .gaming_discs import disc_dependencies
+from .gaming_producer import validate_binding
 from .gaming_ranges import range_descriptor
 from .gaming_resources import relative_path
 from .rclone_two_mount_journal import _private_dir, _sync, locked
@@ -126,7 +127,8 @@ class Contract:
                 raise ValueError("Unsafe Gaming resource path")
             if item.get("strategy") == "REMOTE_READ":
                 range_descriptor(item)
-        for game in catalog["games"].values():
+        for game_id, game in catalog["games"].items():
+            validate_binding(system, game_id, game)
             launch = game["launch"]
             if any(resources.get(entry, {}).get("kind") != "bios" for entry in launch["bios"]):
                 raise ValueError("Unknown Gaming BIOS")
@@ -447,6 +449,10 @@ class LocalCatalog:
         return self.contract.authenticate(raw, self.path("signature", sha).read_bytes())
 
     def verified_selection(self, system, game_id, *, expected_generation=None):
+        game, resources = self.verified_game(system, game_id, expected_generation=expected_generation)
+        return game["launch"], resources
+
+    def verified_game(self, system, game_id, *, expected_generation=None):
         """Read a signed active platform from disk with no network fallback."""
         with self.lock():
             sha = self.state()["active"]
@@ -461,14 +467,14 @@ class LocalCatalog:
             catalog = self.contract.platform(self.package(entry["package"]), manifest, system)
             if game_id not in catalog["games"]:
                 raise ValueError("Gaming selection is unavailable")
-            return catalog["games"][game_id]["launch"], catalog["resources"]
+            return catalog["games"][game_id], catalog["resources"]
 
     def rollback(self):
         with self.lock():
             state = self.state()
             if state["previous"] is None:
                 return False
-            previous = self.load_manifest(state["previous"])
+            previous = self._authenticate_generation(state["previous"])
             _, media = catalogs_and_media(self.contract, previous, self.package)
             for item in media.values():
                 check_media(self.path("image", item["sha256"]).read_bytes(), item)

@@ -226,3 +226,14 @@ consumidor negocia `gaming-range/1` antes de seleccionar una generación
 con esos campos. Los clientes anteriores conservan la última
 generación que aceptan. El protocolo publicado `gaming-v1` permanece
 vigente. [Arquitectura C08](../CLOUD_GAMING_ARCHITECTURE.md#10-c08--lectura-parcial-verificada).
+
+## C08-G · Vinculación del manifiesto productor
+
+Las entradas de ports pueden declarar `producer.version` y el mapa
+`producer.manifests` por ABI. El SHA-256 del manifiesto de cada
+variante queda dentro del ZIP cubierto por Ed25519. Se autentican
+los bytes originales del manifiesto del productor, no otro
+manifiesto ni otra firma. La generación y el identificador de
+recurso siguen siendo parámetros del verificador local. El IPC
+publicado gaming-v1 conserva sus mensajes.
+[Decisiones R00-G2](../GAMING_PORTS_HANDOFF.md#c08-g--aceptación-de-r00-g2-y-chocolate-doom).

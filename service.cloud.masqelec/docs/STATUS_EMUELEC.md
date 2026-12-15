@@ -436,3 +436,15 @@ OneDrive, el enlace al ciclo real del daemon y la ventana compartida
 MASTER NG. Se conserva `CLOUD_RESOURCE_UNVERIFIED` en la rama objetivo.
 [Arquitectura](CLOUD_GAMING_ARCHITECTURE.md#11-c08-def--bytes-consumidos-por-el-núcleo) ·
 [Preflight físico](GAMING_MASTER_PREFLIGHT.md#c08-f--ventana-reversible-ng).
+
+## C08-G / C08-H / C08-I
+
+Chocolate Doom 3.1.1 con Freedoom Phase 2 0.13.0 completó el timedemo
+real en NG y NE bajo QEMU, partiendo de una generación Cloud firmada
+y el manifiesto productor por ABI. Un WAD remoto compartido, código
+local y vista POSIX verificada. Se preparó el candidato VFS C con D
+como comparador a alta latencia. Quedan acceso OneDrive real,
+presupuesto conjunto y arranque efectivo en MASTER, sin cambiar
+el bloqueo de recursos de Gaming v1.
+[Contrato EmuELEC y Ports](GAMING_PORTS_HANDOFF.md#c08-g--aceptación-de-r00-g2-y-chocolate-doom) ·
+[Preflight compartido](GAMING_MASTER_PREFLIGHT.md#c08-i--secuencia-compartida-ng-y-ne).
