@@ -73,11 +73,16 @@ conserva el proceso durante esa fase y trata la salida de rclone antes
 de FUSE como fallo. El supervisor señala `READY=1` solo con el FUSE de
 GamingCloud presente. Si el hijo falla y deja su FUSE huérfano, el
 supervisor intenta un desmontaje normal mientras conserva el lock.
-En el candidato permanente, el PID principal es
-el supervisor y rclone es su hijo. Instalarlo solo tras verificar cola
+En el servicio permanente, el PID principal es el supervisor y rclone
+es su hijo. Para repetir el relevo, verificar cola
 vacía, ausencia de errores, `Dirty=0` y ausencia de usuarios activos del
-montaje. Retirar el ajuste temporal al activar el candidato. El retorno
-a la unidad anterior conserva el helper anterior y la caché.
+montaje. El 15 de diciembre quedó activo `80-c07-a7-supervised.conf` con
+el helper independiente `gaming_ubuntu_supervisor.py`. El helper
+anterior se conserva y el ajuste temporal quedó con extensión `.disabled`.
+Para revertir una vez superadas las mismas guardas, detener con
+`safe-stop`, retirar solo el drop-in permanente, devolver al ajuste
+temporal la extensión `.conf`, recargar el gestor e iniciar el servicio.
+El retorno usa el helper anterior y la misma caché.
 
 Para el cierre, exigir FUSE auténtico, RC VFS con cero activas,
 pendientes y errores, reserva local disponible y cuota enlazada al

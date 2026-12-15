@@ -330,8 +330,14 @@ cifrado, compilaciones ni pruebas de decodificador.
   FUSE durante la recuperación VFS. Se amplió el plazo a 3 h mediante un
   ajuste reversible del servicio de usuario. La recarga se hizo durante
   una espera automática sin PID y el intento siguiente superó los 90 s
-  manteniendo el PID y recuperó FUSE sin reinicio manual. El candidato permanente distingue recuperación,
-  espera de FUSE y fallo y superó pruebas aisladas de systemd y FUSE.
+  manteniendo el PID y recuperó FUSE sin reinicio manual. El proceso
+  completó 1.258 transferencias y terminó con cola, errores y Dirty a cero.
+  Se verificaron tres muestras directamente en OneDrive por SHA-256. El
+  supervisor permanente se instaló tras el drenaje y el montaje volvió
+  activo con cola vacía, cero errores y cuota de 5 GiB, 2,5 GiB libres.
+  El supervisor distingue recuperación, arranque, FUSE y fallo. Dos
+  escenarios aislados acreditaron la extensión de plazo y el replay de
+  una escritura después de interrumpir el hijo rclone.
   [Operación y criterio de cierre](GAMING_UBUNTU_MOUNT.md#c07-a7--recuperación-tras-un-cuelgue).
 - **Contrato v2 LAB.** Selección asociada a la generación firmada y cupos
   configurables de archivos, bytes y trabajos, con reserva de disco. La
