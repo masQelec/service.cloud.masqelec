@@ -458,3 +458,48 @@ El ensayo de recuperación relanzó con el mismo PID del
 rclone experimental tras desactivar la retención del
 descriptor. Pendientes consentimiento OneDrive, benchmark
 real y ventana física autorizada. Véase [arquitectura C09](CLOUD_GAMING_ARCHITECTURE.md#13-c09--tráfico-verificación-y-recuperación).
+
+## C11 · Rama única de integración
+
+La rama local `feature/gamingcloud-integration` reúne el trabajo
+funcional vigente hasta C10-B
+(`b2d01f49fc363ba60d6ef7f23bf9f6546803c47f`). Su historial
+incluye `21` local (`fc27165`), la punta comprobada de
+`origin/21` (`42f2004`), C03-P (`c249255`), C05-A
+(`f9f02a5`) y C05-B (`c16d576`). Se usaron merges para
+incorporar `docs/gaming-catalog-v2-handoff` (`7a132b7`) y la
+rama publicada `docs/cloud-gaming-architecture` (`a51bb1b`).
+La primera ya tenía su contenido vigente incorporado. La segunda
+produjo conflictos en `CLOUD_GAMING_ARCHITECTURE.md` y este
+estado. Se resolvieron conservando las revisiones vigentes con
+las decisiones históricas de C07 incorporadas. En ambas
+integraciones el árbol funcional se mantuvo idéntico a C10-B.
+
+La rama experimental `lab/r12-cloud-quiesce` (`6ebd7e3`) se
+conserva como referencia y queda sustituida por el linaje C03-R
+(`d8f9273`) y C05. Las guardas de escritura y el despacho de
+avisos ya coinciden con el prototipo. Su combinación directa
+introducía conflictos en quiescencia, servicio y pruebas y
+arrastraba el cambio histórico de versión del addon. Se
+conservó la implementación actual, con lease de operaciones,
+espera real de hijos, comprobaciones de reinicio de Kodi y
+selección de dueño.
+
+| Área | Desarrollo vigente consolidado |
+| --- | --- |
+| A · EmuELEC | Gaming v1 intacto. Admisión, prepare, confirm, cancel, release y reconcile por sesión y boot, con retorno de Kodi en el contrato y sus pruebas. [Contrato](gaming-v1/README.md) |
+| B · Cloud independiente de Kodi | Planificador C05-A, estado persistente, daemon y unidad candidata C05-B, dueño exclusivo, reintentos y trabajos aplazables. [Planificador](PERSISTENT_SCHEDULER.md) · [Daemon](CLOUD_DAEMON_LAB.md) |
+| C · Almacenamiento | Arranque offline, supervisión y recuperación FUSE, slot 3 aislado, candidato rclone Gaming, VFS C09-512, recuperación EIO y protección de archivos abiertos. El script y drop-in del supervisor Ubuntu activo coinciden byte a byte con los versionados. [Ubuntu](GAMING_UBUNTU_MOUNT.md) · [Arquitectura y VFS](CLOUD_GAMING_ARCHITECTURE.md) |
+| D · Catálogo | Inventarios inicial e incremental, generaciones, ZIP por plataforma, Ed25519, publicador y consumidor, activación atómica y rollback. Manifiestos, gamelists e imágenes estáticas y sincronización incremental. [Inventario](GAMING_CACHE_AND_INVENTORY.md) · [Catálogo v2](catalog-v2-draft/README.md) |
+| E · Lectura remota | Proyección POSIX, bloques autenticados, protección TOCTOU, reservas, sesiones y versiones inmutables. M3U, CUE/BIN y CHD conservan evidencia de laboratorio. GDI conserva contrato y validación de descriptores. Flycast objetivo sigue pendiente. [Lectura remota](CLOUD_GAMING_ARCHITECTURE.md#11-c08-def--bytes-consumidos-por-el-núcleo) |
+| F · Ports | Manifiestos `schema_version=1` NG/NE vinculados al catálogo firmado, 2048 y Chocolate Doom con WAD Freedoom compartido, caché técnica y persistencia local. Los artefactos acreditados se reutilizan desde el laboratorio productor. [Traspaso Ports](GAMING_PORTS_HANDOFF.md) |
+
+La verificación dirigida de C11 ejecutó 132 pruebas de la rama
+consolidada. Se reutilizan las evidencias del inventario
+`0b16f1f28827` y del readback real de C10. Se mantiene la
+entrega del slot 3 como candidato y
+`CLOUD_RESOURCE_UNVERIFIED` como guarda del objetivo. Quedan
+aplazados OAuth real, benchmark OneDrive y ventanas físicas.
+El repositorio de distribución permanece separado. Su stash
+de playlist y el WIP PVR de `21` se conservan. Se mantienen
+las ramas de origen y los worktrees existentes.
