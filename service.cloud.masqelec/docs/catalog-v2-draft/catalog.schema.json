@@ -3,6 +3,16 @@
   "title": "catalog",
   "type": "object",
   "$defs": {
+    "producerManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^gaming/ports/[A-Za-z0-9_-]{1,48}/[0-9][A-Za-z0-9._-]{0,62}/(ng|ne)\\.json$"},
+        "bytes": {"type": "integer", "minimum": 1, "maximum": 262144},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
     "discFiles": {
       "type": "object",
       "minProperties": 1,
@@ -73,6 +83,23 @@
           "release_date": {
             "type": "string",
             "format": "date"
+          },
+          "producer": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "manifests"],
+            "properties": {
+              "version": {"type": "string", "pattern": "^[0-9][A-Za-z0-9._-]{0,62}$"},
+              "manifests": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": false,
+                "properties": {
+                  "ng": {"$ref": "#/$defs/producerManifest"},
+                  "ne": {"$ref": "#/$defs/producerManifest"}
+                }
+              }
+            }
           },
           "launch": {
             "oneOf": [

@@ -118,3 +118,62 @@ El HEAD verificado del productor avanzó a
 `539b4b3363fab1d7bda4df17ee27d7b11efea5c8` durante el ensayo.
 Ese commit prepara Chocolate Doom. El manifiesto de 2048, sus fuentes
 y la evidencia R00-G1 de referencia son idénticos entre ambas revisiones.
+
+## C08-G · Aceptación de R00-G2 y Chocolate Doom
+
+Fuente de Chocolate Doom 3.1.1 y Freedoom Phase 2 0.13.0 BSD-3-Clause
+fijada en `539b4b3363fab1d7bda4df17ee27d7b11efea5c8`. HEAD del
+productor observado `f678ae8564010cf483b5abcaf791de02d314316b`, con
+entrega Cave Story independiente. R00-G2 permanece idéntico. Véanse
+`docs/handoffs/R00_G2_BINDING.md` y `docs/handoffs/R00_G2_CLOUD_ACK.md`
+en el repositorio productor. EmuELEC base
+`7051dda96e3e0fe2d205efb9f68aa9f9eef277c8`, addon
+`71826a133ee7435014d4d3818498a771724a8fc6`, Cloud base
+`7d4770d01aeac07dc82accc6eeee824ce65da284`. Los cambios de Cloud se
+mantienen en la rama local de coordinación.
+
+El campo aditivo `producer` en la entrada ports fija una versión y
+descriptores `{path,bytes,sha256}` por ABI. La ruta exacta es
+`gaming/ports/<id>/<version>/<arch>.json`. El cliente autentica la
+generación con la firma Ed25519 existente, comprueba los bytes del ZIP
+fijado por la generación y después el descriptor del manifiesto
+productor `schema_version=1`. No se añade una firma ni se transforma
+el manifiesto del productor. Se compara su JSON UTF-8 original byte a
+byte mediante SHA-256 antes de interpretarlo, con nombres duplicados
+rechazados. La identidad de generación se fija en la sesión, fuera del
+ZIP. El SHA-256 total del WAD compartido y los 110 bloques de 256 KiB
+coinciden entre las dos variantes y el catálogo. Cada lectura sigue
+pasando por el verificador de bloques.
+
+La resolución local del piloto comprueba la clausura nativa, manifiesto,
+arquitectura ELF, hash del ejecutable, SDL2_mixer y el binario SDL2
+referenciado por hash en el manifiesto productor. La referencia SDL2
+corresponde al **binario**, no al SHA-256 del JSON del runtime. El
+lanzador declarado concuerda con el catálogo y queda como metadato.
+El consumidor acreditado invoca el ejecutable desde almacenamiento
+nativo. Los ZIP son artefactos administrativos. El WAD se proyecta en
+solo lectura. Los saves y la configuración pertenecen al perfil local.
+El formato admite metadatos de runtime independientes. Los artefactos
+R00-G2 mantienen sus rutas firmadas `ports/runtimes/`. Un espacio
+lógico `runtimes/` en una publicación futura necesita la versión
+y las referencias correspondientes, sin mover los objetos vigentes.
+
+Preflight de publicación: preparar un directorio de versión inmutable
+para recursos comunes y específicos. Verificar los bytes, licencias,
+manifiestos, directorios persistentes y correspondencia en la vista
+lectora. Preparar después el ZIP y el manifiesto de generación. Activar
+la generación firmada como último paso. Mantener generaciones
+anteriores y archivos en uso hasta cerrar sus sesiones y preservar
+rollback. Los artefactos R00-G2 tienen publicación bloqueada. El
+resolutor los admite solo con la marca explícita de laboratorio.
+No se ha publicado ningún objeto experimental ni se ha agregado al
+inventario acreditado de OneDrive.
+
+Para el siguiente port, declarar el patrón de I/O y medir el consumo
+real antes de promover otro perfil Gaming. El piloto Doom acredita
+el camino POSIX verificado con un único WAD remoto compartido.
+EmuELEC sigue siendo dueño de los ejecutables locales, los mandos,
+el audio, el guardado y la salida. Los lanzamientos físicos requieren
+el ciclo de servicio y un perfil de seguridad objetivo.
+[VFS y recuperación](CLOUD_GAMING_ARCHITECTURE.md#12-c08-ghi--perfiles-vfs-y-sesiones) ·
+[Piloto compartido](GAMING_MASTER_PREFLIGHT.md#c08-i--secuencia-compartida-ng-y-ne).
