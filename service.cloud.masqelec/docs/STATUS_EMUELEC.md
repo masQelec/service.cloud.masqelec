@@ -379,3 +379,33 @@ cifrado, compilaciones ni pruebas de decodificador.
   regresiones dirigidas. Se aceptaron las 79 evidencias anteriores sin
   repetir la recuperación VFS, compilar firmware o tocar producción.
   El contrato v2 queda en una rama documental local independiente.
+
+## C07-A9 / C07-B6 / C07-C4
+
+- **GamingCloud estable.** El supervisor conserva el PID y FUSE activo
+  con cola vacía. Se aceptó el cierre anterior y no se repitió VFS.
+- **Piloto lector preparado y BLOCKED por consentimiento.** El fixture
+  cifrado, su SHA-256 y sus claves de laboratorio están en Ubuntu. El
+  comprobador nativo fija unidad y carpeta por rol. La renovación y la
+  denegación de una lectura nueva siguen pendientes de medir en OneDrive.
+  [Pasos exactos](GAMING_READER_PREFLIGHT.md#c07-a9--piloto-nativo-de-rclone-desde-ubuntu).
+- **Inventario inicial PASS.** Se guardaron 1.888 rutas válidas y se
+  contabilizaron dos exclusiones. Hubo cuatro solicitudes RC de listado,
+  una consulta exacta de metadatos y una lectura pequeña para un SHA-256
+  cotejado localmente. El inventario efectivo tiene un recurso verificado,
+  tres huellas históricas y 1.887 pendientes. La normalización de prefijos
+  se corrigió sobre el registro privado, sin volver a listar. A partir de
+  esta generación se aplica solo el diario y la reconciliación acotada.
+- **NG/NE PASS de ABI y QEMU.** El consumidor validó el catálogo firmado,
+  la selección local y el lanzamiento CUE/M3U con RetroArch y PCSX reales
+  en ambos usuarios ARM emulados. Se midió 0/2/0 por destino en HTTP de
+  laboratorio y se recuperó SRAM al relanzar. Display, audio, mandos,
+  frontend EmulationStation integrado y Flycast GDI quedan pendientes.
+  `CLOUD_RESOURCE_UNVERIFIED`, `gaming-v1`, LOCAL y USB se preservan.
+- **Documentación.** Publicación independiente preparada sobre `1cd1c56`.
+  El contrato de ports referencia el manifiesto productor y conserva su
+  autoridad sobre variantes, runtimes, hashes y licencias. La aceptación
+  de los campos aditivos queda pendiente en el productor. Sin push.
+- **Verificación.** Seis unitarias nuevas, cuatro escenarios NG/NE y dos
+  operaciones de Ubuntu, más tres regresiones dirigidas. Se aceptaron 79
+  evidencias anteriores sin recompilar firmware ni ejecutar en equipos.

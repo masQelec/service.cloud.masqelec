@@ -200,3 +200,17 @@ contrato. `gaming-v1`, LOCAL y USB conservan sus protocolos.
 - [Cupo configurable, reserva, CUE/GDI, M3U, caché y pins LRU](../GAMING_CACHE_AND_INVENTORY.md#c07-a7--acuerdo-de-laboratorio-para-el-lanzamiento-v2)
 - [Ports, scripts, partición de responsabilidades y saves](../GAMING_PORTS_HANDOFF.md)
 - [Identidades lectoras y revocación en una carpeta sintética](../GAMING_READER_PREFLIGHT.md#c07-a8--consentimiento-del-operador-en-un-piloto-sintético)
+
+## C07-B6 · Corte documental
+
+El punto `1cd1c5627571d1f94beefb2648ca576b30724e29` se revisó con el
+contrato de inventario y los candidatos NG/NE. La rama documental lleva
+las mismas páginas canónicas de Cloud. La generación de inventario
+real permanece privada y solo los hashes acreditados son utilizables
+en catálogos de distribución. El lector real requiere consentimiento.
+El frontend EmulationStation y el hardware NG/NE requieren su propia
+validación antes de levantar `CLOUD_RESOURCE_UNVERIFIED`.
+
+- [Generación y reconciliación](../GAMING_CACHE_AND_INVENTORY.md#c07-a9--generación-inicial-y-continuidad)
+- [Piloto rclone de solo lectura](../GAMING_READER_PREFLIGHT.md#c07-a9--piloto-nativo-de-rclone-desde-ubuntu)
+- [Referencias exactas y contrato del productor de ports](../GAMING_PORTS_HANDOFF.md#c07-b6--referencias-y-aceptación-entre-proyectos)

@@ -184,3 +184,28 @@ listados y sin duplicar revisiones al repetir la página. El contador de
 1.258 transferencias carece del historial individual duradero necesario
 para reconstruir el resto sin una fuente de rutas. El tráfico interno
 de rclone hacia OneDrive queda fuera de esta medición.
+
+## C07-A9 · Generación inicial y continuidad
+
+Una única pasada de metadatos por los cuatro prefijos Gaming fija la
+generación inicial en un archivo privado con hash. Se exige un corte
+tranquilo de VFS y del diario antes y después. Los permisos del proveedor
+son los del rclone Ubuntu ya autenticado; el recolector solicita solo
+listado, sin descargas colectivas ni hashes remotos. rclone puede hacer
+peticiones internas adicionales. No se programa un barrido recurrente.
+
+El listado produjo 1.888 rutas utilizables y dos nombres fuera de la
+gramática de distribución. Las tres huellas previas se conservan como
+evidencia histórica cuando coinciden ruta y talla. No se promueven a la
+versión actual sin prueba de contenido. Una reconciliación exacta posterior
+comparó talla, fecha y SHA-256 con la caché local para un recurso pequeño.
+La vista efectiva tiene un recurso verificado y 1.887 pendientes. Solo
+los recursos con SHA-256 acreditado pueden entrar en un catálogo preparado
+para descarga. El identificador de generación resulta del corte inicial,
+la vista efectiva incorpora revisiones contiguas del diario.
+
+Después del corte, aplicar exclusivamente altas, modificaciones y bajas
+confirmadas. Una reconciliación acotada compara rutas conocidas, sin
+convertir una ausencia o un error en baja. La ejecución posterior del
+recolector devuelve el resumen persistido sin volver a llamar al remoto.
+[Control de rclone](https://rclone.org/rc/#operations-list-list-the-given-remote-and-path-in-json-format).
