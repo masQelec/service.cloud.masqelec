@@ -1,7 +1,25 @@
 # Cloud Gaming — arquitectura de almacenamiento y catálogos
 
-La sección 10 define el modelo C08. Las secciones 4, 7 y 8 conservan las
-decisiones de C07 y la referencia para la materialización completa.
+## Decisiones vigentes al cierre de C11
+
+- Ubuntu es el único escritor de OneDrive Gaming. OneDrive contiene
+  los recursos cifrados de videojuegos. MASTER y CLIENTES comparten
+  una autorización lectora Gaming. Acreditar el permiso efectivo
+  antes de distribuir el perfil.
+- El catálogo firmado, los paquetes por plataforma y las imágenes
+  estáticas se distribuyen mediante GitHub. El gamelist se genera
+  desde el catálogo local en el consumidor EmuELEC. Los vídeos
+  de presentación quedan fuera de Cloud Gaming.
+- El trabajo futuro de Cloud Gaming continúa en
+  `feature/gamingcloud-integration`. El daemon C05-B es el
+  backend candidato independiente de Kodi. Conserva su selector
+  de propiedad y su activación controlada.
+- La lista negra MAC eth0 del addon de mantenimiento queda
+  aplazada. El cifrado legacy es infraestructura histórica.
+
+Los apartados C07–C10 conservan decisiones y evidencias por fase.
+Las menciones a lectores separados o materialización completa
+preferente corresponden a esas fases.
 
 Fecha inicial: 2026-12-14. Revisión de permisos y distribución de catálogos: 2026-12-15. Estado: DISEÑO ACORDADO / implementación y validación física pendientes.
 Este documento complementa EMUELEC_COORDINATION.md y el contrato gaming-v1, sin modificarlo.
