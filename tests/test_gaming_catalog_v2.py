@@ -127,8 +127,12 @@ class CatalogV2Tests(unittest.TestCase):
         launch, resources = self.client.verified_selection(system, game)
         self.assertEqual(platform["games"][game]["launch"], launch)
         self.assertEqual(platform["resources"], resources)
+        generation = self.client.state()["active"]
+        self.assertEqual((launch, resources), self.client.verified_selection(system, game, expected_generation=generation))
+        with self.assertRaisesRegex(ValueError, "generation changed"):
+            self.client.verified_selection(system, game, expected_generation="0" * 64)
         self.assertEqual([], self.remote.reads)
-        signature = self.client.path("signature", self.client.state()["active"])
+        signature = self.client.path("signature", generation)
         signature.unlink()
         with self.assertRaises(FileNotFoundError):
             self.client.verified_selection(system, game)

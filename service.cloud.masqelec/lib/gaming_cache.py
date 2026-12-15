@@ -16,6 +16,9 @@ class CacheSpaceError(OSError):
     pass
 
 
+DISC_PLAYLIST = "launch.m3u"
+
+
 class GamingCache:
     def __init__(self, cache_parent, personal_root, *, max_bytes, reserve_bytes):
         base, personal = Path(cache_parent).resolve(), Path(personal_root).resolve()
@@ -125,13 +128,18 @@ class GamingCache:
             _private_dir(path)
             shutil.rmtree(path)
 
-    def prepare(self, boot, session, resources, fetch):
+    def prepare(self, boot, session, resources, fetch, *, discs=()):
         """Return a complete immutable view. Only fetch the listed exact paths."""
         self._identity(boot, session)
         resources = tuple(resources)
         if (not resources or not all(isinstance(item, Resource) for item in resources)
                 or len({item.path for item in resources}) != len(resources)):
             raise ValueError("Invalid Gaming dependency set")
+        discs = tuple(discs)
+        if discs and (len(discs) < 2 or len(set(discs)) != len(discs)
+                      or not set(discs).issubset(item.path for item in resources)):
+            raise ValueError("Invalid Gaming playlist")
+        playlist = "".join(f"./{path}\n" for path in discs).encode("utf-8")
         unique = {}
         for item in resources:
             previous = unique.setdefault(item.sha256, item)
@@ -139,6 +147,8 @@ class GamingCache:
                 raise ValueError("Inconsistent Gaming object length")
         folder = self.sessions / session
         desired = {"boot": boot, "session": session, "resources": [asdict(item) for item in resources]}
+        if playlist:
+            desired["discs"] = list(discs)
         with self.lock():
             self._discard_interrupted()
             if folder.exists():
@@ -147,6 +157,10 @@ class GamingCache:
                     self._verified(self.objects / item.sha256, item) for item in unique.values()
                 ):
                     raise ValueError("Gaming session collision or damaged object")
+                if playlist:
+                    entry = folder / "tree" / DISC_PLAYLIST
+                    if not stat.S_ISREG(entry.lstat().st_mode) or entry.read_bytes() != playlist:
+                        raise ValueError("Damaged Gaming playlist")
                 return folder / "tree"
             pins = self._pins()
             missing = []
@@ -169,6 +183,12 @@ class GamingCache:
                     link = pending / "tree" / item.path
                     link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     link.symlink_to(self.objects / item.sha256)
+                if playlist:
+                    with (pending / "tree" / DISC_PLAYLIST).open("xb") as stream:
+                        stream.write(playlist)
+                        stream.flush()
+                        os.fchmod(stream.fileno(), 0o400)
+                        os.fsync(stream.fileno())
                 manifest = pending / "lease.json"
                 with manifest.open("x", encoding="utf-8") as stream:
                     json.dump(desired, stream, sort_keys=True)

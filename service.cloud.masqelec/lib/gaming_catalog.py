@@ -424,12 +424,14 @@ class LocalCatalog:
             return {}
         return catalogs_and_media(self.contract, self.load_manifest(sha), self.package)[0]
 
-    def verified_selection(self, system, game_id):
+    def verified_selection(self, system, game_id, *, expected_generation=None):
         """Read a signed active platform from disk with no network fallback."""
         with self.lock():
             sha = self.state()["active"]
             if sha is None:
                 raise ValueError("No Gaming catalog is active")
+            if expected_generation is not None and sha != expected_generation:
+                raise ValueError("Gaming catalog generation changed")
             raw = self.path("manifest", sha).read_bytes()
             if digest(raw) != sha:
                 raise ValueError("Damaged active Gaming manifest")

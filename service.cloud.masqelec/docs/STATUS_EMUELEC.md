@@ -323,3 +323,25 @@ contiene únicamente documentación, esquemas y datos de prueba sintéticos.
 Se reutilizan 159 comprobaciones históricas y 7 del corte anterior
 que no se volvieron a ejecutar. No se repitieron desktop OAuth,
 cifrado, compilaciones ni pruebas de decodificador.
+
+## C07-A7 · Recuperación Ubuntu y contrato de lanzamiento
+
+- **GamingCloud.** Confirmado el timeout de 90 s antes de la notificación de
+  FUSE durante la recuperación VFS. Se amplió el plazo a 3 h mediante un
+  ajuste reversible del servicio de usuario. La recarga se hizo durante
+  una espera automática sin PID y el intento siguiente superó los 90 s
+  manteniendo el PID. El candidato permanente distingue recuperación,
+  espera de FUSE y fallo y superó pruebas aisladas de systemd y FUSE.
+  [Operación y criterio de cierre](GAMING_UBUNTU_MOUNT.md#c07-a7--recuperación-tras-un-cuelgue).
+- **Contrato v2 LAB.** Selección asociada a la generación firmada y cupos
+  configurables de archivos, bytes y trabajos, con reserva de disco. La
+  vista multidisco ordenada por M3U se activa junto a los recursos y
+  conserva sus pins hasta la salida. El controlador v1 y el estado
+  `CLOUD_RESOURCE_UNVERIFIED` siguen vigentes. [Acuerdo canónico](GAMING_CACHE_AND_INVENTORY.md#c07-a7--acuerdo-de-laboratorio-para-el-lanzamiento-v2).
+- **Acceso lector.** Preparadas las puertas de laboratorio, MASTER y
+  CLIENTES. Faltan identidad, invitación y consentimiento lectores. La
+  publicación documental está preparada localmente. [Preflight](GAMING_READER_PREFLIGHT.md#c07-a7--puertas-separadas-para-master-y-clientes).
+- **Verificación.** Base `d8be19b` y 28 resultados previos acreditados.
+  Se ejecutaron 16 comprobaciones dirigidas, seis nuevas y diez de la
+  superficie modificada, más dos ensayos aislados de systemd. Los 38
+  artefactos R02 y 13 evidencias R12 se reutilizaron sin compilación.

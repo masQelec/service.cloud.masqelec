@@ -182,3 +182,8 @@ distinta del árbol de caché. Conservar LOCAL/USB, partidas y favoritos.
 Acreditar que la navegación y los juegos en caché no consultan OneDrive
 y que la sesión no libera un pin hasta la salida confirmada. Mantener
 v1 congelado y `CLOUD_RESOURCE_UNVERIFIED` hasta validar el piloto conjunto.
+
+La propuesta de publicación documental C07-A7 incluye la
+[extensión de presupuesto y multidisco](../GAMING_CACHE_AND_INVENTORY.md#c07-a7--acuerdo-de-laboratorio-para-el-lanzamiento-v2)
+y las [puertas lectoras](../GAMING_READER_PREFLIGHT.md#c07-a7--puertas-separadas-para-master-y-clientes).
+Las pruebas de catálogo y los fixtures firmados anteriores se conservan.

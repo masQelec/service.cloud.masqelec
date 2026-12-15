@@ -147,3 +147,22 @@ proveedor tras autorización, siempre que sea compatible con las
 condiciones del proveedor y su confidencialidad. Una pasarela remota
 de solo lectura queda como alternativa. Ubuntu y MASTER no actuarán
 como retransmisores permanentes. No distribuir credenciales de escritura.
+
+## C07-A7 · Puertas separadas para MASTER y CLIENTES
+
+Preparar primero una concesión lectora de laboratorio. Registrar el rol,
+la clase de concesión, `Files.Read`, el resultado de una ruta concedida
+y el rechazo de una ruta fuera de la concesión. Mantener el token y los
+IDs de Graph en el perfil privado. Un lector realiza exclusivamente
+GET sobre el `driveItem` conocido. En `/content`, enviar el bearer solo
+a Graph y seguir la URL preautenticada por HTTPS sin credenciales del
+perfil. Exigir tamaño y SHA-256 tras descifrar. Omitir las URLs firmadas
+de la evidencia. [Descarga Graph](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0)
+
+El pase de laboratorio habilita solicitar una ventana MASTER, previa
+autorización expresa. La identidad MASTER conserva su concesión de
+lectura y sus credenciales de publicación GitHub separadas. Un CLIENTE
+piloto tendrá su propia concesión de lectura y deberá superar la prueba
+de revocación sin afectar MASTER. Sin identidad, invitación y
+consentimiento, ambos roles permanecen pendientes. Ubuntu es el único
+escritor de Gaming en OneDrive.

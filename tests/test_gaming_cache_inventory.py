@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from lib.gaming_cache import CacheSpaceError, GamingCache
 from lib.gaming_inventory import InventoryJournal, RemoteProof
@@ -153,3 +153,45 @@ class UbuntuStopTests(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(commands[0], ["/usr/bin/fusermount3", "-u", str(gaming_ubuntu_mount.MOUNT)])
         self.assertEqual(commands[1], ["systemctl", "--user", "stop", "gaming-cloud.service"])
+
+
+class UbuntuRecoveryTests(unittest.TestCase):
+    def test_metadata_distinguishes_pending_clean_and_unknown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory)
+            self.assertEqual(0, gaming_ubuntu_mount.cached_writes(cache))
+            root = cache / "vfsMeta"
+            root.mkdir()
+            record = root / "fixture"
+            record.write_text('{"Dirty": false}')
+            self.assertEqual(0, gaming_ubuntu_mount.cached_writes(cache))
+            record.write_text('{"Dirty": true}')
+            self.assertEqual(1, gaming_ubuntu_mount.cached_writes(cache))
+            record.write_text('{"Dirty":')
+            self.assertIsNone(gaming_ubuntu_mount.cached_writes(cache))
+
+    def supervise(self, *, dirty, mounted, returncode):
+        child = MagicMock(returncode=returncode)
+        child.__enter__.return_value = child
+        child.poll.side_effect = [None] * len(mounted) + [returncode]
+        with (patch.object(gaming_ubuntu_mount.subprocess, "Popen", return_value=child) as popen,
+              patch.object(gaming_ubuntu_mount.signal, "signal"),
+              patch.object(gaming_ubuntu_mount, "cached_writes", side_effect=dirty),
+              patch.object(gaming_ubuntu_mount, "mount_present", side_effect=mounted),
+              patch.object(gaming_ubuntu_mount, "notify_systemd") as notify):
+            result = gaming_ubuntu_mount.supervise(["fixture"], {}, 7, "socket")
+        popen.assert_called_once_with(["fixture"], env={}, pass_fds=(7,))
+        return result, [call.args[1] for call in notify.call_args_list]
+
+    def test_extends_dirty_start_and_reports_ready_only_after_fuse(self):
+        code, messages = self.supervise(dirty=[2, 1, 0], mounted=[False, False, True], returncode=0)
+        self.assertEqual(0, code)
+        self.assertTrue(messages[0].startswith("EXTEND_TIMEOUT_USEC="))
+        self.assertEqual("STATUS=Starting (waiting for FUSE)", messages[1])
+        self.assertEqual("READY=1\nSTATUS=Mounted (FUSE)", messages[2])
+
+    def test_reports_early_exit_as_failure_with_no_ready_or_extension(self):
+        code, messages = self.supervise(dirty=[0, 0], mounted=[False], returncode=0)
+        self.assertEqual(1, code)
+        self.assertEqual(["STATUS=Starting (waiting for FUSE)",
+                          "STATUS=rclone exited before FUSE readiness"], messages)

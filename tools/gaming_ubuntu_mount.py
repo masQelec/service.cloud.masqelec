@@ -6,8 +6,11 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import signal
+import socket
 import stat
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -41,12 +44,98 @@ def private_ini(path):
     return config
 
 
-def mount_present():
+def mount_present(*, require_rclone=False):
     with Path("/proc/self/mountinfo").open() as stream:
-        return any(line.partition(" - ")[0].split()[4] == str(MOUNT) for line in stream)
+        for line in stream:
+            fields, _, filesystem = line.partition(" - ")
+            if fields.split()[4] == str(MOUNT):
+                if not require_rclone or filesystem.split()[:2] == ["fuse.rclone", REMOTE]:
+                    return True
+    return False
 
 
-def mount():
+def cached_writes(cache):
+    """Use local metadata only as a conservative recovery signal."""
+    metadata = cache / "vfsMeta"
+    try:
+        directories = [metadata]
+        count = 0
+        while directories:
+            directory = directories.pop()
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return None
+            for path in directory.iterdir():
+                mode = path.lstat().st_mode
+                if stat.S_ISDIR(mode):
+                    directories.append(path)
+                    continue
+                if not stat.S_ISREG(mode):
+                    return None
+                dirty = json.loads(path.read_bytes())["Dirty"]
+                if type(dirty) is not bool:
+                    return None
+                count += dirty
+        return count
+    except FileNotFoundError:
+        return None if metadata.is_symlink() or metadata.exists() else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def notify_systemd(address, message):
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+        channel.sendto(message.encode(), address)
+
+
+def supervise(args, env, lease, address):
+    mounted = False
+    last_progress = time.monotonic()
+    previous_dirty = cached_writes(CACHE)
+    stopping = False
+    child = None
+
+    def stop(signum, _frame):
+        nonlocal stopping
+        stopping = True
+        if child is not None and child.poll() is None:
+            child.send_signal(signum)
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+    with subprocess.Popen(args, env=env, pass_fds=(lease,)) as child:
+        if stopping:
+            child.send_signal(signal.SIGINT)
+        while child.poll() is None:
+            if not stopping and not mounted:
+                if mount_present(require_rclone=True):
+                    notify_systemd(address, "READY=1\nSTATUS=Mounted (FUSE)")
+                    mounted = True
+                else:
+                    dirty = cached_writes(CACHE)
+                    now = time.monotonic()
+                    if dirty is not None and dirty != previous_dirty:
+                        last_progress = now
+                    previous_dirty = dirty
+                    if dirty != 0:
+                        status = "Recovering VFS (cached writes still present)"
+                        if now - last_progress >= 600:
+                            status = "VFS recovery delayed (no confirmed metadata progress)"
+                        notify_systemd(address, f"EXTEND_TIMEOUT_USEC=90000000\nSTATUS={status}")
+                    else:
+                        notify_systemd(address, "STATUS=Starting (waiting for FUSE)")
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        if not mounted and not stopping:
+            notify_systemd(address, "STATUS=rclone exited before FUSE readiness")
+            return child.returncode or 1
+        return 0 if stopping else child.returncode
+
+
+def mount(*, supervised=False):
     protected(PROFILE, directory=True)
     protected(STATE, directory=True)
     protected(CACHE, directory=True)
@@ -90,10 +179,13 @@ def mount():
         ]
         # Only the native rclone process receives the crypt options. The lock
         # follows that process across exec and covers natural OAuth renewal.
+        address = os.environ["NOTIFY_SOCKET"]
         env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(HOME),
-               "NOTIFY_SOCKET": os.environ["NOTIFY_SOCKET"],
                "RCLONE_CONFIG_GAMING_CRYPT_PASSWORD": keys["password"],
                "RCLONE_CONFIG_GAMING_CRYPT_PASSWORD2": keys["password2"]}
+        if supervised:
+            raise SystemExit(supervise(args, env, lease, address))
+        env["NOTIFY_SOCKET"] = address
         os.set_inheritable(lease, True)
         os.execve(args[0], args, env)
     finally:
@@ -147,11 +239,11 @@ def safe_stop():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("mount", "pending", "quota", "safe-stop", "restart"))
+    parser.add_argument("action", choices=("mount", "supervised-mount", "pending", "quota", "safe-stop", "restart"))
     action = parser.parse_args().action
     try:
-        if action == "mount":
-            mount()
+        if action in ("mount", "supervised-mount"):
+            mount(supervised=action == "supervised-mount")
         elif action == "pending":
             print(json.dumps(pending(), sort_keys=True))
         elif action == "quota":

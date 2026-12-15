@@ -108,3 +108,46 @@ El adaptador no está conectado al controlador v1. Se conserva
 `CLOUD_RESOURCE_UNVERIFIED` y el comportamiento LOCAL/USB. Quedan
 pendientes el transporte remoto autorizado, el IPC entre ambos
 proyectos y el piloto coordinado.
+
+## C07-A7 · Acuerdo de laboratorio para el lanzamiento v2
+
+Cloud prepara los recursos de la generación firmada y EmuELEC consume
+la vista local previa al drenaje. El consumidor aporta el SHA-256 de su
+generación y Cloud lo coteja bajo el lock de catálogo antes de resolver
+la selección. Si cambió, el consumidor recarga y vuelve a solicitarla.
+Esta extensión requiere negociación de
+capacidad entre ambos controladores. El prototipo no altera el payload,
+el límite de IDs, los resultados ni el plazo de `gaming-v1`. Mientras no
+se acredite la conexión efectiva, CLOUD sigue en `CLOUD_RESOURCE_UNVERIFIED`.
+
+- La política del preparador v2 declara `max_files`, `max_bytes` y
+  `max_concurrent` por instalación. El recuento cubre las rutas únicas de
+  la clausura exacta, la suma cubre sus tamaños lógicos y la reserva se
+  verifica en el volumen real antes de descargar. La deduplicación por
+  hash reduce uso físico. Una instancia comparte el límite de admisión
+  y la caché serializa las mutaciones. El rechazo temprano permite
+  ajustar la política sin dividir juegos ni ignorar dependencias. Los
+  topes de arrays del borrador firmado siguen vigentes para lectores de
+  ese formato. Ampliarlos requiere anunciar una revisión compatible del
+  catálogo y conservar los paquetes que entiendan los lectores previos.
+- `launch.discs` fija el orden de los discos. El prototipo prepara CHD,
+  ISO y PBP autocontenidos con sus BIOS y genera `launch.m3u` en staging,
+  con rutas relativas a la vista privada, en orden firmado. Un motor con
+  soporte de playlist recibe esa entrada; el cambio de disco usa su
+  control nativo y el índice de la lista, sin descargar durante el juego.
+  Los adaptadores sin soporte acreditado quedan bloqueados. Los índices
+  guardados se prueban por motor antes de fijar su formato persistente.
+- CUE/GDI y otros formatos con ficheros auxiliares requieren una revisión
+  de catálogo que firme `disc_files` por disco. El consumidor deberá
+  verificar que cada referencia interna del descriptor coincide con esa
+  clausura, que se resuelve dentro de la vista y que el motor admite el
+  formato. La implementación actual rechaza estos formatos multidisco.
+- Todos los discos, BIOS y dependencias permanecen fijados por sesión y
+  boot hasta confirmar la salida del motor y sus descendientes. El M3U
+  se activa en la misma transacción que la vista. EmuELEC conserva por
+  separado partidas, mandos, configuración y datos de escritura del port.
+
+Prueba conjunta pendiente: apertura offline del PSX sintético con una
+vista verificada, cambio ida/vuelta y recarga de estado en el motor
+objetivo, presión de LRU con sesión activa, liberación tras salida y
+comprobación de cero accesos al origen durante la emulación.

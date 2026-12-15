@@ -42,3 +42,45 @@ unidad está inactiva. Después usar `systemctl --user disable gaming-cloud.serv
 Conservar la caché, la configuración privada y el contenido remoto.
 `systemctl --user start gaming-cloud.service` permite reanudar el montaje
 mientras la unidad permanezca instalada.
+
+## C07-A7 · Recuperación tras un cuelgue
+
+El journal acreditó que la unidad `Type=notify` agotaba 90 s antes de
+`READY=1` y terminaba rclone con SIGINT. En los arranques se observó
+actividad de recuperación y descenso de metadatos `Dirty`, mientras
+FUSE seguía ausente y `vfs/stats` no respondía. `core/stats` y la cuota
+sí pudieron responder por separado. Concuerda con el escaneo VFS previo
+al montaje descrito por rclone. El journal acredita el timeout, no
+identifica la causa del cuelgue de Ubuntu ni atribuye todos los retrasos
+a la red o al proveedor. [rclone mount](https://rclone.org/commands/rclone_mount/)
+· [Escaneo VFS](https://github.com/rclone/rclone/issues/4595)
+· [Semántica de systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#TimeoutStartSec=).
+
+Se cargó `90-c07-a7-recovery.conf` con `TimeoutStartSec=3h` mediante
+`daemon-reload`, en la espera automática sin PID. Se mantuvo la unidad
+de origen y no se solicitó un arranque. El siguiente intento automático
+mantiene la identidad, el lock, la caché y `Type=notify`. El override es
+reversible retirando solo ese archivo y recargando el gestor cuando la
+cola esté confirmada. La cuota y los errores se verifican por RC. El
+contador `Dirty` local indica el progreso de recuperación y no sustituye
+la lectura final de la cola.
+
+El candidato `tools/gaming-cloud-supervised.conf` mantiene 90 s de
+arranque normal. La acción `supervised-mount` extiende el plazo de
+arranque solo mientras hay metadatos sucios o ilegibles. Declara
+recuperación demorada si el recuento no cambia durante diez minutos,
+conserva el proceso durante esa fase y trata la salida de rclone antes
+de FUSE como fallo. El supervisor señala `READY=1` solo con el FUSE de
+GamingCloud presente. En el candidato permanente, el PID principal es
+el supervisor y rclone es su hijo. Instalarlo solo tras verificar cola
+vacía, ausencia de errores, `Dirty=0` y ausencia de usuarios activos del
+montaje. Retirar el ajuste temporal al activar el candidato. El retorno
+a la unidad anterior conserva el helper anterior y la caché.
+
+Para el cierre, exigir FUSE auténtico, RC VFS con cero activas,
+pendientes y errores, reserva local disponible y cuota enlazada al
+perfil Gaming. Contrastar SHA-256 de una muestra previamente marcada
+para recuperación con una lectura directa del remoto por el rclone
+existente, fuera de FUSE. Registrar cantidades y resultados sin rutas
+de contenido ni datos OAuth. Para probar futuras interrupciones, usar
+otra caché y otro origen local con una escritura sintética pendiente.
