@@ -342,6 +342,6 @@ cifrado, compilaciones ni pruebas de decodificador.
   CLIENTES. Faltan identidad, invitación y consentimiento lectores. La
   publicación documental está preparada localmente. [Preflight](GAMING_READER_PREFLIGHT.md#c07-a7--puertas-separadas-para-master-y-clientes).
 - **Verificación.** Base `d8be19b` y 28 resultados previos acreditados.
-  Pasaron 19 comprobaciones dirigidas, ocho nuevas y once de la
+  Pasaron 20 comprobaciones dirigidas, nueve nuevas y once de la
   superficie modificada, más dos ensayos aislados de systemd. Los 38
   artefactos R02 y 13 evidencias R12 se reutilizaron sin compilación.

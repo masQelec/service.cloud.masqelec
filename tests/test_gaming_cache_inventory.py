@@ -189,20 +189,29 @@ class UbuntuRecoveryTests(unittest.TestCase):
               patch.object(gaming_ubuntu_mount.signal, "signal"),
               patch.object(gaming_ubuntu_mount, "cached_writes", side_effect=dirty),
               patch.object(gaming_ubuntu_mount, "mount_present", side_effect=mounted),
+              patch.object(gaming_ubuntu_mount.subprocess, "run") as unmount,
               patch.object(gaming_ubuntu_mount, "notify_systemd") as notify):
             result = gaming_ubuntu_mount.supervise(["fixture"], {}, 7, "socket")
         popen.assert_called_once_with(["fixture"], env={}, pass_fds=(7,))
-        return result, [call.args[1] for call in notify.call_args_list]
+        return result, [call.args[1] for call in notify.call_args_list], unmount
 
     def test_extends_dirty_start_and_reports_ready_only_after_fuse(self):
-        code, messages = self.supervise(dirty=[2, 1, 0], mounted=[False, False, True], returncode=0)
+        code, messages, unmount = self.supervise(dirty=[2, 1, 0], mounted=[False, False, True], returncode=0)
         self.assertEqual(0, code)
+        unmount.assert_not_called()
         self.assertTrue(messages[0].startswith("EXTEND_TIMEOUT_USEC="))
         self.assertEqual("STATUS=Starting (waiting for FUSE)", messages[1])
         self.assertEqual("READY=1\nSTATUS=Mounted (FUSE)", messages[2])
 
     def test_reports_early_exit_as_failure_with_no_ready_or_extension(self):
-        code, messages = self.supervise(dirty=[0, 0], mounted=[False], returncode=0)
+        code, messages, unmount = self.supervise(dirty=[0, 0], mounted=[False], returncode=0)
         self.assertEqual(1, code)
+        unmount.assert_not_called()
         self.assertEqual(["STATUS=Starting (waiting for FUSE)",
                           "STATUS=rclone exited before FUSE readiness"], messages)
+
+    def test_removes_only_the_orphaned_fuse_after_a_child_failure(self):
+        code, messages, unmount = self.supervise(dirty=[0], mounted=[True, True], returncode=-9)
+        self.assertEqual(-9, code)
+        self.assertEqual(["READY=1\nSTATUS=Mounted (FUSE)"], messages)
+        unmount.assert_called_once_with(["/usr/bin/fusermount3", "-u", str(gaming_ubuntu_mount.MOUNT)], check=False)

@@ -71,7 +71,9 @@ arranque solo mientras hay metadatos sucios o ilegibles. Declara
 recuperación demorada si el recuento no cambia durante diez minutos,
 conserva el proceso durante esa fase y trata la salida de rclone antes
 de FUSE como fallo. El supervisor señala `READY=1` solo con el FUSE de
-GamingCloud presente. En el candidato permanente, el PID principal es
+GamingCloud presente. Si el hijo falla y deja su FUSE huérfano, el
+supervisor intenta un desmontaje normal mientras conserva el lock.
+En el candidato permanente, el PID principal es
 el supervisor y rclone es su hijo. Instalarlo solo tras verificar cola
 vacía, ausencia de errores, `Dirty=0` y ausencia de usuarios activos del
 montaje. Retirar el ajuste temporal al activar el candidato. El retorno

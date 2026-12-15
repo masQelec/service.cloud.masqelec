@@ -136,6 +136,10 @@ def supervise(args, env, lease, address):
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 pass
+        if not stopping and child.returncode and mount_present(require_rclone=True):
+            # The lock is still held and the process that owned FUSE has exited.
+            # A normal unmount leaves a busy mount alone.
+            subprocess.run(["/usr/bin/fusermount3", "-u", str(MOUNT)], check=False)
         if not mounted and not stopping:
             notify_systemd(address, "STATUS=rclone exited before FUSE readiness")
             return child.returncode or 1
