@@ -87,12 +87,17 @@ def read(root, clock=time.monotonic, mountinfo=Path("/proc/self/mountinfo")):
     result = {"link": physical_link(), "route": "AVAILABLE" if storage_retry.link_available() else "UNAVAILABLE",
               "internet": "UNKNOWN", "dns": "UNKNOWN", "config_https": "UNKNOWN",
               "onedrive_https": "UNKNOWN", "oauth": "UNKNOWN", "presence": "UNKNOWN", "mount_health": "UNKNOWN",
-              "gaming_presence": "UNKNOWN", "gaming_mount_health": "UNKNOWN"}
+              "gaming_presence": "UNKNOWN", "gaming_mount_health": "UNKNOWN",
+              "gaming_view": "UNKNOWN"}
     try:
         with mountinfo.open() as stream:
             text = stream.read(1024 * 1024 + 1)
         result["presence"] = presence(text)
         result["gaming_presence"], result["gaming_mount_health"] = gaming_topology(text)
+        # Internal observation only. Gaming v1 deliberately projects its
+        # existing closed storage schema; a view is not resource authority.
+        from lib import gaming_mount_view
+        result["gaming_view"] = gaming_mount_view.observe(text).state
     except (OSError, UnicodeError):
         pass
     if result["presence"] == "ABSENT":

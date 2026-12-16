@@ -561,3 +561,21 @@ hijos, y sondeo headless si procede, preservando los montajes y grabaciones.
 Cifras de NG/NE NOT TESTED. Pendiente ACK EmuELEC y nueva ventana autorizada
 tras cierre R18; sin implementación ni cambio de contrato, artefactos o
 rollback. B/C independientes; `CLOUD_RESOURCE_UNVERIFIED` vigente.
+
+## Raíz común emulators · coordinación USB/GamingCloud (2026-12-16)
+
+Decisión del operador: `/storage/emulators` es la vista RO del slot 3;
+cada USB usa `<montaje>/emulators` con las mismas subcarpetas roms/bios/
+ports/ports_scripts. Metadatos y datos personales separados en userdata
+EmuELEC. Una única entrada a EmulationStation y catálogo USB/CLOUD
+combinado, LOCAL solo compatibilidad interna.
+[Candidato Cloud, criterios y traspaso](CLOUD_GAMING_ARCHITECTURE.md#14-raíz-común-emulators-y-coordinación-del-catálogo-2026-12-16).
+
+Cloud: 12 pruebas nuevas + 9 regresiones dirigidas PASS LAB. Bind
+explícito, reversible e identificado; observación interna independiente
+de multimedia; no autostart ni activación física. Sin cambios del
+contrato Gaming v1; `CLOUD_RESOURCE_UNVERIFIED` vigente. Candidato
+congelado R18 8573d6e y su rollback sin cambios. Pendientes: ACK EmuELEC,
+activación lector y ciclo nativo/acceso efectivos, acuerdo de admisión
+combinada y preflight físico NG/NE. No se declara READY remoto ni se
+interviene en hardware.

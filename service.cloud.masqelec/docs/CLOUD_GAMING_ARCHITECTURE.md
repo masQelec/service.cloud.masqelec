@@ -424,3 +424,106 @@ interno, usar el procedimiento reversible del supervisor para
 reiniciar únicamente el lector Gaming inactivo, conservando
 su caché. El montaje administrativo Ubuntu queda fuera de
 este procedimiento. [Piloto y presupuesto](GAMING_MASTER_PREFLIGHT.md#c09--presupuesto-conjunto-y-prueba-real).
+
+## 14. Raíz común emulators y coordinación del catálogo (2026-12-16)
+
+Decisión del operador: la interfaz definitiva de EmuELEC ofrece USB y
+GamingCloud, independientes y simultáneos. LOCAL queda como compatibilidad
+interna del contrato v1, no como fuente ordinaria de ROMs. El usuario abre
+EmulationStation una vez, y el catálogo combinado y el dispatcher resuelven
+la procedencia de cada juego. No se cambia v1 unilateralmente; CLOUD sigue
+bloqueado con `CLOUD_RESOURCE_UNVERIFIED`. Un catálogo disponible no
+autoriza acceso al juego ni admisión remota.
+
+| Fuente | Raíz | Propietario del montaje |
+|---|---|---|
+| GamingCloud | `/storage/emulators` | Cloud |
+| FUSE nativo Gaming | `/storage/.mnt/cloud/3` (`gaming_crypt:`, RO) | Cloud |
+| USB | `<montaje USB observado>/emulators` | KodiELEC; EmuELEC selecciona por UUID |
+| Datos personales | userdata de `script.emuelec.masqelec` (ID acordado para consolidación, pendiente de verificar migración) | EmuELEC |
+
+Ambas fuentes tienen `roms/<sistema>/`, `bios/`, `ports/` y
+`ports_scripts/` bajo su raíz. GamingCloud expone un único bind desde el
+FUSE existente, no cuatro nuevos procesos rclone. USB no se monta sobre
+`/storage/emulators`; sus dispositivos conservan raíces independientes.
+El slot 3, los dos FUSE multimedia y sus cuatro binds no cambian.
+Los archivos y directorios preexistentes en el destino se conservan:
+si no es un directorio vacío, seguro y sin montajes, la activación se
+bloquea en vez de ocultar, mover o borrar datos.
+
+El catálogo firmado, su inventario y los objetos verificados permanecen
+bajo propiedad de Cloud (contrato C12/C13); la representación de
+EmulationStation, imágenes, configuración, saves, favoritos y estadísticas
+son locales en userdata del addon EmuELEC, con los permisos y estado
+persistente válidos del supervisor. Metadatos USB asociados a identidad
+de dispositivo y juego, nunca publicados por el MASTER. No duplicar
+cachés, escanear OneDrive para navegar ni distribuir vídeos de presentación.
+PortMaster únicamente en Ubuntu; carga manual de ports preparados.
+
+### Candidato de mantenimiento Cloud (opt-in)
+
+`lib/gaming_mount_view.py` implementa la vista fija, sin iniciar ni parar
+rclone. Su observación usa exclusivamente mountinfo: un solo FUSE
+`gaming_crypt:`, raíz / y RO; una sola vista con el mismo dispositivo,
+tipo, origen y fsroot, RO; se rechazan apilados, submontajes y vistas ajenas.
+`storage_observation.read()` expone el campo **interno** `gaming_view`
+junto a la observación existente de slot 3. Gaming v1 conserva exactamente
+el esquema anterior; `VIEW_PRESENT_RO_UNVERIFIED` no acredita OAuth,
+acceso, salud efectiva, recurso ni lanzamiento. No amplía permisos FUSE
+ni los de DynamicUser: la exposición de una ruta no habilita a un proceso
+sin permiso. La entrega de bytes y las verificaciones deben seguir el
+mecanismo Cloud autorizado y acreditado con EmuELEC.
+
+El candidato ofrece status/attach/detach/reconcile para el coordinador de
+mantenimiento. Las mutaciones requieren autorización explícita, UID 0,
+admisión NORMAL y lease crítico de quiesce con lock dedicado a la vista.
+El destino existente se verifica como directorio vacío propiedad de root sin
+enlaces ni permisos de escritura inseguros en sus padres. No se crea
+ningún directorio automáticamente. El registro privado de intención y
+recibo bajo /run identifica boot, namespace, dispositivo y mount IDs;
+las operaciones son idempotentes bajo identidad demostrada. Un fallo sin
+mutación permite repetir, y una mutación incierta se conserva pendiente.
+Reconcile solo cierra una intención si no queda vista o recupera un recibo
+de detach comprobado; no adopta montajes ajenos ni una vista aparecida
+durante attach interrumpido. Nunca fuerza ni hace lazy umount, ni toca
+montajes multimedia, tokens, configuración o journals ajenos.
+
+Puerta previa para activar: lector C autorizado, unidad nativa ya activa,
+slot 3 RO verificado, destino vacío y confiable, sesión NORMAL, ningún
+consumidor en uso, preflight y ventana física autorizada. El coordinador
+de Cloud debe retirar la vista propia antes de detener o recuperar el
+slot 3; no detener el FUSE si la retirada falla. Ante una caída inesperada
+del nativo, no desmontar una vista incierta automáticamente y no admitir
+CLOUD. Resolver pendientes por identidad con ventana autorizada antes
+de reintentar. No se habilita unidad, timer, inicio automático ni ninguna
+llamada desde el addon periódicamente en esta revisión: la activación
+operativa C y el acoplamiento al ciclo nativo siguen pendientes, no se
+adelantan al lector ni al verificador de recursos.
+
+### Traspaso para EmuELEC
+
+- Consumir la raíz lógica `/storage/emulators` mediante el mecanismo
+  autorizado de recurso Cloud; no ejecutar mount/umount ni importar
+  módulos internos Cloud. USB por UUID en su raíz `emulators` separada.
+- Recuperar `combine()` R14 y los gates/dispatcher existentes. Una entrada
+  «Iniciar EmuELEC», configuración USB/GamingCloud independiente.
+  Conservar catálogo offline, datos personales y juegos USB sin OneDrive.
+- Para USB-only, reutilizar la admisión USB ya acreditada. Para la
+  coexistencia de navegación, conservar IDs por origen y no solicitar
+  bytes remotos por juego durante el listado. La ejecución Cloud o una
+  sesión combinada con acceso remoto requieren propuesta coordinada de
+  admisión/recurso/recuperación y fixtures antes de activar; no declarar
+  nueva fuente ni cambiar los esquemas unilateralmente.
+- Solicitar ACK sobre la raíz, userdata, layout USB y estrategia de
+  catálogo/admisión. El cambio de identidad del addon y su migración le
+  corresponden a EmuELEC, sin alterar Cloud R18.
+
+Validación LAB (Python 3.12.16, copia de archivos Git del HEAD de partida
+`667d55897a78c5a3188f44b3b17c8bd7843f7a6a`): 12 pruebas nuevas de
+topología, autorización, estado, idempotencia, reconciliación y
+preservación multimedia; 6 regresiones de observación y 3 de Gaming v1
+(esquema cerrado con campo interno adicional, CLOUD bloqueado y
+LOCAL/USB conservados). 21/21 PASS con fixtures y comandos simulados;
+sin FUSE ni montaje real, sin despliegue. NG/NE, compatibilidad del
+binario mount/umount y namespace efectivo, acceso real del consumidor,
+permiso OAuth lector y recuperación de caída nativa: NOT TESTED.

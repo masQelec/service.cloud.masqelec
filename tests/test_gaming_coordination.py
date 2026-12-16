@@ -99,7 +99,7 @@ class GamingTest(unittest.TestCase):
                     "onedrive_https": "UNKNOWN", "oauth": "UNKNOWN",
                     "presence": "PRESENT", "mount_health": "UNVERIFIED"}
         internal = dict(original, gaming_presence="PRESENT_READ_ONLY",
-                        gaming_mount_health="UNVERIFIED")
+                        gaming_mount_health="UNVERIFIED", gaming_view="VIEW_PRESENT_RO_UNVERIFIED")
         with patch.object(gaming.storage_observation, "read", return_value=internal):
             self.assertEqual(self.request("status")["storage"], original)
             with quiesce.service(self.root):
