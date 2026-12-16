@@ -579,3 +579,28 @@ congelado R18 8573d6e y su rollback sin cambios. Pendientes: ACK EmuELEC,
 activación lector y ciclo nativo/acceso efectivos, acuerdo de admisión
 combinada y preflight físico NG/NE. No se declara READY remoto ni se
 interviene en hardware.
+
+## R19 NG · cierre físico recibido y coordinación #8 (2026-12-16)
+
+Fuente: [STATUS EmuELEC 0c7bdcc](https://github.com/masQelec/EmuELEC-Addon/blob/0c7bdcc711baf161a179ea9df20d4bd159864dcc/docs/STATUS.md).
+PASS FÍSICO reportado por EmuELEC: Kodi Juegos/Ajustes con mando,
+LOCAL con Kingston retirado, USB por UUID/expulsión segura, partida local,
+vuelta automática a Kodi/HDMI, RELEASED/NORMAL y R09 8/8. NG conserva
+instalación de desarrollo y respaldos: EmuELEC efectivo
+`cb5fb7380025cf1cf8e5078f299ae05c72575218`, ES
+`3097bf6bcc08e25a24cc1f9067d9e04df801d96f`, Cloud instalado
+`8573d6ec654a8dafccc42694d0841948e010c6b3` (2.3.36.3).
+Exclusividad devuelta a Cloud según cierre; no implica autorización de
+una nueva ventana. NE físico sigue pendiente. La muestra de FIX5 publicada
+por EmuELEC informa MemAvailable en Kodi 2902068 KiB y mediana en ES
+3253168 KiB; PSS frontend 47653 KiB ES, 46756 KiB FCEUmm, 62740 KiB PCSX.
+No equivale a medición aislada de procesos Cloud, ni acredita ahorro en NE.
+
+El candidato de vista `1b678ea5b98a781663baa3558da58f7821c1fad3` sigue
+PASS LAB, no instalado. No se repiten regresiones ni se modifica el
+contrato. Abierta [coordinación #8](https://github.com/masQelec/service.cloud.masqelec/issues/8)
+para ACK EmuELEC sobre estructura, entrada única, userdata y admisión
+por selección. USB-only conserva Gaming v1; catálogo remoto local puede
+mostrarse sin conceder lectura. `CLOUD_RESOURCE_UNVERIFIED` se conserva
+hasta autorización del recurso. ACK y acuerdo de interacción pendientes,
+no declarar integración combinada completa.
