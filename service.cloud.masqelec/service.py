@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import errno
 import sys
+import subprocess
 import threading
 import traceback
 import json
@@ -802,6 +803,57 @@ def _rclone_v2_autostart_worker():
         if _rclone_v2_autostart_last != "BLOCKED_LOCAL_ERROR":
             _rclone_v2_autostart_last = "BLOCKED_LOCAL_ERROR"
             log_utils.mount_status("rclone-arranque", "Montajes", "BLOCKED_LOCAL_ERROR")
+
+
+def _rclone_runtime_worker(monitor):
+    from lib import firmware_activity, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
+    from lib import tvheadend_activity
+    from lib.update_pvr import _tvh_api_get_json
+
+    runtime = rclone_runtime_update
+
+    def idle():
+        if (monitor.abortRequested() or quiesce.closed(quiesce.ROOT) or quiesce.has_kodi_jobs()
+                or cloud_daemon.operating_mode(quiesce.ROOT, _schedule.boot) != "NORMAL"
+                or not _catalog_apply_idle()):
+            return False
+        return (tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed
+                and _catalog_apply_idle() and not quiesce.closed(quiesce.ROOT))
+
+    def cycle():
+        status = "DEFERRED_WRITER_BUSY"
+
+        def operate():
+            nonlocal status
+            role = device_utils.get_device_role()
+            if (role == "CLIENT" and rclone_two_mount_rollout.mode(True) == "active"
+                    and runtime.state(runtime.ROOT) in (None, "active")
+                    and not runtime.read_flag(runtime.ROOT / "rollback", b"NG\n")
+                    and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "disable", b"NG\n")
+                    and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "enable", b"NG\n")):
+                gaming_slot3_sync.enable_client(
+                    gaming_slot3_runtime.fingerprint, gaming_slot3_runtime.media_configs())
+            status = runtime.tick(idle, stop_gaming=gaming_slot3_runtime.stop)
+            if status == "ACTIVE":
+                with quiesce.phase("gaming-slot3", "CRITICAL_BLOCKER"):
+                    status = gaming_slot3_runtime.tick(role, idle, storage_retry.link_available)
+
+        try:
+            with firmware_activity.maintenance_exclusion(_LIBRARY_LOCK, _PVR_LOCK) as admission:
+                if admission.allowed:
+                    _serialized_storage_worker(operate)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
+            gaming_slot3_sync.close()
+            status = "BLOCKED_RUNTIME_MAINTENANCE"
+        log_utils.state("rclone-runtime", f"Mantenimiento rclone NG [{status}]",
+                        "WARNING" if status.startswith("BLOCKED") else "INFO", module="RCLONE")
+        if status.startswith(("DEFERRED", "BLOCKED")):
+            return persistent_scheduler.Deferred(status.lower())
+        return True
+
+    if _schedule is not None and runtime.qualified_ng():
+        _plan("rclone_runtime", 300, runtime.REF, cycle, cooldown=0, independent=True,
+              once_per_boot=True)
 
 
 def _rclone_v2_oauth_worker():
@@ -1603,6 +1655,12 @@ def _run_service(monitor, role, alerts, workers):
                 _rclone_v2_autostart_worker,
                 recovery=True
             ),
+            monitor,
+            interval=CHECK_TICK_SECS
+        ),
+        StoppableWorker(
+            "periodic_rclone_runtime",
+            lambda: _rclone_runtime_worker(monitor),
             monitor,
             interval=CHECK_TICK_SECS
         ),

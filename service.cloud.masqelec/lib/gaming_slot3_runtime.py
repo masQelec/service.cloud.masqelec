@@ -1,0 +1,350 @@
+"""Persistent, read-only GamingCloud mount for the unified NG account."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from . import gaming_mount_view as view, gaming_storage, quiesce
+from . import rclone_conf_merge as conf
+from . import rclone_runtime_update as runtime
+from . import rclone_token_policy as policy
+from . import rclone_two_mount_atomic_install as atomic
+from . import rclone_two_mount_client_systemd as account_systemd
+from . import rclone_two_mount_health as health
+from . import rclone_two_mount_journal as journal
+from . import rclone_two_mount_plan as plan
+from . import rclone_two_mount_startup_stage as stage
+
+READER = "gaming_1"
+CRYPT = "users_gaming_1"
+ACCOUNT = Path(plan.GAMING_CONF)
+UNIT_DIR = Path(stage.LEGACY_UNIT_DIR)
+ADDON = "/storage/.kodi/addons/service.cloud.masqelec"
+PROFILE = runtime.ROOT / "gaming"
+MAX_CONF = 24 * 1024
+
+UNITS = {
+    runtime.GAMING_MOUNT: f"""[Unit]
+Description=Cloud masQelec GamingCloud slot 3
+After=network-online.target
+RequiresMountsFor=/storage
+
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory={ADDON}
+ExecStart=/usr/bin/python3 -EBs -m lib.gaming_slot3_runtime mount
+ExecStartPost=/usr/bin/python3 -EBs -m lib.gaming_slot3_runtime mark-root
+ExecStopPost=/usr/bin/python3 -EBs -m lib.gaming_slot3_runtime clean-root
+KillSignal=SIGINT
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=55
+TimeoutStopSec=30
+""",
+    runtime.GAMING_BIND: f"""[Unit]
+Description=Cloud masQelec GamingCloud read-only view
+BindsTo={runtime.GAMING_MOUNT}
+After={runtime.GAMING_MOUNT}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={ADDON}
+ExecStart=/usr/bin/python3 -EBs -m lib.gaming_slot3_runtime bind
+ExecStop=/usr/bin/python3 -EBs -m lib.gaming_slot3_runtime unbind
+TimeoutStartSec=30
+TimeoutStopSec=20
+""",
+}
+
+
+def fingerprint(raw, media):
+    if not 0 < len(raw) <= MAX_CONF:
+        raise ValueError("Invalid Gaming profile size")
+    config = policy.sections(raw)
+    if set(config) != {READER, CRYPT}:
+        raise ValueError("Invalid Gaming account inventory")
+    reader, crypt = config[READER], config[CRYPT]
+    if (set(reader) - {"type", "token", "drive_id", "drive_type", "root_folder_id",
+                       "client_id", "access_scopes"}
+            or reader.get("type") != "onedrive" or reader.get("drive_type") != "personal"
+            or set(policy.oauth_tokens(raw)) != {READER}):
+        raise ValueError("Invalid Gaming OAuth reader")
+    keys = {key: value for key, value in crypt.items() if key in gaming_storage.CRYPT_KEYS}
+    layout = {key: value for key, value in crypt.items() if key not in keys}
+    if layout != {**policy.GAMING_CRYPT_LAYOUT, "remote": READER + ":"}:
+        raise ValueError("Invalid Gaming crypt layout")
+    gaming_storage.validate_crypt(
+        ("[gaming_crypt]\n" + "".join(f"{key} = {value}\n" for key, value in keys.items())).encode(),
+        media)
+    identity = policy.onedrive_ids(config)
+    media_ids = [policy.onedrive_ids(policy.sections(item)) for item in media]
+    if (len(media_ids) != 2 or any(len(ids) != 1 for ids in media_ids)
+            or media_ids[0] == media_ids[1] or any(identity.intersection(ids) for ids in media_ids)):
+        raise ValueError("Gaming identity overlaps multimedia")
+    static = {READER: {key: val for key, val in reader.items() if key != "token"}, CRYPT: crypt}
+    return hashlib.sha256(json.dumps(static, sort_keys=True).encode()).hexdigest()
+
+
+def media_configs():
+    return tuple(gaming_storage.read_private(path) for path in plan.ACCOUNT_CONFS)
+
+
+def topology():
+    return view.observe(view.read_mountinfo(), mode="unified").state
+
+
+def ensure_units():
+    for name, unit in UNITS.items():
+        path = UNIT_DIR / name
+        raw = unit.encode()
+        if os.path.lexists(path):
+            runtime.trusted(path)
+            if stage._read_file(path)[0] != raw:
+                raise ValueError("Gaming unit differs from managed file")
+        else:
+            atomic.install_exclusive(str(path), raw, 0o644)
+    runtime.systemctl("daemon-reload")
+
+
+def mount_receipt(target):
+    raw = view.read_mountinfo()
+    entries = health.mount_entries(raw)
+    rows = [line.partition(" - ")[0].split() for line in raw.splitlines()]
+    targets = [row for row in rows if health._decode(row[4]) == target]
+    if not targets:
+        return None
+    if (len(targets) != 1 or any(health._decode(row[4]).startswith(target + "/") for row in rows)
+            or entries[target]["source"] != CRYPT + ":" or entries[target]["fsroot"] != "/"
+            or entries[target]["fstype"] != "fuse.rclone"
+            or "ro" not in targets[0][5].split(",")):
+        raise ValueError("Unexpected Gaming mount identity")
+    return {**view.identity(), "id": targets[0][0], "device": entries[target]["device"]}
+
+
+def receipt_path(target):
+    return PROFILE / ("root-mount" if target == plan.GAMING_ROOT else "view-mount")
+
+
+def mark_mount(target):
+    record = mount_receipt(target)
+    if record is None:
+        raise RuntimeError("Gaming mount disappeared")
+    journal._replace_private(receipt_path(target), json.dumps(record).encode())
+
+
+def clean_mount(target):
+    path = receipt_path(target)
+    actual = mount_receipt(target)
+    if actual is not None:
+        saved = json.loads(gaming_storage.read_private(path))
+        if actual != saved:
+            raise ValueError("Gaming mount is not owned by this service")
+        result = quiesce.run_child(["/bin/umount", target], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=15)
+        if result.returncode or mount_receipt(target) is not None:
+            raise RuntimeError("Gaming unmount failed")
+    path.unlink(missing_ok=True)
+
+
+def stop():
+    from . import gaming_slot3_sync
+
+    gaming_slot3_sync.close()
+    installed = [UNIT_DIR / unit for unit in reversed(UNITS) if os.path.lexists(UNIT_DIR / unit)]
+    for path in installed:
+        runtime.trusted(path)
+        if stage._read_file(path)[0] != UNITS[path.name].encode():
+            raise ValueError("Gaming unit differs from managed file")
+        if runtime.active(path.name):
+            runtime.systemctl("stop", path.name)
+    if any(runtime.active(path.name) for path in installed):
+        raise RuntimeError("Gaming shutdown incomplete")
+    if installed:
+        clean_mount(view.VIEW)
+        clean_mount(plan.GAMING_ROOT)
+    if topology() != "ABSENT":
+        raise RuntimeError("Gaming shutdown incomplete")
+
+
+def mounted_read():
+    try:
+        # Keep OAuth refresh in the native mount when it is healthy.
+        result = quiesce.run_child(["/bin/sh", "-c", 'test -d "$1"', "test", plan.GAMING_ROOT + "/roms"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=12)
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def probe(path):
+    from . import rclone_token_sync
+
+    return rclone_token_sync._probe(READER, str(path))
+
+
+def native_lock():
+    return quiesce._lock(gaming_storage.NATIVE_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB, quiesce.ROOT)
+
+
+def read_account():
+    return gaming_storage.read_private(ACCOUNT)
+
+
+def recover_client(media, idle):
+    from . import gaming_slot3_sync as sync
+
+    if not idle():
+        return "DEFERRED_ACTIVITY"
+    with native_lock():
+        if account_systemd._writer_present(ACCOUNT):
+            return "DEFERRED_GAMING_WRITER"
+        candidate = sync.receive()
+        if candidate is None:
+            return "DEFERRED_GAMING_DELIVERY"
+        revision, raw, expected = candidate
+        if fingerprint(raw, media) != expected:
+            raise ValueError("Gaming delivery identity mismatch")
+        if os.path.lexists(ACCOUNT) and fingerprint(read_account(), media) != expected:
+            raise ValueError("Gaming local profile identity mismatch")
+        with tempfile.TemporaryDirectory(prefix="slot3-", dir=PROFILE) as folder:
+            path = Path(folder) / "account.conf"
+            journal._write_new(path, raw)
+            result = probe(path)
+            updated = gaming_storage.read_private(path)
+            if result != "ok" or not conf.same_non_token_settings(raw, updated):
+                return "DEFERRED_GAMING_AUTH"
+            fingerprint(updated, media)
+            if not idle():
+                return "DEFERRED_ACTIVITY"
+            sync.apply(revision, updated, ACCOUNT)
+    return "RECOVERED_GAMING_AUTH"
+
+
+def tick(role, idle, link_available):
+    if not runtime.read_flag(PROFILE / "enable", b"NG\n"):
+        return "GAMING_DISABLED"
+    runtime.trusted(PROFILE, directory=True, private=True)
+    media = media_configs()
+    mount_running = runtime.active(runtime.GAMING_MOUNT)
+    bind_running = runtime.active(runtime.GAMING_BIND)
+    topology_before = topology()
+    if topology_before == "VIEW_PRESENT_RO_UNVERIFIED" and mount_running and bind_running:
+        if not link_available():
+            return "DEFERRED_GAMING_NETWORK"
+        if mounted_read():
+            if role == "MASTER":
+                from . import gaming_slot3_sync as sync
+
+                sync.publish(read_account(), media, fingerprint)
+            return "GAMING_VIEW_RO"
+        if not idle():
+            return "DEFERRED_ACTIVITY"
+        stop()
+    elif topology_before == "SLOT_PRESENT" and mount_running and not bind_running:
+        if not idle():
+            return "DEFERRED_ACTIVITY"
+        runtime.systemctl("start", runtime.GAMING_BIND)
+        return "GAMING_VIEW_RO"
+    elif topology_before != "ABSENT" or mount_running or bind_running:
+        if mount_running or not any(receipt_path(target).exists()
+                                    for target in (view.VIEW, plan.GAMING_ROOT)):
+            return "BLOCKED_GAMING_TOPOLOGY"
+        if not idle():
+            return "DEFERRED_ACTIVITY"
+        stop()
+
+    if not link_available():
+        return "DEFERRED_GAMING_NETWORK"
+    if not idle():
+        return "DEFERRED_ACTIVITY"
+    with native_lock():
+        if account_systemd._writer_present(ACCOUNT):
+            return "DEFERRED_GAMING_WRITER"
+        if role == "CLIENT":
+            from . import gaming_slot3_sync as sync
+
+            sync.finish_pending(ACCOUNT)
+        if os.path.lexists(ACCOUNT):
+            fingerprint(read_account(), media)
+            status = probe(ACCOUNT)
+        else:
+            status = "missing"
+    if status in ("auth", "missing") and role == "CLIENT":
+        result = recover_client(media, idle)
+        if result != "RECOVERED_GAMING_AUTH":
+            return result
+    elif status != "ok":
+        return "DEFERRED_GAMING_" + status.upper()
+    if not idle() or topology() != "ABSENT":
+        return "DEFERRED_ACTIVITY"
+    for target in (Path(plan.GAMING_ROOT), Path(view.VIEW)):
+        if not os.path.lexists(target):
+            target.mkdir(mode=0o755)
+            journal._sync(target.parent)
+    if not (view.empty_target(Path(plan.GAMING_ROOT), shared=(Path(plan.GAMING_ROOT).parent,))
+            and view.empty_target()):
+        return "BLOCKED_GAMING_TARGET"
+    ensure_units()
+    if not idle():
+        return "DEFERRED_ACTIVITY"
+    runtime.systemctl("start", runtime.GAMING_MOUNT, runtime.GAMING_BIND)
+    return "GAMING_VIEW_RO" if topology() == "VIEW_PRESENT_RO_UNVERIFIED" else "BLOCKED_GAMING_TOPOLOGY"
+
+
+def unit_action(action):
+    if action in ("unbind", "clean-root"):
+        clean_mount(view.VIEW if action == "unbind" else plan.GAMING_ROOT)
+        return
+    if action == "mark-root":
+        if topology() != "SLOT_PRESENT":
+            raise ValueError("Gaming root failed read-only verification")
+        mark_mount(plan.GAMING_ROOT)
+        return
+    if (not runtime.qualified_ng() or runtime.state(runtime.ROOT) != "active"
+            or not runtime.read_flag(runtime.ROOT / "enable", b"NG\n")
+            or runtime.read_flag(runtime.ROOT / "rollback", b"NG\n")
+            or not runtime.read_flag(PROFILE / "enable", b"NG\n")
+            or quiesce.closed(quiesce.ROOT)):
+        raise PermissionError("Gaming activation unavailable")
+    if action == "bind":
+        if topology() != "SLOT_PRESENT" or not view.empty_target():
+            raise ValueError("Gaming view target unavailable")
+        if not view.invoke("attach"):
+            raise RuntimeError("Gaming view mount failed")
+        try:
+            if topology() != "VIEW_PRESENT_RO_UNVERIFIED":
+                raise RuntimeError("Gaming view is not read-only")
+            mark_mount(view.VIEW)
+        except (OSError, ValueError, RuntimeError):
+            view.invoke("detach")
+            raise
+        return
+    if action != "mount" or topology() != "ABSENT" or not view.empty_target(Path(plan.GAMING_ROOT),
+                                                        shared=(Path(plan.GAMING_ROOT).parent,)):
+        raise ValueError("Gaming mount target unavailable")
+    with native_lock() as fd:
+        if account_systemd._writer_present(ACCOUNT):
+            raise PermissionError("Another Gaming writer is active")
+        fingerprint(read_account(), media_configs())
+        os.set_inheritable(fd, True)
+        binary = str(runtime.BINARY)
+        args = [binary, "mount", CRYPT + ":", plan.GAMING_ROOT, "--config", str(ACCOUNT),
+                "--read-only", "--allow-other", "--dir-cache-time", "1m",
+                "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR"]
+        os.execve(binary, args, {"PATH": "/usr/bin:/bin", "LANG": "C",
+                                "NOTIFY_SOCKET": os.environ["NOTIFY_SOCKET"]})
+
+
+if __name__ == "__main__":
+    import sys
+
+    try:
+        unit_action(sys.argv[1])
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
+        sys.exit(1)

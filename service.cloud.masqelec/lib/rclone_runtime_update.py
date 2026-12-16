@@ -1,0 +1,285 @@
+"""Transactional NG runtime activation through the existing rclone entry point."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+from . import gaming_mount_view as view, quiesce, tvheadend_platform
+from . import rclone_two_mount_client_systemd as account_systemd
+from . import rclone_two_mount_health as health
+from . import rclone_two_mount_journal as journal
+from . import rclone_two_mount_plan as plan
+from . import rclone_two_mount_rollout as rollout
+
+VERSION = "1.76.1"
+REF = "9cea366333f8ee4833f74a2e227c906e1f1a564f"
+BASE = f"https://raw.githubusercontent.com/masQelec/cloud.masqelec/{REF}/rclone/runtime/{VERSION}/"
+MANIFEST_SHA = "6f1ebec87aa00d4cbb91459f36a724be5f78f49690c0cd0b4792be382c616c3a"
+ROOT = Path("/storage/.config/masqelec/rclone-runtime")
+BINARY = Path("/storage/.config/rclone/rclone")
+GENERATION = "1.76.1-NG"
+NAMES = ("rclone", "fusermount3")
+GAMING_MOUNT = "masqelec-gaming-slot3.service"
+GAMING_BIND = "masqelec-gaming-view.service"
+
+
+def qualified_ng():
+    try:
+        return tvheadend_platform.detect().target == "Amlogic-ng.arm"
+    except (OSError, ValueError, tvheadend_platform.PlatformError):
+        return False
+
+
+def trusted(path, *, directory=False, private=False, mask=None):
+    info = path.lstat()
+    valid_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if mask is None:
+        mask = 0o077 if private else 0o022
+    if (not valid_type(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & mask):
+        raise ValueError("Untrusted runtime path")
+    return info
+
+
+def read_flag(path, value):
+    try:
+        trusted(path, private=True)
+    except FileNotFoundError:
+        return False
+    with path.open("rb") as stream:
+        return stream.read(len(value) + 1) == value
+
+
+def download(path, output, size, digest, *, exact=True):
+    url = BASE + path
+    request = urllib.request.Request(url, headers={"User-Agent": "masQelec-rclone-runtime"})
+    hasher = hashlib.sha256()
+    remaining = size
+    deadline = time.monotonic() + 180
+    with urllib.request.urlopen(request, timeout=15) as response:
+        if response.geturl() != url or response.status != 200:
+            raise ValueError("Unexpected runtime download origin")
+        while remaining:
+            if time.monotonic() >= deadline or quiesce.closed(quiesce.ROOT):
+                raise TimeoutError("Runtime download interrupted")
+            part = response.read(min(remaining, 1024 * 1024))
+            if not part:
+                break
+            output.write(part)
+            hasher.update(part)
+            remaining -= len(part)
+        if (exact and remaining) or response.read(1) or hasher.hexdigest() != digest:
+            raise ValueError("Runtime payload verification failed")
+
+
+def verify(path, item):
+    info = trusted(path)
+    if info.st_size != item["size"] or not info.st_mode & 0o100:
+        return False
+    with path.open("rb") as stream:
+        digest = hashlib.sha256()
+        for part in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(part)
+    return digest.hexdigest() == item["sha256"]
+
+
+def stage(root):
+    import io
+
+    manifest = io.BytesIO()
+    download("manifest.json", manifest, 16384, MANIFEST_SHA, exact=False)
+    data = json.loads(manifest.getvalue())
+    ng = data["platforms"]["NG"]
+    if (data["schema_version"] != 1 or data["rclone_version"] != VERSION
+            or data["fusermount_version"] != "3.16.2"
+            or ng["qualification"] != "physical_lab_pass" or set(ng["files"]) != set(NAMES)):
+        raise ValueError("Unexpected runtime manifest")
+    generation = root / GENERATION
+    if generation.exists():
+        trusted(generation, directory=True, private=True)
+        if not all(verify(generation / name, ng["files"][name]) for name in NAMES):
+            raise ValueError("Corrupt staged runtime")
+        return generation
+    # A fixed scratch directory makes interrupted downloads bounded and retryable.
+    scratch = root / "incoming"
+    if scratch.exists():
+        trusted(scratch, directory=True, private=True)
+        shutil.rmtree(scratch)
+    scratch.mkdir(mode=0o700)
+    try:
+        for name in NAMES:
+            item = ng["files"][name]
+            if item["path"] != f"NG/{name}":
+                raise ValueError("Unexpected runtime artifact path")
+            with (scratch / name).open("xb") as stream:
+                download(item["path"], stream, item["size"], item["sha256"])
+                os.fchmod(stream.fileno(), 0o755)
+                stream.flush()
+                os.fsync(stream.fileno())
+        journal._sync(scratch)
+        scratch.rename(generation)
+        journal._sync(root)
+        return generation
+    finally:
+        if scratch.exists():
+            shutil.rmtree(scratch)
+
+
+def install_entry(destination, *, content=None, source=None):
+    shared = destination == BINARY and os.geteuid() == 0
+    info = trusted(destination.parent, directory=True, mask=0o002 if shared else 0o022)
+    if shared and info.st_gid != 0:
+        raise ValueError("Untrusted rclone directory group")
+    fd, temporary = tempfile.mkstemp(prefix=".cloud-runtime-", dir=destination.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            if source is not None:
+                trusted(source)
+                with source.open("rb") as original:
+                    shutil.copyfileobj(original, stream)
+            else:
+                stream.write(content)
+            os.fchmod(stream.fileno(), 0o755)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        journal._sync(destination.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def launcher(generation):
+    # All callers keep the same executable path. The helper search path is
+    # local to the rclone process and works for systemd and Kodi alike.
+    return (f'#!/bin/sh\nPATH="{generation}:/usr/bin:/bin"\n'
+            f'export PATH\nexec "{generation}/rclone" "$@"\n').encode()
+
+
+def systemctl(action, *units, output=False):
+    result = quiesce.run_child(["/usr/bin/systemctl", action, *units],
+                               stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=100)
+    if result.returncode != 0:
+        raise RuntimeError("Runtime systemd operation failed")
+    return result.stdout
+
+
+def active(unit):
+    result = quiesce.run_child(["/usr/bin/systemctl", "show", "-p", "ActiveState",
+                                "--value", unit], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=10)
+    if result.returncode or result.stdout not in (
+            b"active\n", b"inactive\n", b"failed\n", b"activating\n", b"deactivating\n"):
+        raise RuntimeError("Unknown runtime unit state")
+    return result.stdout in (b"active\n", b"activating\n", b"deactivating\n")
+
+
+def media_healthy(expected=None):
+    if not health.check_two_fuse_four_bind(view.read_mountinfo()):
+        return False
+    if not all(active(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES):
+        return False
+    if expected is not None:
+        for unit in rollout.NEW_SERVICES:
+            pid = systemctl("show", "-p", "MainPID", "--value", unit, output=True).strip()
+            if not pid.isdigit() or int(pid) <= 1 or Path(f"/proc/{int(pid)}/exe").resolve() != expected:
+                return False
+    return True
+
+
+def stop_media():
+    systemctl("stop", *rollout.BIND_SERVICES)
+    systemctl("stop", *rollout.NEW_SERVICES)
+    entries = health.mount_entries(view.read_mountinfo())
+    if (any(target in entries for target in (*plan.FUSE_ROOTS,
+                                             *(row[3] for row in plan.BIND_MAP)))
+            or any(active(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES)
+            or any(account_systemd._writer_present(path) for path in plan.ACCOUNT_CONFS)):
+        raise RuntimeError("Media shutdown incomplete")
+
+
+def start_media(executable):
+    systemctl("start", *rollout.NEW_SERVICES, *rollout.BIND_SERVICES)
+    if not media_healthy(executable):
+        raise RuntimeError("Runtime mount verification failed")
+
+
+def state(root):
+    for phase in ("switching", "active", "restoring", "restored"):
+        if read_flag(root / "state", (phase + "\n").encode()):
+            return phase
+    if os.path.lexists(root / "state"):
+        raise ValueError("Invalid runtime transaction state")
+    return None
+
+
+def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
+    if not qualified_ng():
+        return "UNQUALIFIED"
+    try:
+        trusted(root, directory=True, private=True)
+    except FileNotFoundError:
+        return "DISABLED"
+    phase = state(root)
+    enabled = read_flag(root / "enable", b"NG\n")
+    rollback = read_flag(root / "rollback", b"NG\n")
+    if phase == "restored" or (phase is None and (rollback or not enabled)):
+        return "DISABLED"
+    if rollout.mode(True) != "active" or any(active(unit) for unit in rollout.LEGACY_SERVICES):
+        return "DEFERRED_MEDIA_LAYOUT"
+
+    generation = root / GENERATION
+    backup = root / "previous"
+    receipt = root / "state"
+    if phase == "active" and enabled and not rollback:
+        trusted(binary)
+        with binary.open("rb") as stream:
+            if stream.read(1024) != launcher(generation):
+                raise ValueError("Runtime entry changed")
+        return "ACTIVE"
+
+    if phase is None:
+        if view.observe(view.read_mountinfo()).state != "ABSENT" or not media_healthy(binary):
+            return "DEFERRED_MEDIA_TOPOLOGY"
+        stage(root)
+    if not idle():
+        return "DEFERRED_ACTIVITY"
+
+    with quiesce.phase("rclone-runtime", "CRITICAL_BLOCKER"):
+        if phase is None:
+            info = trusted(binary)
+            if info.st_nlink != 1 or not info.st_mode & 0o100:
+                raise ValueError("Unexpected prior runtime")
+            install_entry(backup, source=binary)
+            if (not media_healthy(binary) or view.observe(view.read_mountinfo()).state != "ABSENT"
+                    or any(active(unit) for unit in rollout.LEGACY_SERVICES)):
+                return "DEFERRED_MEDIA_TOPOLOGY"
+            if not idle():
+                return "DEFERRED_ACTIVITY"
+            journal._replace_private(receipt, b"switching\n")
+            try:
+                stop_media()
+                install_entry(binary, content=launcher(generation))
+                start_media(generation / "rclone")
+                journal._replace_private(receipt, b"active\n")
+                return "ACTIVE"
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return restore(binary, backup, receipt, stop_gaming)
+        return restore(binary, backup, receipt, stop_gaming)
+
+
+def restore(binary, backup, receipt, stop_gaming):
+    trusted(backup)
+    journal._replace_private(receipt, b"restoring\n")
+    stop_gaming()
+    stop_media()
+    install_entry(binary, source=backup)
+    start_media(binary)
+    journal._replace_private(receipt, b"restored\n")
+    return "ROLLED_BACK"

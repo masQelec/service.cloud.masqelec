@@ -120,7 +120,7 @@ class MountState(Enum):
 
 def observe_mount(mountinfo, *, mode):
     """Classify kernel topology only, without touching content or asserting health."""
-    if (mode not in ("plain", "crypt") or not isinstance(mountinfo, str)
+    if (mode not in ("plain", "crypt", "unified") or not isinstance(mountinfo, str)
             or not mountinfo or len(mountinfo) > 1024 * 1024):
         return MountState.UNKNOWN
     try:
@@ -131,7 +131,8 @@ def observe_mount(mountinfo, *, mode):
         return MountState.ABSENT
     rows = [line.partition(" - ")[0].split() for line in mountinfo.splitlines()]
     targets = [row for row in rows if health._decode(row[4]) == plan.GAMING_ROOT]
-    source = CRYPT_REMOTE if mode == "crypt" else policy.GAMING_REMOTE
+    source = {"plain": policy.GAMING_REMOTE, "crypt": CRYPT_REMOTE,
+              "unified": "users_gaming_1"}[mode]
     if (len(targets) != 1 or "ro" not in targets[0][5].split(",")
             or entry["fstype"] != "fuse.rclone" or entry["fsroot"] != "/"
             or entry["source"] != source + ":"):

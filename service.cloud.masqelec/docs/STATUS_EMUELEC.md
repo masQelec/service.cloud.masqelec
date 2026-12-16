@@ -673,3 +673,34 @@ NOT TESTED en este candidato; admisión combinada BLOCKED hasta acuerdo e
 implementación acreditada. No se modifican binarios, Gaming v1, candidato
 R18 ni montajes físicos en este hito documental. Se conserva
 `CLOUD_RESOURCE_UNVERIFIED`.
+
+## R46-J/K/L · Cloud 2.3.37
+
+- Runtime compartido NG rclone 1.76.1 y fusermount3 3.16.2. Manifiesto
+  idéntico en `21@2c88d2f2` y `lab/gaming-catalog-v2@9cea3663`, SHA256
+  `6f1ebec87aa00d4cbb91459f36a724be5f78f49690c0cd0b4792be382c616c3a`.
+  La descarga NG y la reutilización acreditan ambos hashes. Se reutiliza
+  R46-D/E/F para FUSE, ROM y comparación de las dos cuentas. NE sigue
+  pendiente de homologación física.
+- Mantenimiento con planificador persistente, quiesce, writer fence y
+  exclusión biblioteca/PVR. El cambio usa la ruta común de rclone.
+  El rollback conserva los tokens actuales y las rutas multimedia.
+- Slot 3 independiente con `gaming_1` y `users_gaming_1` en un único
+  `account3.conf`, y bind RO en `/storage/emulators`. Alta inicial y
+  recuperación CLIENT integradas en el mantenimiento. El descriptor de
+  la rama de coordinación fija TLS en la red ZeroTier privada existente.
+  MASTER conserva la renovación del perfil lector y sirve la credencial
+  autenticada. Los mecanismos OAuth multimedia y de recuperación de
+  instalaciones antiguas siguen disponibles.
+- Preflight de solo lectura de MASTER NG realizado. El traspaso del slot
+  de laboratorio, la publicación real del lector y la validación física
+  extremo a extremo del addon 2.3.37 quedan pendientes de la ventana #8.
+  [Instalación, rollback y alta CLIENT](R46_NG_INSTALL.md)
+- La vista mantiene el layout acordado. La presencia del bind no concede
+  admisión de partida ni cambia `CLOUD_RESOURCE_UNVERIFIED`.
+  [Coordinación #8](https://github.com/masQelec/service.cloud.masqelec/issues/8)
+- Validación local en Ubuntu 26.04.1 x86_64. Dirigidas 100/100 PASS con
+  Python 3.10.21 y OpenSSL 3.5.5, incluidos alta sin configuración previa,
+  pin TLS y rollback tras interrupción. Regresión amplia con Python
+  3.14.4, 3190 casos, con las mismas identidades de 50 fallos y 550
+  errores que la base acreditada de 3179 casos.

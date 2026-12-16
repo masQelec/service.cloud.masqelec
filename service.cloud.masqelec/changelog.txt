@@ -1,3 +1,9 @@
+2.3.37
+- Integra el runtime NG rclone 1.76.1 y fusermount3 3.16.2 en mantenimiento protegido, con SHA256 y rollback de binarios.
+- Supervisa el slot 3 GamingCloud y la vista de solo lectura /storage/emulators con account3.conf independiente.
+- Añade alta inicial y recuperación CLIENT mediante la publicación lectora de MASTER en la red ZeroTier privada, con TLS fijado.
+- Mantiene la activación NE pendiente de homologación física.
+
 2.3.36
 - Integra la recuperación protegida de almacenamiento y catálogos STRM independientes de los montajes.
 - Consolida la convergencia PVR y la relectura IPTV cada 60 minutos, con refetch extraordinario dirigido por cambios.

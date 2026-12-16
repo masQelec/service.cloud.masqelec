@@ -30,7 +30,7 @@ class Observation:
     device: str | None = None
 
 
-def observe(raw):
+def observe(raw, *, mode=None):
     """Kernel topology only: no stat/list/open inside a mounted FUSE tree."""
     if not isinstance(raw, str) or not raw or len(raw) > 1024 * 1024:
         return Observation("UNKNOWN")
@@ -52,8 +52,9 @@ def observe(raw):
             return Observation("BLOCKED_TOPOLOGY")
         if not source:
             return Observation("BLOCKED_TOPOLOGY" if alias else "ABSENT")
-        if (gaming_storage.observe_mount(raw, mode="crypt") is not gaming_storage.MountState.ACTIVE
-                or "rw" in source[0][1]):
+        modes = ("crypt", "unified") if mode is None else (mode,)
+        if (all(gaming_storage.observe_mount(raw, mode=item) is not gaming_storage.MountState.ACTIVE
+                for item in modes) or "rw" in source[0][1]):
             return Observation("BLOCKED_TOPOLOGY")
         root = entries[plan.GAMING_ROOT]
         if not alias:
@@ -72,7 +73,7 @@ def read_mountinfo():
         return stream.read(1024 * 1024 + 1)
 
 
-def empty_target(target=Path(VIEW), *, uid=0):
+def empty_target(target=Path(VIEW), *, uid=0, shared=()):
     """Never create, move, empty or hide an existing directory's contents."""
     target = Path(target)
     if not target.is_absolute() or ".." in target.parts:
@@ -80,7 +81,9 @@ def empty_target(target=Path(VIEW), *, uid=0):
     try:
         for path in (*reversed(target.parents), target):
             info = path.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
+            allow_group = path in shared and uid == info.st_gid == 0
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+                    or info.st_mode & (0o002 if allow_group else 0o022)):
                 return False
         with os.scandir(target) as children:
             return next(children, None) is None
@@ -124,7 +127,7 @@ def mutate(action, *, authorized=False, root=quiesce.ROOT, read=read_mountinfo,
     try:
         with quiesce.operation(root, worker="gaming_mount_view", classification="CRITICAL_BLOCKER", fresh=True), \
                 quiesce._lock("gaming-view", fcntl.LOCK_EX | fcntl.LOCK_NB, root):
-            before = observe(read())
+            before = observe(read(), mode="crypt")
             saved = quiesce.read_state(root, STATE)
             owner = context()
             owned = receipt("attached", owner, before)
@@ -158,11 +161,11 @@ def mutate(action, *, authorized=False, root=quiesce.ROOT, read=read_mountinfo,
                     return "BLOCKED_TOPOLOGY"
                 if not check_target():
                     return "BLOCKED_TARGET"
-                if quiesce.closed(root) or observe(read()) != before:
+                if quiesce.closed(root) or observe(read(), mode="crypt") != before:
                     return "BLOCKED_CHANGED"
                 quiesce.write_state(root, STATE, receipt("attaching", owner, before))
                 ok = run("attach")
-                after = observe(read())
+                after = observe(read(), mode="crypt")
                 if (ok and after.state == "VIEW_PRESENT_RO_UNVERIFIED"
                         and after.source == before.source and after.device == before.device):
                     quiesce.write_state(root, STATE, receipt("attached", owner, after))
@@ -176,11 +179,11 @@ def mutate(action, *, authorized=False, root=quiesce.ROOT, read=read_mountinfo,
                 return "ABSENT"
             if before.state != "VIEW_PRESENT_RO_UNVERIFIED" or saved != owned:
                 return "BLOCKED_RECONCILIATION"
-            if quiesce.closed(root) or observe(read()) != before:
+            if quiesce.closed(root) or observe(read(), mode="crypt") != before:
                 return "BLOCKED_CHANGED"
             quiesce.write_state(root, STATE, receipt("detaching", owner, before))
             ok = run("detach")
-            after = observe(read())
+            after = observe(read(), mode="crypt")
             if (ok and after.state == "SLOT_PRESENT" and after.source == before.source
                     and after.device == before.device):
                 quiesce.write_state(root, STATE, IDLE)
