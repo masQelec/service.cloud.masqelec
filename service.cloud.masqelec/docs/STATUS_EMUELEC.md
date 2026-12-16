@@ -604,3 +604,72 @@ por selección. USB-only conserva Gaming v1; catálogo remoto local puede
 mostrarse sin conceder lectura. `CLOUD_RESOURCE_UNVERIFIED` se conserva
 hasta autorización del recurso. ACK y acuerdo de interacción pendientes,
 no declarar integración combinada completa.
+
+## R20 · Primer juego remoto en MASTER NG (2026-12-16)
+
+[ACK bilateral #8](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7782924394).
+EmuELEC `e460e02a8caf73618cb96a7d69c4479fd9f73428` PASS LAB
+(5 nuevas + 6 regresiones, según su ACK). ID definitivo y entrada única,
+USB por UUID; R19 permanece como respaldo. El operador confirma ROMs ya
+preparadas en OneDrive y autoriza preparar el piloto MASTER NG. No ampliar
+lotes ni repetir pruebas acreditadas. Desarrollo en integración; sin
+publicación a CLIENTES ni actualización de ramas estables.
+
+### Propuesta R20 de sesión / recurso (borrador para ACK; no contrato publicado)
+
+- Gaming v1 y sus diez fixtures se mantienen sin cambios. USB-only conserva
+  sus resultados y no depende de OAuth, slot 3 ni catálogo privado.
+- Extensión versionada independiente, negociada explícitamente por ambos
+  extremos: una sesión exclusiva del frontend, una autorización de recurso
+  por juego remoto. Sin extensión compatible, solo USB ejecutable.
+- Cloud conserva el propietario existente, el catálogo firmado y la
+  decisión de disponibilidad/autorización. La extensión debe comprobar
+  sesión vigente, boot, generación y dependencias del título antes de
+  acceder a bytes remotos. EmuELEC conserva ejecución, caché técnica,
+  persistencia, comprobaciones USB y supervisor. No crear un segundo
+  daemon ni duplicar VFS. No adoptar la sesión USB como permiso remoto.
+- La selección dentro de GAMING requiere nueva validación de C05-B;
+  actualmente su preparación exige NORMAL. No reabrir el mantenimiento
+  NORMAL durante una sesión ni relajar el drenaje, los gates PVR o la
+  recuperación. El uso de recursos termina con el juego; la salida del
+  frontend conserva el ciclo RELEASED/NORMAL y recuperación Kodi.
+- La indisponibilidad remota impide lanzar ese juego, no impide USB ni
+  navegación offline cuando el estado es seguro. Estado incierto queda
+  sujeto a la reconciliación existente.
+- Fixtures adicionales propuestos: USB offline sin slot 3; menú combinado
+  con CLOUD indisponible; selección sucesiva USB/CLOUD/USB con autorización
+  válida; recurso y generación no verificados; sesión/boot incompatible;
+  revocación/caída remota y retirada USB; cierre y recuperación. Validar
+  primero con un único título ya preparado, sin ports nuevos. Ninguna
+  implementación definitiva antes de acordar formato y semántica.
+
+### Secuencia mínima de piloto y límites actuales
+
+1. Sincronizar Ubuntu con `feature/gamingcloud-integration` por fast-forward,
+   preservar WIP, fijar ambos HEAD y los hashes del artefacto y respaldo
+   efectivo. Confirmar exclusividad en #8 antes de modificar MASTER NG.
+2. Reutilizar [lector C07/C10](GAMING_READER_PREFLIGHT.md) y el candidato de
+   vista [ya acreditado en LAB](CLOUD_GAMING_ARCHITECTURE.md#14-raíz-común-emulators-y-coordinación-del-catálogo-2026-12-16).
+   Acreditar identidad, concesión lectora y lectura de objeto existente;
+   no copiar credenciales administrativas de Ubuntu ni publicar secretos.
+   Si el perfil lector ya existe, reutilizar su evidencia vigente; si no,
+   obtener la concesión del proveedor antes de activar slot 3.
+3. En NORMAL y sin consumidores, verificar la topología multimedia real,
+   grabaciones, journals y servicios; comprobar destino seguro y vacío.
+   Activar solamente el slot Gaming y su vista RO mediante el candidato
+   existente. Confirmar acceso efectivo del consumidor y preservación de
+   multimedia. VIEW_PRESENT_RO_UNVERIFIED no es READY.
+4. [C12/C13](catalog-v2-draft/README.md#c13--entrega-a-emuelec-y-apertura-del-canal):
+   comprobar consumidor oficial, generación firmada y dependencias reales;
+   EmuELEC fija la generación durante la sesión. Catálogo local y mera
+   presencia de un FUSE no acreditan el recurso.
+5. Tras ACK/validación de la extensión, realizar prueba de un juego remoto,
+   salida, USB y recuperación. Ante fallo, recuperar Kodi y reconciliar;
+   retirar solo la vista propia y slot Gaming si es seguro, restaurar solo
+   código efectivo por hash, sin sobrescribir datos personales u OAuth.
+
+Estado: vista PASS LAB; lector/activación y acceso efectivo MASTER NG
+NOT TESTED en este candidato; admisión combinada BLOCKED hasta acuerdo e
+implementación acreditada. No se modifican binarios, Gaming v1, candidato
+R18 ni montajes físicos en este hito documental. Se conserva
+`CLOUD_RESOURCE_UNVERIFIED`.
