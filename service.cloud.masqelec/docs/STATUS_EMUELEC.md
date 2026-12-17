@@ -823,3 +823,46 @@ R18 ni montajes físicos en este hito documental. Se conserva
   sigue pendiente y la distribución a CLIENTES permanece desactivada.
   MASTER NG queda en 2.3.37 FIX2 como laboratorio permanente. No hubo
   cambios de contrato, de EmuELEC ni de activación en NE.
+
+### Cierre físico y traspaso a EmuELEC
+
+**PASS FÍSICO** de FIX2 en MASTER NG para runtime, FUSE y bind RO, lectura
+de GamingCloud y multimedia, OAuth local y persistencia tras reinicio.
+Se conserva 2.3.37 FIX2 en MASTER. Se reutilizó el SHA256 acreditado de
+Advance Wars 2 [E].gba y se confirmó que ambos registros de montaje
+pertenecen al arranque vigente y que el objeto sigue visible con
+8 388 608 bytes en `/storage/emulators/roms/gba/`.
+
+**Ejecución en MASTER pendiente de admisión.** El controlador instalado
+respondió `LOCAL, USB` a `capabilities` en NORMAL. Una petición
+diagnóstica `prepare_gaming` con fuente `CLOUD` devolvió
+`BLOCKED/CLOUD_RESOURCE_UNVERIFIED` y dejó la sesión intacta. MASTER no
+tiene una generación Gaming de confianza activa y el inventario del
+manifiesto de laboratorio `lab/gaming-catalog-v2@9cea3663` contiene
+solo `ports`, con `key_id=synthetic-publisher`. Falta el descriptor
+GBA autenticado con identidad, ruta, tamaño, SHA256 y dependencias, y
+vincular la selección verificada al gate actual. El PASS de lectura
+física permite fijar esos datos para el piloto, pero la admisión
+criptográfica y de sesión sigue pendiente.
+
+**Traspaso en #8.** Validar con EmuELEC un único título y el cierre
+`RELEASED/NORMAL` mediante el controlador Gaming v1 vigente, tras
+acordar una ruta de admisión CLOUD compatible y verificar el descriptor
+con la clave de confianza correspondiente. EmuELEC debe confirmar el
+lanzador y las dependencias del título antes de coordinar una sola
+ventana física. Los permisos de ejecución se limitan a ese recurso y
+esa sesión de MASTER. La distribución OAuth a CLIENTES es independiente
+y permanece desactivada hasta acreditar el permiso lector efectivo.
+
+**Reintento heredado de FIX1.** En el primer ciclo de FIX2,
+`rclone_runtime` registró `DEFERRED_WRITER_BUSY` con 900 segundos de
+espera heredada. Bajo los locks del planificador, el operador rearmó
+solo esa tarea, poniendo `failures=0`, `delay=0` y `next` en el
+instante actual. El ciclo siguiente siguió sujeto a los gates y llegó a
+aplazarse por mantenimiento. Tras reiniciar, slot y bind se recrearon
+sin intervención. La clave actual del trabajo usa la versión del addon
+y `runtime.REF`. FIX1 y FIX2 compartían ambos valores. Para futuras
+actualizaciones conviene añadir la identidad del candidato a la clave
+de ese trabajo, conservando el backoff para reintentos del mismo
+candidato. La corrección es de planificación y no requiere tocar el
+contrato ni intervenir en MASTER en este cierre.
