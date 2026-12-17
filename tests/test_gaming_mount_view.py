@@ -125,8 +125,47 @@ class ViewTests(unittest.TestCase):
             self.assertFalse(view.empty_target())
         for mode, uid in ((stat.S_IFLNK | 0o777, 0), (stat.S_IFDIR | 0o777, 0),
                           (stat.S_IFDIR | 0o755, 1000)):
-            with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=mode, st_uid=uid)):
+            with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=0)):
                 self.assertFalse(view.empty_target())
+
+    def test_coreelec_root_exception_is_scoped_and_requires_read_only(self):
+        target = Path(view.VIEW)
+        root = Path("/")
+        ro_root = row(22, "7:0", "/", kind="squashfs", source="/dev/loop0")
+        normal = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_uid=0, st_gid=0)
+
+        def allowed(raw=ro_root + BASE, *, flags=os.ST_RDONLY, path=root,
+                    mode=stat.S_IFDIR | 0o775, uid=0, gid=0, nonempty=False, target=target):
+            unusual = SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)
+            with (patch.object(view, "read_mountinfo", return_value=raw),
+                  patch.object(Path, "lstat", autospec=True,
+                               side_effect=lambda file: unusual if file == path else normal),
+                  patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=flags)),
+                  patch.object(os, "scandir") as scan):
+                scan.return_value.__enter__.return_value = iter((1,) if nonempty else ())
+                return view.empty_target(target)
+
+        self.assertTrue(allowed())
+        self.assertTrue(allowed(target=Path(plan.GAMING_ROOT)))
+        for kwargs in (
+            {"flags": 0},
+            {"raw": ro_root.replace(" / / ro ", " / / rw ") + BASE},
+            {"raw": ro_root.replace("/dev/loop0 ro", "/dev/loop0 rw") + BASE},
+            {"raw": BASE},
+            {"raw": ro_root + ro_root + BASE},
+            {"raw": "truncated"},
+            {"mode": stat.S_IFDIR | 0o777},
+            {"mode": stat.S_IFLNK | 0o775},
+            {"gid": 1000},
+            {"uid": 1000},
+            {"path": Path("/storage")},
+            {"path": target},
+            {"raw": ro_root + BASE + ALIAS},
+            {"raw": ro_root + BASE + row(41, "0:41", view.VIEW + "/foreign")},
+            {"nonempty": True},
+        ):
+            with self.subTest(**kwargs):
+                self.assertFalse(allowed(**kwargs))
 
     def test_internal_observation_does_not_change_media_health(self):
         mountinfo = self.root / "mountinfo"

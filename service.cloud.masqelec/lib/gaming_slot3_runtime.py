@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -111,26 +112,46 @@ def ensure_units():
     runtime.systemctl("daemon-reload")
 
 
-def mount_receipt(target):
-    raw = view.read_mountinfo()
-    entries = health.mount_entries(raw)
-    rows = [line.partition(" - ")[0].split() for line in raw.splitlines()]
-    targets = [row for row in rows if health._decode(row[4]) == target]
-    if not targets:
-        return None
-    if (len(targets) != 1 or any(health._decode(row[4]).startswith(target + "/") for row in rows)
-            or entries[target]["source"] != CRYPT + ":" or entries[target]["fsroot"] != "/"
-            or entries[target]["fstype"] != "fuse.rclone"
-            or "ro" not in targets[0][5].split(",")):
-        raise ValueError("Unexpected Gaming mount identity")
-    return {**view.identity(), "id": targets[0][0], "device": entries[target]["device"]}
-
-
 def receipt_path(target):
-    return PROFILE / ("root-mount" if target == plan.GAMING_ROOT else "view-mount")
+    if target == plan.GAMING_ROOT:
+        return PROFILE / "root-mount"
+    if target == view.VIEW:
+        return PROFILE / "view-mount"
+    raise ValueError("Unexpected Gaming mount target")
+
+
+def mount_receipt(target):
+    receipt_path(target)
+    raw = view.read_mountinfo()
+    if not raw or len(raw) > 1024 * 1024:
+        raise ValueError("Gaming mount inventory unavailable")
+    entries = health.mount_entries(raw)
+    if any(path.startswith(target + "/") for path in entries):
+        raise ValueError("Unexpected nested Gaming mount")
+    if target not in entries:
+        return None
+    rows = (line.partition(" - ")[0].split() for line in raw.splitlines())
+    targets = [row for row in rows if health._decode(row[4]) == target]
+    entry = entries[target]
+    if (len(targets) != 1 or entry["source"] != CRYPT + ":" or entry["fsroot"] != "/"
+            or entry["fstype"] != "fuse.rclone" or not view._readonly(targets[0][5])
+            or not targets[0][0].isascii() or not targets[0][0].isdecimal()
+            or not re.fullmatch(r"[0-9]+:[0-9]+", entry["device"])):
+        raise ValueError("Unexpected Gaming mount identity")
+    return {**view.identity(), "id": targets[0][0], "device": entry["device"]}
+
+
+def owns_mount(target, actual):
+    if actual is None:
+        return False
+    try:
+        return actual == json.loads(gaming_storage.read_private(receipt_path(target)))
+    except FileNotFoundError:
+        return False
 
 
 def mark_mount(target):
+    runtime.trusted(PROFILE, directory=True, private=True)
     record = mount_receipt(target)
     if record is None:
         raise RuntimeError("Gaming mount disappeared")
@@ -141,14 +162,17 @@ def clean_mount(target):
     path = receipt_path(target)
     actual = mount_receipt(target)
     if actual is not None:
-        saved = json.loads(gaming_storage.read_private(path))
-        if actual != saved:
+        if not owns_mount(target, actual):
             raise ValueError("Gaming mount is not owned by this service")
         result = quiesce.run_child(["/bin/umount", target], stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, timeout=15)
         if result.returncode or mount_receipt(target) is not None:
             raise RuntimeError("Gaming unmount failed")
-    path.unlink(missing_ok=True)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    journal._sync(path.parent)
 
 
 def stop():
@@ -235,6 +259,8 @@ def tick(role, idle, link_available):
     bind_running = runtime.active(runtime.GAMING_BIND)
     topology_before = topology()
     if topology_before == "VIEW_PRESENT_RO_UNVERIFIED" and mount_running and bind_running:
+        if not all(owns_mount(target, mount_receipt(target)) for target in (plan.GAMING_ROOT, view.VIEW)):
+            return "BLOCKED_GAMING_TOPOLOGY"
         if not link_available():
             return "DEFERRED_GAMING_NETWORK"
         if mounted_read():
@@ -250,7 +276,7 @@ def tick(role, idle, link_available):
         if not idle():
             return "DEFERRED_ACTIVITY"
         runtime.systemctl("start", runtime.GAMING_BIND)
-        return "GAMING_VIEW_RO"
+        return "GAMING_VIEW_RO" if topology() == "VIEW_PRESENT_RO_UNVERIFIED" else "BLOCKED_GAMING_TOPOLOGY"
     elif topology_before != "ABSENT" or mount_running or bind_running:
         if mount_running or not any(receipt_path(target).exists()
                                     for target in (view.VIEW, plan.GAMING_ROOT)):
@@ -313,16 +339,19 @@ def unit_action(action):
             or quiesce.closed(quiesce.ROOT)):
         raise PermissionError("Gaming activation unavailable")
     if action == "bind":
-        if topology() != "SLOT_PRESENT" or not view.empty_target():
+        if (topology() != "SLOT_PRESENT" or not view.empty_target()
+                or not owns_mount(plan.GAMING_ROOT, mount_receipt(plan.GAMING_ROOT))):
             raise ValueError("Gaming view target unavailable")
         if not view.invoke("attach"):
             raise RuntimeError("Gaming view mount failed")
+        attached = view.observe(view.read_mountinfo(), mode="unified")
+        if attached.state != "VIEW_PRESENT_RO_UNVERIFIED":
+            raise RuntimeError("Gaming view failed topology verification")
         try:
-            if topology() != "VIEW_PRESENT_RO_UNVERIFIED":
-                raise RuntimeError("Gaming view is not read-only")
             mark_mount(view.VIEW)
         except (OSError, ValueError, RuntimeError):
-            view.invoke("detach")
+            if view.observe(view.read_mountinfo(), mode="unified") == attached:
+                view.invoke("detach")
             raise
         return
     if action != "mount" or topology() != "ABSENT" or not view.empty_target(Path(plan.GAMING_ROOT),

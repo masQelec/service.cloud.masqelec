@@ -73,21 +73,48 @@ def read_mountinfo():
         return stream.read(1024 * 1024 + 1)
 
 
+def _readonly(options):
+    flags = options.split(",")
+    return "ro" in flags and "rw" not in flags
+
+
 def empty_target(target=Path(VIEW), *, uid=0, shared=()):
     """Never create, move, empty or hide an existing directory's contents."""
     target = Path(target)
-    if not target.is_absolute() or ".." in target.parts:
+    root = Path("/")
+    if target.anchor != "/" or target == root or ".." in target.parts:
         return False
     try:
+        raw = read_mountinfo()
+        if not raw or len(raw) > 1024 * 1024:
+            return False
+        entries = health.mount_entries(raw)
+        destination = str(target)
+        if any(path == destination or path.startswith(destination + "/") for path in entries):
+            return False
         for path in (*reversed(target.parents), target):
             info = path.lstat()
-            allow_group = path in shared and uid == info.st_gid == 0
-            if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
-                    or info.st_mode & (0o002 if allow_group else 0o022)):
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+                return False
+            if not info.st_mode & 0o022:
+                continue
+            if path == root:
+                # The CoreELEC image has a root:root 0775 root directory.
+                # Require the visible mount and its filesystem to be read-only.
+                rows = [(left.split(), right.split())
+                        for left, _, right in (line.partition(" - ") for line in raw.splitlines())
+                        if health._decode(left.split()[4]) == "/"]
+                if (uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o775
+                        or len(rows) != 1 or not _readonly(rows[0][0][5])
+                        or not _readonly(rows[0][1][2])
+                        or not os.statvfs(root).f_flag & os.ST_RDONLY):
+                    return False
+            elif (path == target or path not in shared or uid != 0
+                  or info.st_gid != 0 or info.st_mode & 0o002):
                 return False
         with os.scandir(target) as children:
             return next(children, None) is None
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 

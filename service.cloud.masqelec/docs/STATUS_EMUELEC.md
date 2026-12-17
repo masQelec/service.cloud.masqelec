@@ -774,3 +774,26 @@ R18 ni montajes físicos en este hito documental. Se conserva
   Tvheadend activos, dos FUSE y cuatro bind. Los tres archivos OAuth
   conservan la generación renovada. El boot y el build de firmware
   permanecen iguales. El candidato queda reservado al laboratorio NG.
+
+### R46-M-FIX2 · compatibilidad de destinos CoreELEC
+
+- Candidato Cloud 2.3.37 sobre `51db1dc`. `empty_target` admite el
+  ancestro `/` root:root y 0775 solo cuando su montaje y filesystem
+  figuran RO en `mountinfo` y `statvfs` confirma solo lectura.
+  Propietario, enlaces, permisos de los demás componentes, montajes
+  ajenos y directorios no vacíos conservan sus comprobaciones.
+- El slot exige coincidencia de los registros privados con el arranque,
+  namespace, ID y dispositivo antes de reconocer los montajes como
+  gestionados. La limpieza rechaza inventarios ambiguos y sincroniza
+  el borrado del registro después del desmontaje.
+- 121 pruebas dirigidas PASS en Ubuntu x86_64 con Python 3.10.21.
+  Preflight en MASTER NG con su Python 3.11.9. Ambos destinos vacíos
+  pasan con el `/` real, los perfiles locales pasan la validación y
+  `systemd-analyze verify` acepta ambas unidades en staging. La
+  persistencia de registros se ensayó con una entrada simulada sobre
+  almacenamiento privado real.
+- Se reutilizan los PASS físicos R46-M de runtime, multimedia, OAuth y
+  rollback. Cloud 2.3.36.3 sigue operativo en MASTER. Los arranques
+  reales FUSE y bind, lectura de GamingCloud y persistencia tras reinicio
+  quedan para el traspaso físico autorizado de FIX2. La distribución OAuth
+  sigue bloqueada hasta acreditar el permiso lector efectivo.
