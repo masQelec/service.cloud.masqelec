@@ -797,3 +797,29 @@ R18 ni montajes físicos en este hito documental. Se conserva
   reales FUSE y bind, lectura de GamingCloud y persistencia tras reinicio
   quedan para el traspaso físico autorizado de FIX2. La distribución OAuth
   sigue bloqueada hasta acreditar el permiso lector efectivo.
+
+### R46-M-FIX2 · piloto físico MASTER NG
+
+- Cloud 2.3.37 instalado desde `cdbe0be3513776d2d147009970542c999f647b08`.
+  SHA256 del ZIP `f3e7c5d11047d4865c62aa625bd54215020e6bf4590084c20e99009c0161db1d`.
+  Los 285 archivos instalados coinciden con el artefacto autorizado.
+  El mantenimiento activó rclone 1.76.1 y fusermount3 3.16.2. Se reutilizó
+  la generación NG ya descargada de FIX1, con hashes del manifiesto
+  verificados. El rollback previo se archivó y se conservó el addon 2.3.36.3.
+- Antes del reinicio se verificaron tres FUSE y cinco bind RO, con tres
+  procesos de montaje distintos. Slot 3 en `/storage/.mnt/cloud/3` y bind
+  GamingCloud en `/storage/emulators`. Pasaron las lecturas en `roms`,
+  `bios`, `ports`, `ports_scripts` y en ambas cuentas multimedia.
+  Advance Wars 2 [E].gba, 8 388 608 bytes, coincidió con el SHA256 acreditado
+  en Ubuntu `47f63f36e4a4d33fc19c3b534984f0975736591d99c05904c8d4b1aa8993ecd3`.
+- **PASS tras reinicio controlado.** En el nuevo boot, la misma generación
+  de ejecutables se mantuvo activa y Cloud Mantenimiento recreó slot 3 y
+  el bind automáticamente. Se verificaron los tres FUSE, cinco bind RO,
+  tres procesos sin duplicados, registros del nuevo boot y lecturas de
+  GamingCloud y ambas cuentas multimedia. Kodi y Tvheadend respondieron
+  a las comprobaciones. El build de firmware se mantuvo.
+- La renovación OAuth de las tres cuentas se observó antes del reinicio
+  y sus generaciones se conservaron al volver. El alcance lector efectivo
+  sigue pendiente y la distribución a CLIENTES permanece desactivada.
+  MASTER NG queda en 2.3.37 FIX2 como laboratorio permanente. No hubo
+  cambios de contrato, de EmuELEC ni de activación en NE.
