@@ -704,3 +704,24 @@ R18 ni montajes físicos en este hito documental. Se conserva
   pin TLS y rollback tras interrupción. Regresión amplia con Python
   3.14.4, 3190 casos, con las mismas identidades de 50 fallos y 550
   errores que la base acreditada de 3179 casos.
+
+## R46-M · preflight físico MASTER NG (2026-12-17)
+
+- Candidato `0a6051a67cd1550916906df3f5b165201889d0ec` preparado en la
+  caché privada de MASTER NG. SHA256 del ZIP
+  `322a3b63fe94c66f65685cac82587efa66c00990b33e7c23131b0d01b75e389e`
+  e integridad comprobados en origen y destino. Kodi y Tvheadend dieron
+  actividad IDLE, la sesión estaba NORMAL y el registro de tareas Kodi
+  estaba vacío.
+- **Bloqueado en la verificación previa del candidato.** En el ZIP
+  extraído, `service.py:816` invoca `quiesce.has_kodi_jobs()`.
+  En el propio MASTER, Python 3.11.9 reprodujo
+  `TypeError: has_kodi_jobs() missing 1 required positional argument: 'root'`.
+  El error impide que la rutina supere la puerta de actividad cuando
+  intenta activar el runtime o empezar el slot 3.
+- Se detuvo el procedimiento antes del traspaso. Cloud 2.3.36.3 sigue
+  efectivo y Kodi, ambos servicios multimedia y Tvheadend siguen activos.
+  Los marcadores NG siguen ausentes. El corte, la comprobación de montajes,
+  las lecturas, el SHA256 de Advance Wars 2 y la persistencia tras reinicio
+  requieren un candidato corregido. La publicación lectora sigue bloqueada
+  hasta acreditar el permiso efectivo.
