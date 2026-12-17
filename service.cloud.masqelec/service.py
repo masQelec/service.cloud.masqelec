@@ -808,20 +808,28 @@ def _rclone_v2_autostart_worker():
 def _rclone_runtime_worker(monitor):
     from lib import firmware_activity, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
     from lib import tvheadend_activity
-    from lib.update_pvr import _tvh_api_get_json
+    from lib.pvr_http import _tvh_api_get_json
 
     runtime = rclone_runtime_update
 
+    def kodi_idle():
+        return (
+            not monitor.abortRequested()
+            and not quiesce.closed(quiesce.ROOT)
+            and not quiesce.has_kodi_jobs(quiesce.ROOT)
+            and cloud_daemon.operating_mode(quiesce.ROOT, _schedule.boot) == "NORMAL"
+            and _catalog_apply_idle()
+        )
+
     def idle():
-        if (monitor.abortRequested() or quiesce.closed(quiesce.ROOT) or quiesce.has_kodi_jobs()
-                or cloud_daemon.operating_mode(quiesce.ROOT, _schedule.boot) != "NORMAL"
-                or not _catalog_apply_idle()):
-            return False
-        return (tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed
-                and _catalog_apply_idle() and not quiesce.closed(quiesce.ROOT))
+        return (
+            kodi_idle()
+            and tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed is True
+            and kodi_idle()
+        )
 
     def cycle():
-        status = "DEFERRED_WRITER_BUSY"
+        status = "DEFERRED_MAINTENANCE"
 
         def operate():
             nonlocal status
@@ -841,7 +849,9 @@ def _rclone_runtime_worker(monitor):
         try:
             with firmware_activity.maintenance_exclusion(_LIBRARY_LOCK, _PVR_LOCK) as admission:
                 if admission.allowed:
-                    _serialized_storage_worker(operate)
+                    dispatch = _serialized_storage_worker(operate)
+                    if dispatch != "EXECUTED":
+                        status = dispatch
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
             gaming_slot3_sync.close()
             status = "BLOCKED_RUNTIME_MAINTENANCE"
@@ -852,6 +862,10 @@ def _rclone_runtime_worker(monitor):
         return True
 
     if _schedule is not None and runtime.qualified_ng():
+        if _schedule.path is None:
+            log_utils.state("rclone-runtime", "Mantenimiento rclone NG [BLOCKED_SCHEDULER]",
+                            "WARNING", module="RCLONE")
+            return
         _plan("rclone_runtime", 300, runtime.REF, cycle, cooldown=0, independent=True,
               once_per_boot=True)
 

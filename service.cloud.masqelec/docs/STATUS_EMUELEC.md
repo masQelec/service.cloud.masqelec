@@ -725,3 +725,23 @@ R18 ni montajes físicos en este hito documental. Se conserva
   las lecturas, el SHA256 de Advance Wars 2 y la persistencia tras reinicio
   requieren un candidato corregido. La publicación lectora sigue bloqueada
   hasta acreditar el permiso efectivo.
+
+### R46-M-FIX1 · candidato de laboratorio Cloud 2.3.37
+
+- La comprobación de trabajos Kodi recibe `quiesce.ROOT`. El worker
+  revalida reproducción, escaneos, modo de sesión y quiesce después de
+  consultar la actividad de Tvheadend. La falta de un planificador
+  persistente bloquea la operación.
+- Auditoría de las llamadas introducidas en R46 contra las firmas del
+  addon y revisión de las interfaces Kodi, systemd y del sistema.
+  116 pruebas dirigidas PASS en Ubuntu x86_64 con Python 3.10.21,
+  incluidas 16 que ejecutan el worker real con planificador, writer fence,
+  quiesce y validación de actividad. Cubren reposo, reproducción, escaneo,
+  grabación actual y prevista, partida activa, contención, recuperación
+  previa e incertidumbre en las comprobaciones.
+- Preflight en MASTER NG con Python 3.11.9, Kodi y Tvheadend activos.
+  El candidato 2.3.37 alcanzó el límite protegido justo antes de detener
+  unidades systemd. La prueba usó un directorio aislado para journal y
+  locks y reutilizó la acreditación previa de los binarios. El addon
+  efectivo 2.3.36.3 y su runtime siguen operativos. La instalación física
+  de FIX1 queda pendiente de autorización expresa de su hash.
