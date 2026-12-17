@@ -745,3 +745,32 @@ R18 ni montajes físicos en este hito documental. Se conserva
   locks y reutilizó la acreditación previa de los binarios. El addon
   efectivo 2.3.36.3 y su runtime siguen operativos. La instalación física
   de FIX1 queda pendiente de autorización expresa de su hash.
+
+### R46-M · piloto físico de FIX1 en MASTER NG (2026-12-17)
+
+- Instalación física de Cloud 2.3.37 FIX1 desde
+  `2aa9d338843648143429cf62af39554ab3666501`, ZIP SHA256
+  `eefc847a6b8aab91a2d05647fa00e95928bc979e6e3d33c631c80130accfa216`.
+  Integridad verificada en MASTER y los 285 archivos instalados cotejados
+  con el ZIP. Cloud Mantenimiento instaló rclone 1.76.1 y fusermount3
+  3.16.2. Ambos SHA256 coincidieron con el manifiesto NG.
+- PASS multimedia en el runtime nuevo. Dos FUSE y cuatro bind RO, dos
+  procesos de montaje sin duplicados y lectura directa de 65 536 bytes
+  por cuenta. Se observó renovación de OAuth de las tres cuentas mediante
+  el uso local. La autorización lectora efectiva de GamingCloud sigue
+  pendiente y su publicación continúa bloqueada.
+- **FAIL GamingCloud.** Mantenimiento registró `BLOCKED_GAMING_TARGET`.
+  En esta imagen NG, el ancestro `/` pertenece a root:root, tiene modo
+  0775 y está montado RO. La validación `empty_target` rechaza el bit de
+  escritura de grupo en ese ancestro. Los dos destinos estaban vacíos
+  con permisos 0755. Quedan pendientes el tercer FUSE y el quinto bind,
+  la lectura y comparación de Advance Wars 2 desde MASTER y la
+  persistencia de 2.3.37 tras reinicio.
+- **Rollback PASS.** Se solicitó por marcador NG. Tras terminar el escaneo
+  Kodi en curso, la transacción existente completó el rollback con Kodi
+  detenido, writer fence y consulta real de Tvheadend en IDLE. Se verificó
+  el estado `restored`, el SHA256 del ejecutable recuperado contra su
+  respaldo y el arranque de Cloud 2.3.36.3 con rclone 1.52.2, Kodi y
+  Tvheadend activos, dos FUSE y cuatro bind. Los tres archivos OAuth
+  conservan la generación renovada. El boot y el build de firmware
+  permanecen iguales. El candidato queda reservado al laboratorio NG.
