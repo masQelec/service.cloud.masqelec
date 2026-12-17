@@ -866,3 +866,51 @@ actualizaciones conviene añadir la identidad del candidato a la clave
 de ese trabajo, conservando el backoff para reintentos del mismo
 candidato. La corrección es de planificación y no requiere tocar el
 contrato ni intervenir en MASTER en este cierre.
+
+## R47 · Advance Wars 2 firmado y preparado para admisión en MASTER NG
+
+- **Catálogo de laboratorio publicado.** `lab/gaming-catalog-v2` en
+  `596b80907f9c631326346d37ad1219e88357a21c`, revisión 2, generación
+  `560a01053c0b9680e1cbce897d5ff547b934c90f1c032373135a0233fa23fc4d`.
+  Se conservó el paquete Ports autenticado de C12. La entrada GBA
+  `advance-wars-2-e` selecciona exactamente `advance-wars-2-e-gba`.
+  El descriptor es `REMOTE_READ`, 8 388 608 bytes, 32 bloques de 256 KiB,
+  ruta `roms/gba/Advance Wars 2 [E].gba`, SHA256
+  `47f63f36e4a4d33fc19c3b534984f0975736591d99c05904c8d4b1aa8993ecd3`.
+  Se acreditaron los bloques nuevos sobre la vista RO con ambos registros
+  vigentes en MASTER, usando como referencia el PASS R46. El ZIP de
+  catálogo contiene metadatos de un título y no incluye la ROM.
+- **Confianza C12/C13.** La clave C12 anterior era sintética y temporal.
+  La nueva firma Ed25519 usa `r47-master-ng-lab`, exclusiva del piloto.
+  SHA256 del PEM público
+  `4c1566b8a16ffe5c29ae258b90fd45da579ef313340b726194529d8546f7d504`.
+  La clave privada permanece fuera del daemon y de GitHub. Pasaron la
+  relectura C12 del commit publicado y la activación del catálogo en un
+  perfil aislado de MASTER con Cloud 2.3.37 FIX2, Python 3.11.9 ARM de
+  32 bits y jsonschema 4.19.2 bajo el directorio de prueba. La nueva
+  clave aún no está fijada en el consumidor efectivo.
+- **Preparación C15-B1 física aislada PASS.** Se ejecutó
+  `DaemonRangeAdapter.prepare_v1` con el catálogo autenticado, recurso
+  exacto, boot, sesión y generación. Se verificó el bloque inicial,
+  se rechazó un ID distinto y se liberó la preparación. El controlador
+  v1 efectivo devuelve `CLOUD_RESOURCE_UNVERIFIED` con el ID real.
+  `reserve_v1` sigue restringido a topología aislada y excluye
+  `/storage`. La proyección de rangos y el ciclo de ejecución real
+  quedan pendientes del acuerdo bilateral. El perfil efectivo, el
+  controlador y la sesión real se conservan.
+- **Autorización que se prepara para el piloto.** MASTER NG únicamente,
+  generación y clave fijadas arriba, título y recurso únicos. EmuELEC
+  debe confirmar RetroArch y mGBA, sus hashes y el cierre de dependencias
+  del perfil. Ambos binarios pasan la comprobación ELF NG local. El
+  descriptor actual no declara BIOS externa. Antes de autorizar hay que
+  confirmar el perfil elegido y la ruta de apertura verificada para el
+  núcleo, con vínculo a boot, sesión y generación, protección de
+  reproducción y grabaciones, cancelación segura y salida
+  `RELEASED/NORMAL`. La proyección candidata actual requiere
+  `pyfuse3` y `trio`, ausentes en el Python efectivo de MASTER.
+  El ACK y la autorización de una única ventana física se coordinan en #8.
+- El montaje RO permanece operativo con 2.3.37 FIX2. La distribución
+  OAuth a CLIENTES sigue desactivada e independiente de la autorización
+  de ejecución en MASTER. Se conserva pendiente identificar el
+  candidato en la clave de `rclone_runtime`, para reiniciar el backoff
+  solo al cambiar de candidato.
