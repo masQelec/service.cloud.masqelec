@@ -914,3 +914,66 @@ contrato ni intervenir en MASTER en este cierre.
   de ejecución en MASTER. Se conserva pendiente identificar el
   candidato en la clave de `rclone_runtime`, para reiniciar el backoff
   solo al cambiar de candidato.
+
+## R48 · catálogo C13 y preparación local de ROMs
+
+- [ACK y propuesta R22 de EmuELEC](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7844059504).
+  Para el piloto se acuerda evaluar la preparación puntual en disco
+  con mGBA y el lanzador vigente. El descriptor firmado debe declarar
+  `LOCAL_PREPARATION` de forma expresa. R47 conserva `REMOTE_READ`
+  y el montaje RO de 2.3.37 FIX2 sigue activo. El permiso de ejecución
+  MASTER y la distribución OAuth a CLIENTES siguen separados.
+- **C13 aislado PASS en MASTER NG.** Se comprobó el PEM de
+  `r47-master-ng-lab` contra SHA256
+  `4c1566b8a16ffe5c29ae258b90fd45da579ef313340b726194529d8546f7d504`.
+  El adaptador EmuELEC `stage_available` de `e460e02` abrió
+  `CloudFrontend` sobre el catálogo autenticado de R47 y activó el alias
+  aislado para la generación
+  `560a01053c0b9680e1cbce897d5ff547b934c90f1c032373135a0233fa23fc4d`.
+  Se comprobó el marcador de Advance Wars 2 con los motores desactivados.
+  Se reutilizaron el catálogo y las dependencias de la prueba R47
+  (Python 3.11.9 ARM, jsonschema 4.19.2). El supervisor efectivo carece
+  de esa conexión y la fijación de la clave quedó circunscrita al perfil
+  aislado.
+- **Preparación Cloud candidata.** Reutiliza `prepare_catalog_launch`
+  y `GamingCache`. La vista preparada de v2 liga recursos, boot,
+  sesión y generación en el registro persistente. El modo de preparación
+  local exige la clausura exacta de hasta 16 IDs de v1, estrategias
+  firmadas compatibles, límite de bytes y de concurrencia. Admite ROMs,
+  discos, sus archivos laterales y BIOS técnicas verificadas. Rechaza
+  Ports, `REMOTE_READ` y `FULL_LOCAL_FALLBACK` en ese modo. Conserva
+  el presupuesto de disco, deduplicación y pins existentes. 11 pruebas
+  dirigidas PASS en Ubuntu con Python 3.14.4, incluidos discos múltiples,
+  rechazo de recursos no autorizados y colisión de generación.
+- **Coste y alternativas.** La preparación local permite verificar por
+  streaming y reutilizar objetos por hash. Demanda disco por los
+  objetos que falten y una lectura íntegra antes de admitirlos. Superar
+  el límite bloquea ese lanzamiento. Un `memfd` sellado desplaza el
+  tamaño del recurso a RAM y todavía exige una entrega de descriptores
+  compatible con el núcleo. `fs-verity` protege archivos locales
+  mediante un árbol de verificación, pero requiere habilitación en el
+  filesystem y una vinculación autenticada del digest. No se acreditó
+  ese soporte en el NG efectivo.
+  [memfd en Linux](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+  [fs-verity del kernel](https://docs.kernel.org/filesystems/fsverity.html)
+- Para ROMs cuya preparación completa exceda el presupuesto, se
+  conserva la opción de una proyección por rangos. Integrar un
+  transporte de bloques autenticados exige acreditar cómo el motor
+  consume cada lectura. Una proyección POSIX con libfuse en C elimina
+  las dependencias Python, pero añade un componente nativo y debe
+  conservar los límites, errores y recuperación del proyector actual.
+  El bind rclone sigue siendo el origen y por sí mismo no autentica
+  cada bloque consumido por el motor.
+  [Modelo FUSE del kernel](https://docs.kernel.org/filesystems/fuse/fuse.html)
+- **Condiciones de la ventana conjunta.** Fijar primero la clave en el
+  consumidor efectivo y una generación con autorización explícita de
+  preparación local para el título piloto. Preparar la clausura en NORMAL
+  antes de drenar, vincularla a la reserva del mismo boot, sesión y
+  generación y revalidarla antes de READY y CONFIRMED. Demostrar con el
+  `DynamicUser` real que el lanzador accede solo a la entrada verificada
+  y puede mantener SRAM y savestates en su workspace existente. Verificar
+  salida del motor y cierre de su cgroup antes de soltar los pins, luego
+  recuperar Kodi y comprobar `RELEASED/NORMAL` con multimedia preservados.
+  Faltan el enlace efectivo del consumidor y el supervisor, el acuerdo
+  del traspaso de la vista privada y la autorización conjunta. El
+  controlador efectivo mantiene `CLOUD_RESOURCE_UNVERIFIED`.

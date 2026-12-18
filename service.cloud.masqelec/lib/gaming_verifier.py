@@ -81,14 +81,27 @@ def prepare_cloud(catalog, cache, fetch, *, boot, session, system, game_id, reso
 
 
 def prepare_catalog_launch(catalog, cache, fetch, *, budget, boot, session, generation, system, game_id,
-                           resource_ids=None):
+                           resource_ids=None, local_preparation=False):
     """Prepare a v2 LAB launch without altering gaming-v1 or starting an engine."""
     if not isinstance(generation, str) or not SHA256.fullmatch(generation) or not budget.slots.acquire(blocking=False):
         raise ValueError(REASON)
     try:
+        if local_preparation and resource_ids is None:
+            raise ValueError(REASON)
+        max_files = min(budget.max_files, V1_MAX_RESOURCES) if local_preparation else budget.max_files
         launch, descriptors, primary, resources = _selection(
             catalog, boot=boot, session=session, system=system, game_id=game_id,
-            resource_ids=resource_ids, max_files=budget.max_files, generation=generation)
+            resource_ids=resource_ids, max_files=max_files, generation=generation)
+        if local_preparation:
+            if "port_script" in launch:
+                raise ValueError(REASON)
+            for key in launch_resource_ids(launch):
+                item = descriptors[key]
+                strategy = item.get("strategy")
+                permitted = strategy == "LOCAL_PREPARATION" or (
+                    item["kind"] == "bios" and strategy == "LOCAL_TECHNICAL")
+                if item["kind"] not in ("rom", "disc", "disc_file", "bios") or not permitted:
+                    raise ValueError(REASON)
         if sum(item.size for item in resources) > budget.max_bytes:
             raise ValueError(REASON)
         discs = tuple(descriptors[key]["path"] for key in launch.get("discs", ()))
@@ -98,7 +111,8 @@ def prepare_catalog_launch(catalog, cache, fetch, *, budget, boot, session, gene
         if (any(Path(path).suffix.lower() not in SELF_CONTAINED | DESCRIPTORS for path in discs)
                 or not port and Path(primary_path).suffix.lower() == ".m3u"):
             raise ValueError(REASON)
-        view = cache.prepare(boot, session, resources, fetch, discs=discs, descriptors=verified_descriptors)
+        view = cache.prepare(boot, session, resources, fetch, discs=discs,
+                             descriptors=verified_descriptors, generation=generation)
         return VerifiedResources(boot, session, view, DISC_PLAYLIST if discs else primary_path, port, generation)
     finally:
         budget.slots.release()

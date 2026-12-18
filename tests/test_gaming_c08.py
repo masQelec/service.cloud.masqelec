@@ -47,10 +47,10 @@ class DiscTests(unittest.TestCase):
         self.fetch = Mock(side_effect=lambda path: [self.payloads[path]])
         self.args = dict(boot=LIBRARY, session="disc-test", system="psx", game_id="game")
 
-    def prepare(self):
+    def prepare(self, generation="1" * 64, **options):
         return prepare_catalog_launch(self.catalog, self.cache, self.fetch,
                                       budget=LaunchBudget(max_files=12, max_bytes=1024, max_concurrent=1),
-                                      generation="1" * 64, **self.args)
+                                      generation=generation, **self.args, **options)
 
     def test_signed_descriptors_order_deduplication_and_pins(self):
         proof = self.prepare()
@@ -63,6 +63,48 @@ class DiscTests(unittest.TestCase):
         with self.assertRaises(CacheSpaceError):
             self.cache.clean()
         self.assertTrue(self.cache.release(LIBRARY, "disc-test"))
+
+    def test_prepared_view_is_bound_to_boot_session_and_generation(self):
+        proof = self.prepare()
+        receipt_path = proof.tree.parent / "lease.json"
+        initial = receipt_path.read_bytes()
+        receipt = json.loads(initial)
+        self.assertEqual(LIBRARY, receipt["boot"])
+        self.assertEqual("disc-test", receipt["session"])
+        self.assertEqual("1" * 64, receipt["generation"])
+        self.assertEqual(proof, self.prepare())
+        fetches = self.fetch.call_count
+
+        with self.assertRaisesRegex(ValueError, "Gaming session collision"):
+            self.prepare("2" * 64)
+        self.assertEqual(initial, receipt_path.read_bytes())
+        self.assertEqual(fetches, self.fetch.call_count)
+        self.assertTrue(self.cache.release(LIBRARY, "disc-test"))
+
+    def test_explicit_local_preparation_accepts_signed_multidisc_closure(self):
+        _, resources = self.catalog.verified_selection.return_value
+        for item in resources.values():
+            item["strategy"] = "LOCAL_PREPARATION"
+        proof = self.prepare(local_preparation=True, resource_ids=list(resources))
+        self.assertEqual("launch.m3u", proof.entrypoint)
+        self.assertEqual(len(resources), self.fetch.call_count)
+        self.assertEqual("1" * 64, json.loads((proof.tree.parent / "lease.json").read_bytes())["generation"])
+
+    def test_local_preparation_rejects_remote_or_incomplete_selection_before_read(self):
+        _, resources = self.catalog.verified_selection.return_value
+        for item in resources.values():
+            item["strategy"] = "LOCAL_PREPARATION"
+        with self.assertRaises(ValueError):
+            self.prepare(local_preparation=True)
+        with self.assertRaises(ValueError):
+            self.prepare(local_preparation=True, resource_ids=list(resources)[1:])
+        for strategy in ("REMOTE_READ", "FULL_LOCAL_FALLBACK", None):
+            with self.subTest(strategy=strategy):
+                resources["disc-one"]["strategy"] = strategy
+                with self.assertRaisesRegex(ValueError, "CLOUD_RESOURCE_UNVERIFIED"):
+                    self.prepare(local_preparation=True, resource_ids=list(resources))
+        self.fetch.assert_not_called()
+        self.assertFalse((self.cache.sessions / "disc-test").exists())
 
     def test_traversal_absolute_and_unsigned_descriptors_never_activate(self):
         for unsafe in (b"../Shared Data.img", b"/Shared Data.img", b"C:\\bad.img", b"Other.img",

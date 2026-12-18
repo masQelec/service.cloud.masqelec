@@ -129,9 +129,11 @@ class GamingCache:
             _private_dir(path)
             shutil.rmtree(path)
 
-    def prepare(self, boot, session, resources, fetch, *, discs=(), descriptors=None):
+    def prepare(self, boot, session, resources, fetch, *, discs=(), descriptors=None, generation=None):
         """Return a complete immutable view. Only fetch the listed exact paths."""
         self._identity(boot, session)
+        if generation is not None and (not isinstance(generation, str) or not SHA256.fullmatch(generation)):
+            raise ValueError("Invalid Gaming cache generation")
         resources = tuple(resources)
         if (not resources or not all(isinstance(item, Resource) for item in resources)
                 or len({item.path for item in resources}) != len(resources)):
@@ -152,6 +154,8 @@ class GamingCache:
                 raise ValueError("Inconsistent Gaming object length")
         folder = self.sessions / session
         desired = {"boot": boot, "session": session, "resources": [asdict(item) for item in resources]}
+        if generation is not None:
+            desired["generation"] = generation
         if playlist:
             desired["discs"] = list(discs)
         if descriptors:
