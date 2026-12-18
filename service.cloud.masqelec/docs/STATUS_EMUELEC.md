@@ -977,3 +977,52 @@ contrato ni intervenir en MASTER en este cierre.
   Faltan el enlace efectivo del consumidor y el supervisor, el acuerdo
   del traspaso de la vista privada y la autorización conjunta. El
   controlador efectivo mantiene `CLOUD_RESOURCE_UNVERIFIED`.
+
+## R48 / R22 · candidato conjunto para el primer piloto GBA
+
+- **Catálogo PASS.** La revisión 4 de `lab/gaming-catalog-v2`
+  (`622f59141d519f850b69750dc85ec700c6542d68`) publica GBA r002.
+  La relectura C12 de la publicación y la activación aislada en MASTER
+  verificaron que la generación
+  `d65160bcefd8f4d0c5c45ffc8181ed5734c2b8608548146f1d64209e790f3c64`
+  autoriza `LOCAL_PREPARATION` para `advance-wars-2-e-gba`.
+  La revisión 3 conservó GBA r001 por una mutación compartida del
+  publicador y quedó sustituida por la revisión 4. Las estrategias
+  `REMOTE_READ` de otros recursos conservan su significado.
+- **Admisión Cloud candidata.** El perfil privado
+  `/storage/.config/masqelec/gaming-r48` exige una autorización 0600
+  para el boot vigente, NG acreditado, la generación 4 y el PEM de
+  `r47-master-ng-lab` con SHA256
+  `4c1566b8a16ffe5c29ae258b90fd45da579ef313340b726194529d8546f7d504`.
+  Antes de drenar, el supervisor prepara la ROM de 8 MiB en la caché
+  verificada existente desde el slot 3 y su vista RO. Después de
+  CONFIRMED, `bind-source UUID` entrega la ruta privada al supervisor
+  para el bind de un archivo en `/run/masqelec-r22/advance-wars-2.gba`.
+  El pin se vincula al recurso, sesión, boot, generación e inode. La
+  retirada exige pruebas de cgroups gaming vacíos y Kodi recuperado.
+  En una retirada interrumpida el controlador bloquea nuevas entregas
+  y permite reintentar el cierre. Gaming v1 conserva sus mensajes.
+- **Canario físico PASS, aislado.** Python 3.11.9 ARM, jsonschema
+  4.19.2 y systemd 255.4 en MASTER NG con Cloud 2.3.37 FIX2.
+  La preparación leyó el descriptor firmado y reutilizó la referencia
+  R47 para el SHA256 íntegro. Una unidad transitoria DynamicUser
+  con `BindReadOnlyPaths=origen:destino:norbind` leyó el mismo hash
+  desde un único archivo. Se denegaron la escritura, el reemplazo y
+  el acceso directo a la caché y los montajes GamingCloud. Kodi y
+  Tvheadend siguieron activos. La sonda terminó, su unidad quedó
+  inactiva y se retiró el archivo vacío que systemd creó en el host.
+  29 pruebas dirigidas PASS en Ubuntu, Python 3.14.4.
+- **Ventana conjunta pendiente.** Verificar los dos candidatos por
+  hash y conservar el addon FIX2. Activar la revisión 4 en el perfil
+  efectivo con el verificador C12 y los módulos Python aislados ya
+  acreditados. Escribir `enable.json` al final, tras comprobar el PEM,
+  NG y el boot autorizados. Usar la misma sesión para preparar, drenar,
+  confirmar y entregar la ROM. Validar acceso RO desde el lanzador
+  real, mando, guardado y relectura desde el workspace personal, salida
+  y Kodi recuperado. El recuperador externo documentará los cgroups
+  vacíos y `RELEASED/NORMAL`. Ante fallo, recuperar Kodi y reconciliar
+  con la prueba de cierre antes de retirar el permiso y restaurar el
+  addon FIX2. Los montajes, el runtime rclone y las credenciales se
+  preservan durante ambos cambios de addon. OAuth CLIENTES permanece
+  fuera del piloto.
+  [Coordinación y entrega a EmuELEC en #8](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7844330113).

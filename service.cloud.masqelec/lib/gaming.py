@@ -163,7 +163,8 @@ def assess(root, session, clock):
             "blockers": records}
 
 
-def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_safe, instance=kodi_instance):
+def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_safe,
+            instance=kodi_instance, *, pilot=None):
     validate(req)
     boot_id = boot.read_text().strip()
     op, sid = req["operation"], req.get("session_id")
@@ -183,17 +184,18 @@ def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_saf
         }
     # Read-only external proof must not hold the admission lock. A confirm/release
     # race is fenced by re-reading the session under admission below.
-    proof_started = clock() if op in ("release", "reconcile") else None
+    check_exit = op in ("release", "reconcile") or (op == "cancel" and pilot is not None)
+    proof_started = clock() if check_exit else None
     restored = safe() if proof_started is not None else None
     original = instance() if op == "confirm_gaming" else None
     try:
         with q._lock("admission", fcntl.LOCK_EX | fcntl.LOCK_NB, root):
-            return dispatch(req, response, root, clock, proof_started, restored, original)
+            return dispatch(req, response, root, clock, proof_started, restored, original, pilot=pilot)
     except BlockingIOError:
         return {**response, "result": "BLOCKED", "reason": "ADMISSION_BUSY"}
 
 
-def dispatch(req, response, root, clock, proof_started, restored, original):
+def dispatch(req, response, root, clock, proof_started, restored, original, *, pilot=None):
     op, sid = req["operation"], req.get("session_id")
     session = q.read_state(root, SESSION)
     active = session is not None and session["mode"] != "NORMAL"
@@ -202,7 +204,8 @@ def dispatch(req, response, root, clock, proof_started, restored, original):
         response["mode"] = "DRAINING"
         return {**response, "result": "BLOCKED", "reason": "LEGACY_PAUSE_ACTIVE"}
     if op == "capabilities":
-        return {**response, "result": "OK", "sources": SOURCES, "deadline_seconds": DEADLINE}
+        sources = SOURCES if pilot is None else (*SOURCES, "CLOUD")
+        return {**response, "result": "OK", "sources": sources, "deadline_seconds": DEADLINE}
     retired_name = "retired-" + sid
     retired = q.read_state(root, retired_name)
     if active and session["boot_id"] != response["boot_id"]:
@@ -220,7 +223,8 @@ def dispatch(req, response, root, clock, proof_started, restored, original):
     if op == "prepare_gaming":
         if active and (session["source"] != req["source"] or session["resources"] != req["resources"]):
             return {**response, "reason": "SESSION_MISMATCH"}
-        if req["source"] == "CLOUD":
+        cloud = req["source"] == "CLOUD"
+        if cloud and (pilot is None or not pilot.ready(sid, req["resources"])):
             return {**response, "result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED",
                     "resources": req["resources"]}
         if not active:
@@ -231,6 +235,9 @@ def dispatch(req, response, root, clock, proof_started, restored, original):
                 pass
             session = {"id": sid, "boot_id": response["boot_id"], "mode": "DRAINING",
                        "source": req["source"], "resources": req["resources"], "started": clock()}
+            if cloud:
+                session["generation"] = pilot.generation
+                session["local_pilot"] = True
             q.write_state(root, SESSION, session)
             response["mode"] = "DRAINING"
     elif not active:
@@ -242,14 +249,21 @@ def dispatch(req, response, root, clock, proof_started, restored, original):
             return {**response, "result": "BLOCKED", "reason": "RECOVERY_UNVERIFIED"}
         if not confirmed and op == "release":
             return {**response, "reason": "SESSION_NOT_CONFIRMED"}
+        local_pilot = session.get("local_pilot") is True
+        if local_pilot:
+            if (pilot is None or session.get("generation") != pilot.generation or not restored
+                    or proof_started is None or proof_started < session["started"]):
+                return {**response, "result": "BLOCKED", "reason": "RECOVERY_UNVERIFIED"}
         result = "RELEASED" if confirmed else "CANCELLED"
+        # Fence off handoff before unpinning, including when recovery is interrupted.
         q.write_state(root, retired_name, {"result": result})
+        if local_pilot:
+            pilot.retire(sid)
         q.write_state(root, SESSION, {**session, "mode": "NORMAL"})
         return {**response, "mode": "NORMAL", "result": result}
-    # A remote reservation is not a launch authorization. Even after an
-    # owner restart or a surviving lab reservation, v1 must fail closed
-    # until a live projection and its transactional proof are integrated.
-    if session.get("source") == "CLOUD":
+    if session.get("source") == "CLOUD" and (
+            pilot is None or session.get("local_pilot") is not True
+            or session.get("generation") != pilot.generation or not pilot.ready(sid, session["resources"])):
         return {**response, "result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED",
                 "resources": session["resources"]}
     if session["mode"] == "GAMING":
@@ -284,7 +298,11 @@ def main():
         payload = sys.stdin.buffer.read(8193)
         if len(payload) > 8192:
             raise ValueError
-        result = command(json.loads(payload, object_pairs_hook=_unique_fields))
+        request = json.loads(payload, object_pairs_hook=_unique_fields)
+        from . import gaming_local_pilot
+
+        pilot = gaming_local_pilot.configured(BOOT.read_text().strip())
+        result = command(request, pilot=pilot)
     except (ValueError, TypeError):
         result = {"version": 1, "mode": None, "result": "ERROR", "reason": "INVALID_REQUEST_OR_STATE"}
     except (OSError, RuntimeError, KeyError):
