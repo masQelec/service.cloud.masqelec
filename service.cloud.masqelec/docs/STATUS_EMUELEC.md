@@ -1026,3 +1026,25 @@ contrato ni intervenir en MASTER en este cierre.
   preservan durante ambos cambios de addon. OAuth CLIENTES permanece
   fuera del piloto.
   [Coordinación y entrega a EmuELEC en #8](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7844330113).
+
+### Activación efectiva y entrega de la ventana
+
+El 18 de diciembre, Cloud 2.3.37 R48 quedó instalado en MASTER NG desde
+el ZIP autorizado de `024578c2ae33383a4105b01e2a3ed001e197f5c1`,
+SHA256 `b999dad2ccf7533af0b09b1278e14b4417a8f9bfabd939601e465dec8d2bf4d4`.
+C12 autenticó la revisión 4 en el perfil efectivo. El permiso 0600
+se armó para el boot `85f0c933-6a61-47f0-80ea-43f7b5687723`.
+Se cotejaron los archivos del ZIP y se instalaron las dependencias Python
+ya acreditadas junto al addon para que el supervisor las encuentre con
+su entorno limpio. FIX2 se conserva en
+`/storage/.kodi/cloud-FIX2-backup.GIqdbj/service.cloud.masqelec`.
+
+El controlador efectivo anunció `LOCAL`, `USB` y `CLOUD` en `NORMAL`.
+Una reserva de prueba sin preparación devolvió
+`CLOUD_RESOURCE_UNVERIFIED` y conservó `NORMAL`. Kodi quedó en reposo,
+Tvheadend mantuvo su instancia y los tres FUSE y cinco bind RO
+conservaron sus registros. OAuth CLIENTES sigue desactivado.
+EmuELEC recibió la exclusividad para iniciar el candidato `388fa58`.
+El `READY` de la sesión y el resultado del juego quedan a cargo del
+piloto R22.
+[ACK de entrega en #8](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7844913849).
