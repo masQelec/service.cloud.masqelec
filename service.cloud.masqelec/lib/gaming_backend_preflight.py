@@ -12,6 +12,7 @@ from .rclone_two_mount_journal import _private_dir
 RUNTIME_DIR = "gaming-runtime-v1"
 COMMON = {"role", "branch", "library_id", "public_keys"}
 MASTER = {"inbox", "spool", "baseline", "confirmed_export"}
+MASTER_OPTIONAL = {"signing_key"}
 OPTIONAL = {"read_token", "publish_token"}
 KEY_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.pem")
 MASTER_PATHS = {"inbox": "inbox", "spool": "spool",
@@ -38,7 +39,7 @@ def validate_layout(profile):
     if not isinstance(config, dict) or config.get("role") not in ("MASTER", "CLIENT"):
         raise ValueError("Invalid Gaming role")
     required = COMMON | (MASTER if config["role"] == "MASTER" else set())
-    allowed = required | OPTIONAL
+    allowed = required | OPTIONAL | (MASTER_OPTIONAL if config["role"] == "MASTER" else set())
     if not required <= config.keys() or not config.keys() <= allowed:
         raise ValueError("Invalid Gaming runtime fields")
     if config["branch"] != gaming_github.LAB_BRANCH:
@@ -65,6 +66,11 @@ def validate_layout(profile):
         _private_dir(root / "inbox")
         for filename in ("baseline.json", "confirmed.json"):
             private_file(root / filename)
+        if "signing_key" in config:
+            name = config["signing_key"]
+            if not isinstance(name, str) or not KEY_FILE.fullmatch(name) or not config.get("publish_token"):
+                raise ValueError("Invalid Gaming signing key reference")
+            private_file(root / name)
     return path
 
 

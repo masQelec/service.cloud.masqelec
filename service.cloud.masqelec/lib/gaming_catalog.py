@@ -17,6 +17,7 @@ from tempfile import NamedTemporaryFile
 import zipfile
 
 from . import catalog_workspace, firmware_signature, persistent_scheduler
+from .gaming_content_set import validate_format
 from .gaming_discs import disc_dependencies
 from .gaming_producer import MAX_MANIFEST, bound_manifest, validate_binding
 from .gaming_ranges import range_descriptor
@@ -120,6 +121,7 @@ class Contract:
             raise ValueError("Active and retired Gaming entry")
         resources = catalog["resources"]
         for item in resources.values():
+            validate_format(item)
             parts = relative_path(item["path"]).split("/")
             kind = item["kind"]
             prefix = {"bios": "bios", "port_data": "ports", "port_script": "ports_scripts"}.get(kind, "roms")

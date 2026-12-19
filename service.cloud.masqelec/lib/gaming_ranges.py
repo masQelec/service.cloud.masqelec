@@ -229,6 +229,42 @@ class RangeReader:
         os.close(self.fd)
 
 
+class ImmutableReader:
+    """Local content-addressed regular object inside the privileged cache."""
+    def __init__(self, path, resource):
+        self.resource = resource
+        self.fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            self.identity = self._identity()
+            with os.fdopen(os.dup(self.fd), "rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != resource.sha256:
+                    raise ValueError(BLOCKED)
+            if self._identity() != self.identity:
+                raise ValueError(BLOCKED)
+        except BaseException:
+            self.close()
+            raise
+
+    def _identity(self):
+        info = os.fstat(self.fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) not in (0o400, 0o444) or info.st_size != self.resource.size):
+            raise ValueError(BLOCKED)
+        return info.st_ctime_ns, info.st_mtime_ns
+
+    def pread(self, offset, count):
+        if not 0 <= offset or not 0 <= count <= MAX_READ or self._identity() != self.identity:
+            raise ValueError(BLOCKED)
+        data = os.pread(self.fd, count, offset)
+        expected = max(0, min(count, self.resource.size - offset))
+        if len(data) != expected or self._identity() != self.identity:
+            raise ValueError(BLOCKED)
+        return data
+
+    def close(self):
+        os.close(self.fd)
+
+
 class RangeSessions:
     """In-process extension for the existing Cloud owner; no network endpoint."""
     def __init__(self, mount, *, read_only_mount, has_reserve, max_resources, work=None):
@@ -243,7 +279,8 @@ class RangeSessions:
         self.playlist = None
         self.lock = RLock()
 
-    def admit(self, catalog, *, boot, session, generation, system, game_id, resource_ids=None):
+    def admit(self, catalog, *, boot, session, generation, system, game_id, resource_ids=None,
+              local_objects=None):
         from .gaming_verifier import launch_resource_ids
 
         if (not all(isinstance(item, str) and IDENTIFIER.fullmatch(item) for item in (boot, session, system, game_id))
@@ -263,7 +300,17 @@ class RangeSessions:
                 or not all(isinstance(item, str) and IDENTIFIER.fullmatch(item) for item in resource_ids)
                 or set(resource_ids) != set(required)):
             raise ValueError(BLOCKED)
-        selected = {item: range_descriptor(resources[item]) for item in required}
+        local_objects = local_objects or {}
+        if not local_objects.keys() <= set(required):
+            raise ValueError(BLOCKED)
+        selected = {}
+        for item in required:
+            descriptor = resources[item]
+            if item in local_objects and descriptor.get("strategy") in (
+                    "LOCAL_TECHNICAL", "LOCAL_PREPARATION", "FULL_LOCAL_FALLBACK"):
+                selected[item] = Resource(descriptor["path"], descriptor["bytes"], descriptor["sha256"]), None
+            else:
+                selected[item] = range_descriptor(descriptor)
         by_path = {resource.path: item for item, (resource, _) in selected.items()}
         if len(by_path) != len(selected):
             raise ValueError(BLOCKED)
@@ -280,6 +327,9 @@ class RangeSessions:
             try:
                 proofs = BlockProofs()
                 for item, (resource, integrity) in selected.items():
+                    if integrity is None:
+                        self.readers[item] = ImmutableReader(local_objects[item], resource)
+                        continue
                     fd = open_resource(self.mount, resource)
                     # A proof budget must never be able to hold a full resource.
                     reuse = proofs if resource.size > PROOF_BYTES else None

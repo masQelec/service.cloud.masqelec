@@ -24,3 +24,10 @@ def enable():
     for path in paths:
         if path is not None and path.is_dir() and str(path) not in sys.path:
             sys.path.insert(0, str(path))
+
+
+def native_library():
+    path = platform_path()
+    if path and (path / "libfuse3.so.3").is_file() and any(path.glob("pyfuse3*.so")):
+        return path
+    return None

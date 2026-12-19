@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import errno
 import os
 from pathlib import Path
+import signal
 import stat
 from time import monotonic_ns
 
@@ -37,9 +38,10 @@ class Entry:
 class Projection(pyfuse3.Operations):
     enable_writeback_cache = False
 
-    def __init__(self, adapter, identity):
+    def __init__(self, adapter, identity, *, scoped_bind=False):
         super().__init__()
         self.adapter, self.identity = adapter, dict(identity)
+        self.scoped_bind = scoped_bind
         root = pyfuse3.ROOT_INODE
         self.entries = {root: Entry(root, root)}
         self.failures = self.reads = self.served = self.elapsed_ns = self.max_ns = 0
@@ -80,7 +82,9 @@ class Projection(pyfuse3.Operations):
     def _attr(self, node):
         attr = pyfuse3.EntryAttributes()
         attr.st_ino = node.inode
-        attr.st_mode = (stat.S_IFDIR | 0o500) if node.directory else (stat.S_IFREG | 0o400)
+        permission = (0o555 if node.directory else 0o444) if self.scoped_bind else (
+            0o500 if node.directory else 0o400)
+        attr.st_mode = (stat.S_IFDIR if node.directory else stat.S_IFREG) | permission
         attr.st_nlink = 2 if node.directory else 1
         attr.st_size = node.size
         attr.st_uid, attr.st_gid = os.geteuid(), os.getegid()
@@ -126,6 +130,10 @@ class Projection(pyfuse3.Operations):
     async def read(self, inode, offset, count):
         node = self._node(inode)
         if node.data is not None:
+            try:
+                self.adapter.finish_read(VERSION, **self.identity)
+            except (OSError, ValueError):
+                raise pyfuse3.FUSEError(errno.EIO) from None
             return node.data[offset:offset + count]
         start = monotonic_ns()
         try:
@@ -146,6 +154,36 @@ class Projection(pyfuse3.Operations):
             self.reads += 1
             self.elapsed_ns += elapsed
             self.max_ns = max(self.max_ns, elapsed)
+
+
+async def hold_projected(view, mount, *, source, ready, fault):
+    """Expose the exact closure until systemd stops the reservation worker."""
+    if mount.is_symlink() or not mount.is_dir() or any(mount.iterdir()) or mount.stat().st_mode & 0o077:
+        raise ValueError("Gaming projection requires an empty private mountpoint")
+    flags = set(pyfuse3.default_options) | {
+        "ro", "noexec", "nosuid", "nodev", "default_permissions", "allow_other",
+        "max_read=131072", f"fsname={source}",
+    }
+
+    async def report_fault():
+        await view.io_failure.wait()
+        fault()
+
+    with trio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as stop:
+        pyfuse3.init(view, str(mount), flags)
+        try:
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(pyfuse3.main)
+                nursery.start_soon(report_fault)
+                ready()
+                try:
+                    async for _ in stop:
+                        break
+                finally:
+                    pyfuse3.terminate()
+                    nursery.cancel_scope.cancel()
+        finally:
+            pyfuse3.close(unmount=True)
 
 
 async def run_projected(view, mount, argv, *, env=None, cwd=None, timeout):

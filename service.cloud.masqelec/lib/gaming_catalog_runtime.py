@@ -1,13 +1,20 @@
 """Opt-in C12 jobs for the existing C05-B scheduler and v2 catalogue."""
+from base64 import b64encode
 import os
 from pathlib import Path
+import re
 import stat
+import subprocess
+from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile
 
 from . import gaming_catalog as catalog, gaming_github, persistent_scheduler, quiesce
 from .gaming_inventory import InventoryJournal
+from .gaming_inventory import RemoteProof
 from .gaming_inventory_baseline import confirmed_inventory, generation_digest
 from .gaming_producer import MAX_MANIFEST
+from .gaming_ranges import build_integrity, open_resource
+from .gaming_resources import Resource
 from .rclone_two_mount_journal import _private_dir, _replace_private
 
 FILE_LIMIT = 32 * 1024 * 1024
@@ -82,13 +89,14 @@ def schema_validator():
 class MasterPublication:
     """Consume only complete editorial snapshots and Ubuntu confirmations."""
 
-    def __init__(self, contract, transport, inbox, spool, baseline, confirmed):
+    def __init__(self, contract, transport, inbox, spool, baseline, confirmed, *, sign=None, ranges=None):
         self.contract = contract
         self.transport = transport
         self.inbox = inbox
         self.spool = spool
         self.baseline = baseline
         self.confirmed = confirmed
+        self.sign, self.ranges = sign, ranges
 
     def __call__(self):
         try:
@@ -126,6 +134,9 @@ class MasterPublication:
                 if (row.get("state"), row.get("size"), row.get("sha256")) != (
                         "verified", resource["bytes"], resource["sha256"]):
                     return persistent_scheduler.Deferred("gaming_resource_unconfirmed")
+                if (self.sign is not None and resource.get("strategy") == "REMOTE_READ"
+                        and not self.ranges(resource)):
+                    return persistent_scheduler.Deferred("gaming_range_unconfirmed")
 
         previous, old_catalogs = catalog.read_publication(self.contract, self.transport)
         retired_systems = set(snapshot["retired_systems"])
@@ -180,21 +191,84 @@ class MasterPublication:
                 if (row.get("state"), row.get("size"), row.get("sha256")) != (
                         "verified", resource["bytes"], resource["sha256"]):
                     return persistent_scheduler.Deferred("gaming_port_resource_unconfirmed")
+                if (self.sign is not None and resource.get("strategy") == "REMOTE_READ"
+                        and not self.ranges(resource)):
+                    return persistent_scheduler.Deferred("gaming_range_unconfirmed")
             if path not in old_ports:
                 objects[path] = data
         key = catalog.digest(raw)
         _replace_private(self.spool / (key + ".json"), raw)
-        try:
-            envelope = read_file(self.spool / (key + ".sig.json"), 1024)
-        except FileNotFoundError:
-            return persistent_scheduler.Deferred("gaming_waiting_for_signature")
         def recheck_handoff():
             if (catalog.decode(read_handoff(self.inbox, "ready.json", 4096)) != ready
                     or self.confirmed(baseline["journal_revision"]) != changes):
                 raise BlockingIOError("Gaming editorial or inventory head changed")
 
+        if self.sign is None:
+            try:
+                envelope = read_file(self.spool / (key + ".sig.json"), 1024)
+            except FileNotFoundError:
+                return persistent_scheduler.Deferred("gaming_waiting_for_signature")
+        else:
+            recheck_handoff()
+            envelope = self.sign(raw, manifest["key_id"])
         return catalog.publish(self.contract, self.transport, raw, envelope, objects,
                                transport_ports=True, before_commit=recheck_handoff)
+
+
+def local_signer(contract, private_key, spool):
+    def sign(raw, key_id):
+        from .gaming_storage import read_private
+
+        key = read_private(private_key)
+        with NamedTemporaryFile(dir=spool) as message, NamedTemporaryFile(dir=spool) as sealed:
+            message.write(catalog.DOMAIN + raw)
+            message.flush()
+            sealed.write(key)
+            sealed.flush()
+            try:
+                result = subprocess.run(
+                    ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", sealed.name, "-in", message.name],
+                    capture_output=True, check=True, timeout=5)
+            except subprocess.SubprocessError:
+                raise ValueError("Gaming signing failed") from None
+        if len(result.stdout) != 64:
+            raise ValueError("Invalid Gaming signature length")
+        envelope = catalog.encode({"schema": catalog.FORMAT, "key_id": key_id, "algorithm": "Ed25519",
+                                   "signature": b64encode(result.stdout).decode("ascii")})
+        contract.authenticate(raw, envelope)
+        return envelope
+    return sign
+
+
+def range_attestation(spool, guard, mount=None):
+    from . import gaming_local_pilot
+
+    view = Path(gaming_local_pilot.view.VIEW) if mount is None else Path(mount)
+
+    def check(descriptor):
+        guard()
+        resource = Resource(descriptor["path"], descriptor["bytes"], descriptor["sha256"])
+        expected = descriptor["range_integrity"]
+        width = expected["chunk_bytes"]
+        safe = spool / f"range-{resource.sha256}-{width}.json"
+        try:
+            return catalog.decode(read_file(safe)) == expected
+        except FileNotFoundError:
+            pass
+        receipt = gaming_local_pilot.Pilot.mount_receipts()
+        with os.fdopen(open_resource(view, resource), "rb") as stream:
+            class GuardedReader:
+                def read(self, size):
+                    guard()
+                    return stream.read(size)
+
+            actual = build_integrity(GuardedReader(), resource, RemoteProof("present", resource.size, resource.sha256),
+                                     chunk_bytes=width)
+        if receipt != gaming_local_pilot.Pilot.mount_receipts() or actual != expected:
+            return False
+        _replace_private(safe, catalog.encode(actual))
+        return True
+    return check
 
 
 class Runtime:
@@ -251,8 +325,13 @@ def configured(root, profile, path, stopping):
     }, schema_validator())
     local = catalog.LocalCatalog(profile, contract)
     token = config.get("publish_token")
+    signing_key = config.get("signing_key")
     if token and (config["role"] != "MASTER" or config["branch"] != gaming_github.LAB_BRANCH):
         raise PermissionError("Gaming publication requires MASTER and the isolated lab channel")
+    if signing_key is not None and (
+            config["role"] != "MASTER" or config["branch"] != gaming_github.LAB_BRANCH or not token
+            or not isinstance(signing_key, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.pem", signing_key)):
+        raise PermissionError("Gaming signing requires the private MASTER configuration")
     request = gaming_github.https_contents_request(read_token=config.get("read_token"), publish_token=token)
 
     def guarded_request(*args):
@@ -276,7 +355,10 @@ def configured(root, profile, path, stopping):
                 raise ValueError("Invalid Ubuntu confirmations export")
             return export["changes"]
 
-        runtime.publish = MasterPublication(contract, transport, inbox, spool, config_path("baseline"), confirmed)
+        signer = local_signer(contract, config_path("signing_key"), spool) if signing_key is not None else None
+        attest = range_attestation(spool, runtime.guard) if signer else None
+        runtime.publish = MasterPublication(contract, transport, inbox, spool, config_path("baseline"), confirmed,
+                                            sign=signer, ranges=attest)
     return runtime
 
 

@@ -24,6 +24,7 @@ MANIFEST_SHA = "6f1ebec87aa00d4cbb91459f36a724be5f78f49690c0cd0b4792be382c616c3a
 ROOT = Path("/storage/.config/masqelec/rclone-runtime")
 BINARY = Path("/storage/.config/rclone/rclone")
 GENERATION = "1.76.1-NG"
+CANDIDATE = (VERSION, GENERATION, REF, MANIFEST_SHA)
 NAMES = ("rclone", "fusermount3")
 GAMING_MOUNT = "masqelec-gaming-slot3.service"
 GAMING_BIND = "masqelec-gaming-view.service"

@@ -357,6 +357,8 @@
           "strategy": {
             "enum": ["REMOTE_READ", "LOCAL_TECHNICAL", "LOCAL_PREPARATION", "FULL_LOCAL_FALLBACK"]
           },
+          "format": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,15}$"},
+          "extension": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,15}$"},
           "range_integrity": {
             "type": "object",
             "additionalProperties": false,

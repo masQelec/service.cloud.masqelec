@@ -234,3 +234,26 @@ class DaemonRangeAdapter:
             self._v1_reserved = False
             self._v1_prepared = None
         return released
+
+
+class MixedRangeAdapter:
+    """Use a per-game lease during GAMING without changing the v1 adapter."""
+    def __init__(self, ranges, identity, permit):
+        self.ranges, self.identity, self.permit = ranges, dict(identity), permit
+
+    def _authorize(self, version, request):
+        if (version != VERSION or any(request.get(key) != value
+                                     for key, value in self.identity.items()) or not self.permit()):
+            raise ValueError(BLOCKED)
+
+    def layout(self, version, **identity):
+        self._authorize(version, identity)
+        return self.ranges.layout(**identity)
+
+    def authorized_read(self, version, **request):
+        self._authorize(version, request)
+        return partial(self.ranges.read, **request)
+
+    def finish_read(self, version, **identity):
+        self._authorize(version, identity)
+        self.ranges.require_session(**identity)

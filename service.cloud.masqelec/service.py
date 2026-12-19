@@ -866,12 +866,13 @@ def _rclone_runtime_worker(monitor):
             log_utils.state("rclone-runtime", "Mantenimiento rclone NG [BLOCKED_SCHEDULER]",
                             "WARNING", module="RCLONE")
             return
-        _plan("rclone_runtime", 300, runtime.REF, cycle, cooldown=0, independent=True,
+        _plan("rclone_runtime", 300, runtime.CANDIDATE, cycle, cooldown=0, independent=True,
               once_per_boot=True)
-        if device_utils.get_device_role() == "MASTER":
+        role = device_utils.get_device_role()
+        if role in ("MASTER", "CLIENT"):
             try:
                 gaming_mixed.refresh(_schedule, stopping=monitor.abortRequested,
-                                     link_available=storage_retry.link_available)
+                                     link_available=storage_retry.link_available, role=role)
             except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
                 log_utils.state("gaming-mixed-catalog", f"Catálogo mixto aplazado [{type(error).__name__}]",
                                 "WARNING", module="CLOUD")
@@ -1289,11 +1290,12 @@ def _scheduled_library(monitor, *, startup=False):
         if scan_enabled:
             status = _plan("library_scan", period, config, scan, once_per_boot=period == 0,
                            initial_delay=period if not prefs["update_on_start"] else 0)
-            if status in ("BUSY", "PENDING"):
+            if status == "BUSY" or (client and status == "PENDING"):
                 return
         if not client:
             def publish():
-                if not _library_accessible(monitor, "catalog-publish") or not _library_available():
+                if (not _library_accessible(monitor, "catalog-publish") or not _library_available()
+                        or quiesce.has_kodi_jobs(quiesce.ROOT) or not _catalog_apply_idle()):
                     return persistent_scheduler.Deferred("library_unavailable")
                 core_catalog.generate_catalog()
                 if monitor.abortRequested():
