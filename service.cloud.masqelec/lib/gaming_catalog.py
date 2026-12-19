@@ -492,15 +492,23 @@ class LocalCatalog:
 
     def verified_view(self):
         """Snapshot a complete signed generation with no transport fallback."""
+        sha, library, catalogs, media = self.verified_index()
+        images = {item["sha256"]: self.verified_image(item) for item in media.values()}
+        return sha, library, catalogs, images
+
+    def verified_index(self, generation=None):
+        """Read local signed metadata without materializing the image library."""
         with self.lock():
-            sha = self.state()["active"]
+            sha = self.state()["active"] if generation is None else generation
             if sha is None:
                 raise ValueError("No Gaming catalog is active")
             manifest = self._authenticate_generation(sha)
             catalogs, media = catalogs_and_media(self.contract, manifest, self.package)
-            images = {item["sha256"]: check_media(self.path("image", item["sha256"]).read_bytes(), item)
-                      for item in media.values()}
-            return sha, manifest["library_id"], catalogs, images
+            return sha, manifest["library_id"], catalogs, media
+
+    def verified_image(self, item):
+        with self.path("image", item["sha256"]).open("rb") as stream:
+            return check_media(stream.read(MEDIA_LIMIT + 1), item)
 
     def _authenticate_generation(self, sha):
         raw = self.path("manifest", sha).read_bytes()
@@ -520,14 +528,27 @@ class LocalCatalog:
                 raise ValueError("No Gaming catalog is active")
             if expected_generation is not None and sha != expected_generation:
                 raise ValueError("Gaming catalog generation changed")
-            manifest = self._authenticate_generation(sha)
-            entry = manifest["systems"].get(system)
-            if not entry or entry["state"] != "active":
-                raise ValueError("Gaming platform is unavailable")
-            catalog = self.contract.platform(self.package(entry["package"]), manifest, system)
-            if game_id not in catalog["games"]:
-                raise ValueError("Gaming selection is unavailable")
-            return catalog["games"][game_id], catalog["resources"]
+            return self._verified_generation_game(sha, system, game_id)
+
+    def _verified_generation_game(self, sha, system, game_id):
+        manifest = self._authenticate_generation(sha)
+        entry = manifest["systems"].get(system)
+        if not entry or entry["state"] != "active":
+            raise ValueError("Gaming platform is unavailable")
+        catalog = self.contract.platform(self.package(entry["package"]), manifest, system)
+        if game_id not in catalog["games"]:
+            raise ValueError("Gaming selection is unavailable")
+        return catalog["games"][game_id], catalog["resources"]
+
+    def verified_pinned_game(self, generation, system, game_id, closure):
+        """Accept metadata-only refreshes; reject retirement or a changed closure."""
+        with self.lock():
+            pinned = self._verified_generation_game(generation, system, game_id)
+            active = self.state()["active"]
+            if active != generation and closure(*pinned) != closure(
+                    *self._verified_generation_game(active, system, game_id)):
+                raise ValueError("Gaming launch changed since interface pin")
+            return pinned
 
     def verified_port_manifest(self, game_id, arch, *, expected_generation):
         game, _ = self.verified_game("ports", game_id, expected_generation=expected_generation)

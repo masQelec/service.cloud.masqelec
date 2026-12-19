@@ -16,6 +16,8 @@ SOURCES = ("LOCAL", "USB")
 DEADLINE = 15
 BOOT = Path("/proc/sys/kernel/random/boot_id")
 SESSION = "session-v1"
+MIXED_GAME = "mixed-game-v1"
+MIXED_VIEW = "mixed-view-v1"
 UNITS = ("kodi.service", "masqelec-retro-supervisor.service", "masqelec-retro-frontend.service")
 GROUPS = tuple("/system.slice/" + unit for unit in UNITS)
 NO_JOB = ("", "0", "[0 /]")
@@ -187,6 +189,15 @@ def command(req, root=q.ROOT, boot=BOOT, clock=time.monotonic, safe=recovery_saf
     check_exit = op in ("release", "reconcile") or (op == "cancel" and pilot is not None)
     proof_started = clock() if check_exit else None
     restored = safe() if proof_started is not None else None
+    mixed_view = q.read_state(root, MIXED_VIEW) if restored else None
+    if mixed_view and (mixed_view.get("boot"), mixed_view.get("session")) == (boot_id, sid):
+        from .gaming_mixed import game_unit
+
+        try:
+            if game_unit()[0] != "EXITED":
+                restored = None
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            restored = None
     original = instance() if op == "confirm_gaming" else None
     try:
         with q._lock("admission", fcntl.LOCK_EX | fcntl.LOCK_NB, root):
@@ -243,6 +254,8 @@ def dispatch(req, response, root, clock, proof_started, restored, original, *, p
     elif not active:
         return {**response, "reason": "SESSION_UNKNOWN"}
     if op in ("release", "reconcile", "cancel"):
+        if q.read_state(root, MIXED_GAME) is not None:
+            return {**response, "result": "BLOCKED", "reason": "GAME_RESERVATION_ACTIVE"}
         confirmed = session["mode"] == "GAMING"
         if confirmed and (op == "cancel" or not restored or not session.get("kodi_invocation")
                           or restored == session["kodi_invocation"] or proof_started < session["confirmed_at"]):

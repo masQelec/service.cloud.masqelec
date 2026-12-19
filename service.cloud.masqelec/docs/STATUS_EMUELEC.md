@@ -1048,3 +1048,37 @@ EmuELEC recibió la exclusividad para iniciar el candidato `388fa58`.
 El `READY` de la sesión y el resultado del juego quedan a cargo del
 piloto R22.
 [ACK de entrega en #8](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7844913849).
+
+## R24 · cierre 0.0.7 y catálogo mixto
+
+- **Cloud PASS de laboratorio.** La extensión optativa
+  `gaming-mixed/1` reutiliza C12/C13 y la caché existente.
+  Entrega una vista verificada por biblioteca, plataforma e ID estable,
+  fijada por sesión y boot, con imágenes estáticas verificadas bajo
+  demanda. La revisión firmada r4
+  (`622f59141d519f850b69750dc85ec700c6542d68`) abrió la vista GBA sin
+  transporte en Ubuntu con Python 3.14.4. Las imágenes se verificaron
+  con el catálogo sintético.
+- El supervisor mantiene una sola sesión de interfaz Gaming v1.
+  Cloud separa la reserva individual, valida la estrategia firmada y
+  protege la caché hasta acreditar el cierre del juego. En laboratorio
+  se ejercitaron dos reservas en una interfaz, cancelación durante
+  lectura, expiración, cambio de generación, caché offline, denegación
+  con la ROM alterada y reconciliación final. 42 pruebas dirigidas PASS.
+  El contrato v1 permanece compatible. La integración física de la
+  extensión requiere el consumidor EmuELEC, la unidad de juego
+  separada y su recuperador. `REMOTE_READ` se anuncia sin autorización
+  de ejecución hasta integrar la proyección autenticada.
+  [Protocolo candidato y fixtures](gaming-mixed/README.md).
+- **Ventana física del contrato vigente entregada a EmuELEC.** MASTER
+  NG `192.168.1.113`, boot `280ef871-33f8-4b29-aa11-92ed408fb7ee`.
+  Cloud 2.3.37 R48 `024578c` cotejado con todos los archivos del ZIP
+  autorizado. C12 revalidó r4 y Advance Wars 2, y los registros de
+  montaje acreditaron el slot 3 y su vista RO. Tras concluir un escaneo
+  de Kodi, se renovó el permiso para este boot. En el traspaso el
+  controlador devolvió `NORMAL` con `CLOUD` y sin reservas. EmuELEC
+  recibió la ventana para `6d40bca7` y el bloque R22 `388fa58`.
+  El resultado físico y la recuperación final quedan pendientes de la
+  devolución de exclusividad. La extensión mixta permaneció en
+  laboratorio.
+  [ACK de la ventana R24](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7867307493).

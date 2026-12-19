@@ -1,0 +1,111 @@
+{
+  "absent_controller_preflight": {
+    "active_work": "NONE_VERIFIED",
+    "addon": "ABSENT_VERIFIED",
+    "cloud_services": "ABSENT_VERIFIED",
+    "pause": "NONE_VERIFIED",
+    "reservation": "NONE_VERIFIED",
+    "usb": "ELIGIBLE"
+  },
+  "cancelled": {
+    "result": "CANCELLED",
+    "version": "gaming-mixed/1"
+  },
+  "capabilities": {
+    "capabilities": [
+      "gaming-mixed/1"
+    ],
+    "gaming": 1,
+    "preparation": [
+      "LOCAL_PREPARATION"
+    ],
+    "result": "OK",
+    "version": "gaming-mixed/1"
+  },
+  "expired": {
+    "boot": "11111111-2222-4333-8444-555555555555",
+    "bytes": 8388608,
+    "expires_at": 200,
+    "game": "advance-wars-2-e",
+    "generation": "d65160bcefd8f4d0c5c45ffc8181ed5734c2b8608548146f1d64209e790f3c64",
+    "library": "11111111-2222-4333-8444-555555555555",
+    "reservation": "69086257-5941-4d4d-ad54-c8b6900d87d0",
+    "result": "EXPIRED",
+    "session": "38697b87-70f0-47b6-9a9e-266d69c0b46a",
+    "sha256": "47f63f36e4a4d33fc19c3b534984f0975736591d99c05904c8d4b1aa8993ecd3",
+    "strategy": "LOCAL_PREPARATION",
+    "system": "gba",
+    "version": "gaming-mixed/1"
+  },
+  "failed_controller_preflight": {
+    "addon": "PRESENT",
+    "controller": "UNVERIFIED",
+    "usb": "BLOCKED_PENDING_RECOVERY"
+  },
+  "lost_controller": {
+    "reason": "CONTROLLER_UNVERIFIED",
+    "result": "BLOCKED",
+    "version": "gaming-mixed/1"
+  },
+  "offline_without_cache": {
+    "reason": "OFFLINE",
+    "result": "BLOCKED",
+    "version": "gaming-mixed/1"
+  },
+  "prepare_request": {
+    "boot": "11111111-2222-4333-8444-555555555555",
+    "game": "advance-wars-2-e",
+    "generation": "d65160bcefd8f4d0c5c45ffc8181ed5734c2b8608548146f1d64209e790f3c64",
+    "library": "11111111-2222-4333-8444-555555555555",
+    "operation": "prepare",
+    "reservation": "69086257-5941-4d4d-ad54-c8b6900d87d0",
+    "session": "38697b87-70f0-47b6-9a9e-266d69c0b46a",
+    "system": "gba",
+    "version": "gaming-mixed/1"
+  },
+  "prepared": {
+    "boot": "11111111-2222-4333-8444-555555555555",
+    "bytes": 8388608,
+    "expires_at": 200,
+    "game": "advance-wars-2-e",
+    "generation": "d65160bcefd8f4d0c5c45ffc8181ed5734c2b8608548146f1d64209e790f3c64",
+    "library": "11111111-2222-4333-8444-555555555555",
+    "reservation": "69086257-5941-4d4d-ad54-c8b6900d87d0",
+    "result": "PREPARED",
+    "session": "38697b87-70f0-47b6-9a9e-266d69c0b46a",
+    "sha256": "47f63f36e4a4d33fc19c3b534984f0975736591d99c05904c8d4b1aa8993ecd3",
+    "strategy": "LOCAL_PREPARATION",
+    "system": "gba",
+    "version": "gaming-mixed/1"
+  },
+  "released": {
+    "result": "RELEASED",
+    "version": "gaming-mixed/1"
+  },
+  "remote_unavailable": {
+    "reason": "PROJECTION_UNAVAILABLE",
+    "result": "BLOCKED",
+    "version": "gaming-mixed/1"
+  },
+  "view_offline": {
+    "digest": "1b734e792e2a5c20af44620af93c632c1aac1634c5b1908853ff9ce7d18d9ea2",
+    "expires_at": 43200,
+    "generation": "d65160bcefd8f4d0c5c45ffc8181ed5734c2b8608548146f1d64209e790f3c64",
+    "library": "11111111-2222-4333-8444-555555555555",
+    "platforms": {
+      "gba": {
+        "advance-wars-2-e": {
+          "availability": "UNVERIFIED",
+          "images": {},
+          "metadata": {
+            "title": "Advance Wars 2"
+          },
+          "strategy": "LOCAL_PREPARATION"
+        }
+      }
+    },
+    "result": "OK",
+    "storage": "OFFLINE",
+    "version": "gaming-mixed/1"
+  }
+}
