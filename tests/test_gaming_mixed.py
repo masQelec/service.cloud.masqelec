@@ -1,12 +1,13 @@
 from base64 import b64decode
 from copy import deepcopy
 from threading import Event, Thread
+from urllib.parse import urlsplit
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
 import test_gaming_catalog_v2 as fixtures
-from lib import gaming, gaming_catalog as catalog, gaming_mixed as mixed, quiesce
+from lib import gaming, gaming_catalog as catalog, gaming_mixed as mixed, persistent_scheduler, quiesce
 
 
 class MixedTests(TestCase):
@@ -233,3 +234,44 @@ class MixedTests(TestCase):
         with self.assertRaisesRegex(mixed.Denied, "CLOUD_RESOURCE_UNVERIFIED"):
             self.call("handoff", reservation=self.rid)
         self.assertEqual(self.call("cancel", reservation=self.rid)["result"], "CANCELLED")
+
+    def test_existing_scheduler_refreshes_the_same_catalog_between_interfaces(self):
+        edited = deepcopy(self.publication)
+        edited["games"]["stable"]["title"] = "Updated"
+        previous, current = catalog.read_publication(self.fixture.contract, self.remote)
+        manifest, objects = catalog.prepare_publication(
+            self.fixture.contract, {"nes": edited}, revision=2, updated_at="2026-12-02T12:00:00Z",
+            key_id="synthetic-publisher", previous_manifest=previous, previous_catalogs=current)
+        raw = catalog.encode(manifest)
+        catalog.publish(self.fixture.contract, self.remote, raw, self.fixture.sign(raw), objects)
+        self.remote.reads.clear()
+        state = self.fixture.home / "schedule"
+        state.mkdir(mode=0o700)
+        schedule = persistent_scheduler.Schedule(
+            state, self.boot, "mixed", "2.3.37", clock=lambda: self.now, wall=lambda: self.now)
+
+        def request(method, url, headers, body, limit):
+            self.assertEqual((method, body), ("GET", None))
+            asset = urlsplit(url).path.split("/contents/", 1)[1]
+            data = self.remote.read(asset, limit)
+            return (200, data) if data is not None else (404, b"")
+
+        def tick():
+            self.now += 1000
+            mixed.refresh(schedule, stopping=lambda: False, link_available=lambda: self.online,
+                          request_factory=lambda: request)
+
+        with patch.object(mixed, "configured", return_value=self.service):
+            tick()
+            self.assertEqual(self.remote.reads, [])
+            self.assertEqual(self.catalog.state()["active"], self.generation)
+            self.assertEqual(self.finish()["mode"], "NORMAL")
+            self.online = False
+            tick()
+            self.assertEqual(self.remote.reads, [])
+            self.online = True
+            tick()
+            self.assertEqual(self.catalog.state()["active"], catalog.digest(raw))
+            self.assertEqual(self.remote.reads, [catalog.MANIFEST,
+                                               "gaming/catalogs/signatures/r2.json",
+                                               "gaming/catalogs/nes/nes_20261202_r002.zip"])

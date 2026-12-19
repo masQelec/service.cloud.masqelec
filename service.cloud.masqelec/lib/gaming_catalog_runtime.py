@@ -195,7 +195,8 @@ class MasterPublication:
 
 
 class Runtime:
-    def __init__(self, root, profile, local, transport, *, publish=None, interval=300, stopping=lambda: False):
+    def __init__(self, root, profile, local, transport, *, publish=None, interval=300,
+                 stopping=lambda: False, transport_ports=True):
         self.root = root
         self.local = local
         self.profile = profile
@@ -203,6 +204,7 @@ class Runtime:
         self.publish = publish
         self.interval = interval
         self.stopping = stopping
+        self.transport_ports = transport_ports
 
     def guard(self):
         if self.stopping() or quiesce.closed(self.root):
@@ -226,7 +228,7 @@ class Runtime:
             catalog.scheduled_catalog(schedule, "publish", self.interval, config, lambda: run(self.publish),
                                       independent=True, cooldown=0)
         catalog.scheduled_catalog(schedule, "sync", self.interval, config, lambda: run(
-            lambda: self.local.sync(self.transport, transport_ports=True, before_activate=self.guard)),
+            lambda: self.local.sync(self.transport, transport_ports=self.transport_ports, before_activate=self.guard)),
                                   independent=True, cooldown=0)
 
 

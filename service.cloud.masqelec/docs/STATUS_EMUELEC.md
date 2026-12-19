@@ -1064,7 +1064,9 @@ piloto R22.
   protege la caché hasta acreditar el cierre del juego. En laboratorio
   se ejercitaron dos reservas en una interfaz, cancelación durante
   lectura, expiración, cambio de generación, caché offline, denegación
-  con la ROM alterada y reconciliación final. 42 pruebas dirigidas PASS.
+  con la ROM alterada y reconciliación final. La sincronización C12
+  de solo lectura reutiliza el planificador del mantenimiento NG y
+  se aplaza durante Gaming u offline. 59 pruebas dirigidas PASS.
   El contrato v1 permanece compatible. La integración física de la
   extensión requiere el consumidor EmuELEC, la unidad de juego
   separada y su recuperador. `REMOTE_READ` se anuncia sin autorización

@@ -9,10 +9,10 @@ import subprocess
 import sys
 import time
 
-from . import gaming, gaming_catalog as catalog, gaming_local_pilot as r22, quiesce as q
+from . import gaming, gaming_catalog as catalog, gaming_github, gaming_local_pilot as r22, quiesce as q
 from . import rclone_runtime_update, storage_observation
 from .gaming_cache import CacheSpaceError, GamingCache
-from .gaming_catalog_runtime import schema_validator
+from .gaming_catalog_runtime import Runtime, schema_validator
 from .gaming_ranges import open_resource
 from .gaming_resources import IDENTIFIER, Resource, SHA256
 from .gaming_verifier import LaunchBudget, launch_resource_ids, prepare_catalog_launch
@@ -433,6 +433,23 @@ def configured(boot):
     contract = catalog.Contract("11111111-2222-4333-8444-555555555555",
                                 {"r47-master-ng-lab": pilot.trusted_key()}, schema_validator())
     return Mixed(q.ROOT, r22.PROFILE, boot, catalog.LocalCatalog(r22.PROFILE, contract))
+
+
+def refresh(schedule, *, stopping, link_available, request_factory=gaming_github.https_contents_request):
+    """Run the existing C12 sync through the Kodi scheduler for this opt-in."""
+    mixed = configured(schedule.boot)
+    if mixed is None:
+        return
+    request = request_factory()
+
+    def read(*args):
+        runtime.guard()
+        return request(*args)
+
+    transport = gaming_github.GamingGitHub(branch=gaming_github.LAB_BRANCH, request=read)
+    runtime = Runtime(mixed.root, mixed.profile, mixed.source, transport,
+                      stopping=stopping, transport_ports=False)
+    runtime.tick(schedule, offline=not link_available())
 
 
 def command(request, mixed):

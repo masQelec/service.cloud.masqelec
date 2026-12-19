@@ -29,8 +29,11 @@ la negociación de fuentes de Gaming v1 conservan su formato.
    plataforma. La clave personal de Cloud usa biblioteca, plataforma e
    ID estable, separados de los IDs USB. El frontend no recibe rutas ROM,
    token OAuth ni el controlador privilegiado.
-4. `view` repite la vista fijada. Una activación firmada posterior se
-   ofrece al abrir otra interfaz. El catálogo no se consulta por red
+4. `view` repite la vista fijada. MASTER sincroniza la rama de
+   laboratorio en el mantenimiento periódico existente, usando el
+   lector C12 y el mismo catálogo local. La sincronización se
+   aplaza durante el drenaje, Gaming u offline. Una activación firmada
+   posterior se ofrece al abrir otra interfaz. El catálogo no se consulta por red
    mientras se navega. Cada imagen se recupera mediante `image`, con
    plataforma, ID y SHA256 de esa vista. Cloud comprueba tipo estático,
    longitud y SHA256 en su caché C12 y devuelve los bytes en base64.

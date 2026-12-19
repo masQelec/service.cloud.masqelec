@@ -806,7 +806,7 @@ def _rclone_v2_autostart_worker():
 
 
 def _rclone_runtime_worker(monitor):
-    from lib import firmware_activity, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
+    from lib import firmware_activity, gaming_mixed, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
     from lib import tvheadend_activity
     from lib.pvr_http import _tvh_api_get_json
 
@@ -868,6 +868,13 @@ def _rclone_runtime_worker(monitor):
             return
         _plan("rclone_runtime", 300, runtime.REF, cycle, cooldown=0, independent=True,
               once_per_boot=True)
+        if device_utils.get_device_role() == "MASTER":
+            try:
+                gaming_mixed.refresh(_schedule, stopping=monitor.abortRequested,
+                                     link_available=storage_retry.link_available)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
+                log_utils.state("gaming-mixed-catalog", f"Catálogo mixto aplazado [{type(error).__name__}]",
+                                "WARNING", module="CLOUD")
 
 
 def _rclone_v2_oauth_worker():
