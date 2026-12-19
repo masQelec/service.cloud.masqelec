@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GamingCloud navigation index",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "library", "games"],
+  "properties": {
+    "schema": {"const": "gaming-navigation/1"},
+    "library": {"const": "11111111-2222-4333-8444-555555555555"},
+    "games": {
+      "type": "object",
+      "maxProperties": 85000,
+      "propertyNames": {"pattern": "^gc-[a-f0-9]{32}$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["platform", "format", "title", "description", "images", "availability"],
+        "properties": {
+          "platform": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+          "format": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+          "title": {"type": "string", "minLength": 1, "maxLength": 256},
+          "description": {"type": "string", "maxLength": 4096},
+          "availability": {"const": "UNVERIFIED"},
+          "resource_revision": {"$ref": "#/$defs/digest"},
+          "images": {
+            "type": "object",
+            "propertyNames": {"enum": ["cover", "logo", "screenshot"]},
+            "additionalProperties": {"$ref": "#/$defs/image"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bytes", "sha256", "type"],
+      "properties": {
+        "bytes": {"type": "integer", "minimum": 1, "maximum": 8388608},
+        "sha256": {"$ref": "#/$defs/digest"},
+        "type": {"enum": ["image/png", "image/jpeg", "image/webp"]}
+      }
+    }
+  }
+}

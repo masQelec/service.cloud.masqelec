@@ -1,3 +1,7 @@
+2.3.38
+- Añade un catálogo de navegación independiente, generado desde el inventario GamingCloud y disponible offline.
+- Integra sincronización incremental y conserva la última generación válida. C12 mantiene la autoridad de admisión.
+
 2.3.37
 - Integra el runtime NG rclone 1.76.1 y fusermount3 3.16.2 en mantenimiento protegido, con SHA256 y rollback de binarios.
 - Supervisa el slot 3 GamingCloud y la vista de solo lectura /storage/emulators con account3.conf independiente.

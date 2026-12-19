@@ -60,6 +60,9 @@ def editorial_snapshot(raw):
 
 
 def schema_validator():
+    from . import gaming_dependencies
+
+    gaming_dependencies.enable()
     from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
     schemas = Path(__file__).resolve().parents[1] / "docs" / "catalog-v2-draft"

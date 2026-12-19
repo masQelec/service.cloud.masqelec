@@ -1,0 +1,550 @@
+"""Descriptive, locally browsable GamingCloud view with no execution authority."""
+from dataclasses import dataclass
+import fcntl
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import sys
+import time
+
+from . import gaming_catalog as c, gaming_github as github, gaming_local_pilot as r48
+from . import gaming_mixed, persistent_scheduler, quiesce as q, storage_retry
+from .gaming_resources import ROOTS, relative_path
+from .rclone_two_mount_journal import _private_dir, _replace_private, locked
+
+VERSION = "gaming-navigation/1"
+LIBRARY = "11111111-2222-4333-8444-555555555555"
+BASE = "gaming/navigation/v1/"
+MANIFEST = github.NAVIGATION_MANIFEST
+PROFILE = Path("/storage/.kodi/userdata/addon_data/service.cloud.masqelec")
+DIRECTORY = "gaming-navigation-v1"
+LIMIT = 8 * 1024**2
+MAX_ENTRIES = 85000
+EXCLUSIVE = fcntl.LOCK_EX | fcntl.LOCK_NB
+PLATFORM = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+MEDIA = {"cover", "logo", "screenshot"}
+ROM_EXTENSIONS = frozenset("""
+    7z zip nes fds unf unif gba gb gbc sfc smc fig swc bs st vb z64 n64 v64 nds dsi 3ds cia
+    cue chd iso gdi ccd m3u pbp cso rvz gcz wud wux wbfs nrg cdi
+    md gen smd 32x gg sms sg pce sgx a26 a52 a78 lnx jag j64 ws wsc ngp ngc
+    d64 d71 d81 t64 crt prg adf adz dms hdf ipf lha tzx tap z80 sna dsk trd scl
+    rom col int vec min wat pok k7 cas atr atx xex d88 xdf hdm fdi ndc nhd
+    uze ard wad pak love pico8 p8
+""".split())
+# A BIN can be either a ROM or a data track. Only recognize it as a menu
+# entry in cartridge systems with no descriptor at the matching stem.
+CART_BIN = frozenset(("atari2600", "atari5200", "atari7800", "genesis", "megadrive", "sega32x", "sms",
+                     "colecovision", "intellivision", "odyssey2"))
+REDACTED_DIRS = {"__macosx", "saves", "savestates", "states", "screenshots", "userdata", "backups"}
+
+
+class Deferred(ValueError):
+    pass
+
+
+def game_id(path):
+    return "gc-" + c.digest((LIBRARY + "\0" + path).encode())[:32]
+
+
+def walk_slot(root, guard=lambda: None, *, versions=None):
+    """Scan only names/stat on four rooted directories. Never open payloads."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    count = 0
+
+    def scan(fd, prefix, device):
+        nonlocal count
+        guard()
+        with os.scandir(fd) as catalog:
+            for entry in catalog:
+                if entry.name.startswith(".") or entry.name.casefold() in REDACTED_DIRS:
+                    continue
+                count += 1
+                if count > MAX_ENTRIES * 2:
+                    raise ValueError("Gaming inventory exceeds its listing budget")
+                path = prefix + "/" + entry.name
+                info = entry.stat(follow_symlinks=False)
+                if info.st_dev != device:
+                    raise ValueError("Unexpected filesystem inside Gaming slot")
+                if stat.S_ISDIR(info.st_mode):
+                    if path.count("/") >= 24:
+                        raise ValueError("Gaming inventory path is too deep")
+                    child = os.open(entry.name, flags, dir_fd=fd)
+                    try:
+                        # Opening through the parent fd and matching its observed
+                        # inode fences replacement between list and traversal.
+                        opened = os.fstat(child)
+                        if (opened.st_dev, opened.st_ino) != (device, info.st_ino):
+                            raise ValueError("Gaming directory changed during inventory")
+                        yield from scan(child, path, device)
+                    finally:
+                        os.close(child)
+                elif stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                    try:
+                        relative_path(path)
+                    except ValueError:
+                        continue
+                    if versions is not None:
+                        versions[path] = c.digest(c.encode([path, info.st_size, info.st_mtime_ns]))
+                    yield path
+
+    fd = os.open(root, flags)
+    try:
+        device = os.fstat(fd).st_dev
+        for parent in sorted(ROOTS):
+            child = os.open(parent, flags, dir_fd=fd)
+            try:
+                if os.fstat(child).st_dev != device:
+                    raise ValueError("Unexpected Gaming source")
+                yield from scan(child, parent, device)
+            finally:
+                os.close(child)
+    finally:
+        os.close(fd)
+
+
+def choices(paths):
+    """Classify content independently of the set of supported engines."""
+    paths = sorted(set(paths))
+    seen = set(paths)
+    if len(paths) > MAX_ENTRIES:
+        raise ValueError("Gaming inventory exceeds its file budget")
+    for path in paths:
+        try:
+            parts = relative_path(path).split("/")
+        except ValueError:
+            continue
+        if any(part.startswith(".") or part.casefold() in REDACTED_DIRS for part in parts):
+            continue
+        file = PurePosixPath(path)
+        suffix = file.suffix.lstrip(".").lower()
+        if parts[0] == "roms" and PLATFORM.fullmatch(parts[1]):
+            platform = parts[1]
+            if suffix not in ROM_EXTENSIONS and not (suffix == "bin" and platform in CART_BIN
+                    and not {str(file.with_suffix(ext)) for ext in (".cue", ".gdi", ".m3u")} & seen):
+                continue
+        elif parts[0] == "ports_scripts" and len(parts) == 2 and suffix == "sh":
+            platform = "ports"
+        else:
+            continue
+        # Native executables and archives can be visible but never gain a
+        # launch right from this classification.
+        yield path, platform, suffix, file.stem
+
+
+def annotations(platforms):
+    results = {}
+    for platform in platforms.values():
+        for game in platform["games"].values():
+            launch = game["launch"]
+            primary = launch.get("primary") or launch.get("port_script")
+            if primary is None:
+                primary = launch["discs"][0]
+            path = platform["resources"][primary]["path"]
+            results[path] = {field: game.get(field, default) for field, default in
+                             (("title", ""), ("description", ""), ("media", {}))}
+    return results
+
+
+def editorial(source):
+    """Map existing C12 public editorial fields to the inventory path."""
+    if source is not None:
+        try:
+            _, library, platforms, _ = source.verified_index()
+            return (annotations(platforms), None) if library == LIBRARY else ({}, None)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            pass
+    return {}, None
+
+
+def editorial_handoff(inbox):
+    """Use a completed C13 export for presentation only."""
+    from .gaming_catalog_runtime import editorial_snapshot, read_handoff
+
+    marker = read_handoff(inbox, "ready.json", 4096)
+    ready = c.decode(marker)
+    if set(ready) != {"schema", "sha256"} or ready["schema"] != 1 or not fullmatch(c.SHA, ready["sha256"]):
+        raise ValueError("Invalid Gaming editorial completion")
+    prefix = "generations/" + ready["sha256"] + "/"
+    raw = read_handoff(inbox, prefix + "editorial.json")
+    if c.digest(raw) != ready["sha256"]:
+        raise ValueError("Gaming editorial snapshot changed")
+    entries = annotations(editorial_snapshot(raw)["platforms"])
+
+    def asset(image):
+        if read_handoff(inbox, "ready.json", 4096) != marker:
+            raise Deferred("gaming_navigation_editorial_changed")
+        return c.check_media(read_handoff(inbox, prefix + c.media_path(image), c.MEDIA_LIMIT), image)
+
+    return entries, asset
+
+
+def index(paths, annotations=None, *, versions=None):
+    rows = {}
+    annotations = annotations or {}
+    for path, platform, fmt, label in choices(paths):
+        source = annotations.get(path, {})
+        key = game_id(path)
+        if key in rows:
+            raise ValueError("Gaming navigation identity collision")
+        title, description, media = (source.get("title"), source.get("description"), source.get("media"))
+        images = {name: image for name, image in media.items() if name in MEDIA and image_descriptor(image)
+                  } if isinstance(media, dict) else {}
+        rows[key] = {"platform": platform, "format": fmt,
+                     "title": title if text(title, 256) else label.strip()[:256] or key,
+                     "description": description if text(description, 4096, empty=True) else "",
+                     "images": images,
+                     "availability": "UNVERIFIED"}
+        if versions is not None:
+            rows[key]["resource_revision"] = versions[path]
+    return {"schema": VERSION, "library": LIBRARY, "games": rows}
+
+
+def fullmatch(pattern, item):
+    return isinstance(item, str) and pattern.fullmatch(item) is not None
+
+
+def text(value, maximum, *, empty=False):
+    return (isinstance(value, str) and (empty or bool(value.strip())) and len(value) <= maximum
+            and all(char in "\n\t" or (ord(char) >= 32 and ord(char) != 127) for char in value))
+
+
+def image_descriptor(image):
+    return (isinstance(image, dict) and set(image) == {"bytes", "sha256", "type"}
+            and fullmatch(c.SHA, image["sha256"]) and type(image["bytes"]) is int
+            and 1 <= image["bytes"] <= c.MEDIA_LIMIT
+            and image["type"] in ("image/png", "image/jpeg", "image/webp"))
+
+
+def validate_index(raw):
+    obj = c.decode(raw)
+    if (set(obj) != {"schema", "library", "games"} or obj["schema"] != VERSION or obj["library"] != LIBRARY
+            or not isinstance(obj["games"], dict) or len(obj["games"]) > MAX_ENTRIES):
+        raise ValueError("Invalid Gaming navigation schema")
+    for key, row in obj["games"].items():
+        if (not re.fullmatch(r"gc-[a-f0-9]{32}", key) or not isinstance(row, dict)
+                or set(row) - {"resource_revision"} != {
+                    "platform", "format", "title", "description", "images", "availability"}
+                or ("resource_revision" in row and not fullmatch(c.SHA, row["resource_revision"]))
+                or not fullmatch(PLATFORM, row["platform"])
+                or not fullmatch(PLATFORM, row["format"])
+                or not text(row["title"], 256) or not text(row["description"], 4096, empty=True)
+                or row["availability"] != "UNVERIFIED"
+                or not isinstance(row["images"], dict) or not row["images"].keys() <= MEDIA):
+            raise ValueError("Invalid Gaming navigation entry")
+        for image in row["images"].values():
+            if not image_descriptor(image):
+                raise ValueError("Invalid Gaming navigation image")
+    return obj
+
+
+def manifest(raw):
+    value = c.decode(raw)
+    if (set(value) != {"schema", "library", "revision", "bytes", "generation"}
+            or value["schema"] != VERSION or value["library"] != LIBRARY
+            or type(value["revision"]) is not int or not 1 <= value["revision"] <= 2**53 - 1
+            or type(value["bytes"]) is not int or not 1 <= value["bytes"] <= LIMIT
+            or not fullmatch(c.SHA, value["generation"])):
+        raise ValueError("Invalid Gaming navigation manifest")
+    return value
+
+
+def object_path(value):
+    return BASE + "index-" + value["generation"] + ".json"
+
+
+def complete(transport, value):
+    raw = c.fetch(transport, object_path(value), LIMIT)
+    return validate_index(c.checked_bytes(raw, value["bytes"], value["generation"], LIMIT))
+
+
+@dataclass
+class Store:
+    root: Path
+
+    def __post_init__(self):
+        info = self.root.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022):
+            raise ValueError("Unsafe Gaming userdata directory")
+        self.directory = self.root / DIRECTORY
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        _private_dir(self.directory)
+        self.path = self.directory / "view.json"
+
+    def read(self):
+        try:
+            with self.path.open("rb") as stream:
+                raw = stream.read(LIMIT + 8193)
+        except FileNotFoundError:
+            return None
+        if len(raw) > LIMIT + 8192:
+            raise ValueError("Stored Gaming navigation is oversized")
+        view = c.decode(raw)
+        if not isinstance(view, dict) or set(view) != {"manifest", "index"}:
+            raise ValueError("Invalid stored Gaming navigation view")
+        m = manifest(c.encode(view["manifest"]))
+        index_raw = c.encode(view["index"])
+        validate_index(c.checked_bytes(index_raw, m["bytes"], m["generation"], LIMIT))
+        return view
+
+    def image_root(self):
+        authorities = r48.PROFILE / "gaming-catalog-v2"
+        if authorities.exists():
+            _private_dir(r48.PROFILE)
+            _private_dir(authorities)
+            return authorities
+        path = self.directory / "images"
+        path.mkdir(mode=0o700, exist_ok=True)
+        _private_dir(path)
+        return path
+
+    def images(self, data, transport):
+        items = {}
+        for row in data["games"].values():
+            for image in row["images"].values():
+                previous = items.setdefault(image["sha256"], image)
+                if previous != image:
+                    raise ValueError("Conflicting Gaming image descriptors")
+        if sum(item["bytes"] for item in items.values()) > c.MEDIA_GENERATION_LIMIT:
+            raise ValueError("Gaming navigation exceeds its image budget")
+        if not items:
+            return
+        objects = self.image_root()
+        for digest, image in items.items():
+            path = objects / ("image-" + digest)
+            try:
+                with path.open("rb") as stream:
+                    c.check_media(stream.read(c.MEDIA_LIMIT + 1), image)
+            except (FileNotFoundError, ValueError):
+                data = c.check_media(c.fetch(transport, c.media_path(image), c.MEDIA_LIMIT), image)
+                _replace_private(path, data)
+
+    def sync(self, transport, guard=lambda: None):
+        with locked(str(self.directory / "update")):
+            before = self.read()
+            m = manifest(c.fetch(transport, MANIFEST, 4096))
+            if before:
+                current = before["manifest"]
+                if m["revision"] <= current["revision"]:
+                    if m != current:
+                        raise ValueError("Stale or conflicting Gaming navigation revision")
+                    return "UNCHANGED"
+            indexed = complete(transport, m)
+            if before and before["index"]["games"] and not indexed["games"]:
+                raise ValueError("Empty navigation update would discard the library")
+            self.images(indexed, transport)
+            guard()
+            _replace_private(self.path, c.encode({"manifest": m, "index": indexed}))
+            return "ACTIVATED"
+
+    def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
+                asset=None):
+        with locked(str(self.directory / "publish")):
+            previous = transport.read(MANIFEST, 4096)
+            old = manifest(previous) if previous is not None else None
+            old_data = complete(transport, old) if old else None
+            if old_data and preserve_metadata:
+                for identity, row in data["games"].items():
+                    if identity in old_data["games"]:
+                        for key in ("title", "description", "images"):
+                            row[key] = old_data["games"][identity][key]
+            known = {image["sha256"]: image for row in (old_data or {"games": {}})["games"].values()
+                     for image in row["images"].values()}
+            accepted = {}
+            for row in data["games"].values():
+                for label, image in tuple(row["images"].items()):
+                    path = c.media_path(image)
+                    checksum = image["sha256"]
+                    if checksum not in accepted:
+                        try:
+                            if known.get(checksum) != image:
+                                existing = transport.read(path, c.MEDIA_LIMIT)
+                                if existing is None and asset is not None:
+                                    result = c.check_media(asset(image), image)
+                                    transport.put_immutable(path, result)
+                                else:
+                                    c.check_media(existing, image)
+                            accepted[checksum] = image
+                        except Deferred:
+                            raise
+                        except (FileNotFoundError, ValueError):
+                            accepted[checksum] = None
+                    if accepted[checksum] != image:
+                        del row["images"][label]
+            raw = c.encode(data)
+            if len(raw) > LIMIT or not validate_index(raw)["games"]:
+                raise ValueError("Empty or oversized Gaming navigation publication")
+            generation = c.digest(raw)
+            if old and old["generation"] == generation:
+                return "UNCHANGED"
+            if old_data:
+                removed = old_data["games"].keys() - data["games"].keys()
+                if removed:
+                    key = c.digest(c.encode([old["generation"], sorted(data["games"])]))
+                    candidate = q.read_state(self.directory, "removal")
+                    if (not candidate or candidate["key"] != key or candidate["time"] > now()):
+                        q.write_state(self.directory, "removal", {"key": key, "time": now()})
+                        raise Deferred("gaming_navigation_removal_pending")
+                    if now() - candidate["time"] < 300:
+                        raise Deferred("gaming_navigation_removal_pending")
+            m = {"schema": VERSION, "library": LIBRARY, "generation": generation,
+                 "revision": old["revision"] + 1 if old else 1, "bytes": len(raw)}
+            transport.put_immutable(object_path(m), raw)
+            if complete(transport, m) != data:
+                raise ValueError("Gaming navigation publisher readback differs")
+            guard()
+            if not transport.compare_and_swap(MANIFEST, previous, c.encode(m)):
+                raise Deferred("gaming_navigation_publisher_conflict")
+            (self.directory / "removal").unlink(missing_ok=True)
+            return "PUBLISHED"
+
+
+def signed_source(boot):
+    """Use the existing pinned C12 authority, independently of navigation."""
+    try:
+        _private_dir(r48.PROFILE)
+        _private_dir(r48.PROFILE / "gaming-catalog-v2")
+        pilot = r48.Pilot(r48.PROFILE, boot)
+        from .gaming_catalog_runtime import schema_validator
+        return c.LocalCatalog(r48.PROFILE, c.Contract(
+            LIBRARY, {"r47-master-ng-lab": pilot.trusted_key()}, schema_validator()))
+    except (OSError, ValueError, ImportError):
+        return None
+
+
+def tick(schedule, role, profile, online, stopping):
+    if role not in ("MASTER", "CLIENT") or not online or stopping() or q.closed(q.ROOT):
+        return
+    config_path = Path(profile) / DIRECTORY
+    if not config_path.is_dir() and role == "MASTER":
+        # A MASTER without the account-3 units must not list another mount.
+        try:
+            r48.Pilot.mount_receipts()
+        except (OSError, ValueError):
+            return
+    store = Store(Path(profile))
+
+    def guard():
+        if stopping() or q.closed(q.ROOT):
+            raise BlockingIOError("Gaming navigation deferred during Gaming")
+
+    def transport(*, publish=False):
+        settings = q.read_state(store.directory, "transport.json") or {}
+        if set(settings) - {"read_token", "publish_token"}:
+            raise ValueError("Invalid navigation transport settings")
+        token = settings.get("publish_token") if publish and role == "MASTER" else None
+        return github.GamingGitHub(branch=github.LAB_BRANCH, publish_authorized=bool(token),
+                                   request=github.https_contents_request(read_token=settings.get("read_token"),
+                                                                         publish_token=token))
+
+    def action(publish):
+        try:
+            with q.operation(q.ROOT, worker="gaming_navigation"):
+                guard()
+                remote = transport(publish=publish)
+                if publish:
+                    if not remote.publish_authorized:
+                        return persistent_scheduler.Deferred("gaming_navigation_publisher_unconfigured")
+                    receipt = r48.Pilot.mount_receipts()
+                    metadata, asset = editorial(signed_source(schedule.boot))
+                    try:
+                        local_metadata, asset = editorial_handoff(Path(profile) / "gaming-runtime-v1" / "inbox")
+                        metadata.update(local_metadata)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+                    versions = {}
+                    data = index(walk_slot(Path(r48.view.VIEW), guard, versions=versions), metadata,
+                                 versions=versions)
+                    guard()
+                    if receipt != r48.Pilot.mount_receipts():
+                        raise Deferred("gaming_navigation_mount_changed")
+                    status = store.publish(remote, data, guard, preserve_metadata=not metadata, asset=asset)
+                else:
+                    status = store.sync(remote, guard)
+                return status in ("UNCHANGED", "ACTIVATED", "PUBLISHED")
+        except Deferred as error:
+            return persistent_scheduler.Deferred(str(error))
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            return persistent_scheduler.Deferred("gaming_navigation_" + type(error).__name__.lower())
+
+    if role == "MASTER":
+        schedule.run("gaming_navigation_publish", 300, (VERSION, github.LAB_BRANCH),
+                     lambda: action(True), cooldown=0, independent=True)
+    schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH),
+                 lambda: action(False), cooldown=0, independent=True)
+
+
+def resolve(session, boot, system, identity, generation):
+    from . import gaming
+
+    if (not gaming.uuid_text(session) or not gaming.uuid_text(boot) or not fullmatch(PLATFORM, system)
+            or not re.fullmatch(r"gc-[a-f0-9]{32}", identity) or not fullmatch(c.SHA, generation)
+            or boot != gaming.BOOT.read_text().strip()):
+        return {"result": "BLOCKED", "reason": "INVALID_SELECTION"}
+    view = Store(PROFILE).read()
+    if not view:
+        return {"result": "BLOCKED", "reason": "NAVIGATION_UNAVAILABLE"}
+    row = view["index"]["games"].get(identity)
+    if generation != view["manifest"]["generation"] or not row or row["platform"] != system:
+        return {"result": "BLOCKED", "reason": "NAVIGATION_CHANGED"}
+    mixed = gaming_mixed.configured(boot)
+    if mixed is None:
+        return {"result": "BLOCKED", "reason": "MIXED_DISABLED"}
+    with q._lock("admission", EXCLUSIVE, q.ROOT):
+        mixed.interface(session)
+        pin = mixed.pin(session)
+    try:
+        signed, library, platforms, _ = mixed.source.verified_index(pin["generation"])
+        platform = platforms.get(system)
+        for game_id_value, game in (platform["games"].items() if platform else ()):
+            launch = game["launch"]
+            primary = launch.get("primary") or launch.get("port_script") or launch["discs"][0]
+            if game_id(platform["resources"][primary]["path"]) == identity:
+                return {"result": "OK", "library": library, "generation": signed, "system": system,
+                        "game": game_id_value}
+    except (ValueError, KeyError, OSError):
+        pass
+    return {"result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED"}
+
+
+def main():
+    if os.geteuid() != 0:
+        return 2
+    try:
+        if sys.argv[1:] == ["view"]:
+            store = Store(PROFILE).read()
+            storage = "OFFLINE"
+            if storage_retry.link_available():
+                try:
+                    r48.Pilot.mount_receipts()
+                    storage = "UNVERIFIED"
+                except (OSError, ValueError):
+                    storage = "MOUNT_UNAVAILABLE"
+            result = ({"result": "OK", "storage": storage,
+                       "view": store} if store else {"result": "UNAVAILABLE"})
+        elif len(sys.argv) == 3 and sys.argv[1] == "image" and fullmatch(c.SHA, sys.argv[2]):
+            from base64 import b64encode
+
+            store = Store(PROFILE)
+            document = store.read()
+            image = next((image for row in document["index"]["games"].values()
+                          for image in row["images"].values() if image["sha256"] == sys.argv[2]), None)
+            if image is None:
+                raise ValueError("Gaming navigation image is unavailable")
+            with (store.image_root() / ("image-" + image["sha256"])).open("rb") as stream:
+                data = c.check_media(stream.read(c.MEDIA_LIMIT + 1), image)
+            result = {"result": "OK", "type": image["type"], "data": b64encode(data).decode("ascii")}
+        elif len(sys.argv) == 7 and sys.argv[1] == "resolve":
+            result = resolve(*sys.argv[2:])
+        else:
+            raise ValueError("Unsupported navigation operation")
+    except (OSError, ValueError, KeyError, RuntimeError, TypeError):
+        result = {"result": "BLOCKED", "reason": "NAVIGATION_UNVERIFIED"}
+    print(json.dumps({"version": VERSION, **result}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

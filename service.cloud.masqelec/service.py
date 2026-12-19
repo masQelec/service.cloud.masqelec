@@ -1397,6 +1397,15 @@ def _observe_schedule():
     if observation["presence"] in ("ABSENT", "PARTIAL"):
         _storage_startup.require_recovery()
     cloud_daemon.record_gaming_return(_schedule, quiesce.ROOT)
+    if _schedule.path is not None:
+        from lib import gaming_navigation
+
+        try:
+            gaming_navigation.tick(_schedule, device_utils.get_device_role(), log_utils.PROFILE_PATH,
+                                   observation["route"] == "AVAILABLE", xbmc.Monitor().abortRequested)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as error:
+            log_utils.state("gaming-navigation", f"Catálogo GamingCloud aplazado [{type(error).__name__}]",
+                            "WARNING", module="CLOUD")
 
 
 def _scheduled_report():

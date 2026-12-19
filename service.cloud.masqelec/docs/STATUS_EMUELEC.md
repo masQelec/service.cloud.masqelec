@@ -1084,3 +1084,43 @@ piloto R22.
   devolución de exclusividad. La extensión mixta permaneció en
   laboratorio.
   [ACK de la ventana R24](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7867307493).
+
+## EmuELEC 1.0.0 · catálogo de navegación independiente
+
+- **Inventario real desde Ubuntu.** Se enumeraron por separado las
+  cuatro raíces de OneDrive que expone GamingCloud. Las cuatro existen.
+  `roms` contiene 1.890 archivos. `bios`, `ports` y `ports_scripts`
+  estaban vacíos. Los listados se limitaron a metadatos y se hicieron
+  desde Ubuntu. El estado físico del montaje de MASTER queda pendiente
+  de Carlos.
+
+  | Plataforma | Archivos | Entradas de navegación |
+  |---|---:|---:|
+  | GBA | 193 | 192 |
+  | NES | 634 | 630 |
+  | SNES | 1.063 | 657 |
+  | **Total** | **1.890** | **1.479** |
+
+- **Distribución lab.** La generación de navegación
+  `eba5cafb75b22af21791a34660d10f3791c25744af0bc46e439a17a2124d4324`
+  contiene los juegos detectados. Las 411 diferencias incluyen datos
+  auxiliares, partidas y archivos sin formato de juego reconocible.
+  C12 r4 contiene un GBA y dos fichas Ports de laboratorio. El
+  Cloud R48 efectivo carece de la vista mixta completa y el lanzador
+  de referencia solo marca GBA preparado como jugable. La navegación
+  nueva usa el inventario real y la admisión conserva C12.
+- **Cloud 2.3.38.** MASTER y CLIENT usan el mantenimiento existente
+  para actualizar la vista, preservar la última generación válida e
+  incorporar metadatos C13 de presentación. La nueva CLI permite al
+  supervisor resolver un ID visible contra la generación C12 de su
+  sesión. Gaming v1 conserva sus mensajes y su cierre. Se conserva
+  el trabajo previo de proyección y entrega multifichero como WIP
+  fuera de este candidato. El consumidor EmuELEC 1.0.0 debe integrar
+  la vista antes de poder mostrar estas entradas junto a USB.
+  [Contrato de navegación, admisión y rollback](gaming-mixed/NAVIGATION.md).
+- **Bloqueos.** El alta de todos los juegos para ejecución requiere
+  ampliar el inventario de admisión con pruebas de contenido bajo la
+  autoridad existente. La publicación periódica de MASTER requiere
+  una credencial GitHub de la rama lab, sin acceso productivo.
+  REMOTE_READ, BIOS, multifichero, Ports y homologación NG/NE del
+  candidato quedan pendientes. No se accedió a MASTER.
