@@ -157,6 +157,8 @@ class Direct(mixed.Mixed):
                 if old["state"] == "PREPARED" and old["session"] == session and old["boot"] == self.boot:
                     if self.clock() >= old["expires_at"]:
                         self.retire(old, "CANCELLED")
+                        if old["reservation"] == rid:
+                            raise mixed.Denied("RESERVATION_RETIRED")
                     elif all(old.get(key) == request[key] for key in mixed.FIELDS["prepare"]):
                         return self.result(old)
                     else:
@@ -192,7 +194,12 @@ class Direct(mixed.Mixed):
         with q._lock("mixed-work", mixed.EXCLUSIVE, self.root):
             state = q.read_state(self.root, mixed.GAME)
             if not state or (state["session"], state["boot"], state["reservation"]) != (session, self.boot, rid):
-                raise mixed.Denied("RESERVATION_UNKNOWN")
+                with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                    self.interface(session)
+                    return self._control(op, session, rid)
+            if state["state"] != "PREPARED" or self.result(state)["result"] != "PREPARED":
+                raise mixed.Denied("PREPARATION_EXPIRED" if state["state"] == "PREPARED"
+                                   else "RESERVATION_NOT_PREPARED")
             self.row(state)
             if (self.receipts() != state["receipt"] or
                     self.remote_identity(Path(state["source"])) != state["identity"]):

@@ -294,6 +294,22 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
             if not idle():
                 return "DEFERRED_ACTIVITY"
             stage(root)
+        if not media_healthy(generation / "rclone"):
+            if not idle():
+                return "DEFERRED_ACTIVITY"
+            # Only recover a completely absent layout. Partial or foreign
+            # mounts must never be replaced by this recovery path.
+            targets = (*plan.FUSE_ROOTS, *(row[3] for row in plan.BIND_MAP))
+            if any(target in health.mount_entries(view.read_mountinfo()) for target in targets):
+                return "DEFERRED_MEDIA_TOPOLOGY"
+            if any(active(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES):
+                return "DEFERRED_MEDIA_ACTIVITY"
+            if any(account_systemd._writer_present(path) for path in plan.ACCOUNT_CONFS):
+                return "DEFERRED_MEDIA_WRITER"
+            if not idle():
+                return "DEFERRED_ACTIVITY"
+            start_media(generation / "rclone")
+            return "RECOVERED_ACTIVE"
         return "ACTIVE"
 
     if phase is None:
