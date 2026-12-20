@@ -272,8 +272,8 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
                     }).encode())
                 if rollout.mode(True) != "active":
                     return "DEFERRED_MEDIA_LAYOUT"
-                journal._replace_private(root / "enable", b"NG\\n")
-                journal._replace_private(root / "state", b"active\\n")
+                journal._replace_private(root / "enable", b"NG\n")
+                journal._replace_private(root / "state", b"active\n")
             return "RECOVERED_ACTIVE"
     if phase == "restored" or (phase is None and (rollback or not enabled)):
         return "DISABLED"
