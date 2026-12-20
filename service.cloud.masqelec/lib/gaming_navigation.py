@@ -7,6 +7,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import subprocess
 import sys
 import time
 
@@ -663,7 +664,7 @@ def tick(schedule, role, profile, online, stopping):
                 return status in ("UNCHANGED", "ACTIVATED", "PUBLISHED")
         except Deferred as error:
             return persistent_scheduler.Deferred(str(error))
-        except (OSError, ValueError, TypeError, KeyError) as error:
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
             return persistent_scheduler.Deferred("gaming_navigation_" + type(error).__name__.lower())
 
     if role == "MASTER":
@@ -690,7 +691,7 @@ def resolve(session, boot, system, identity, generation):
             or boot != gaming.BOOT.read_text().strip()):
         return {"result": "BLOCKED", "reason": "INVALID_SELECTION"}
     view = Store(PROFILE).read()
-    if not view:
+    if not view or "binding" not in view or "resolver" not in view:
         return {"result": "BLOCKED", "reason": "NAVIGATION_UNAVAILABLE"}
     row = view["index"]["games"].get(identity)
     if generation != view["manifest"]["generation"] or not row or row["platform"] != system:
