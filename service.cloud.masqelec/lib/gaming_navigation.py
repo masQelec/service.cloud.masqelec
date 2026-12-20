@@ -308,7 +308,7 @@ def resolver_path(m):
 
 
 def binding_path(m):
-    return BASE + "binding-" + m["generation"] + ".json"
+    return BASE + "binding-" + str(m["revision"]) + "-" + m["generation"] + ".json"
 
 
 def binding_body(m, resolver):

@@ -25,7 +25,7 @@ def eligible(row):
 
 def document():
     result = nav.Store(nav.PROFILE).read()
-    if not result:
+    if not result or "resolver" not in result or "binding" not in result:
         raise mixed.Denied("NAVIGATION_UNAVAILABLE")
     return result
 
