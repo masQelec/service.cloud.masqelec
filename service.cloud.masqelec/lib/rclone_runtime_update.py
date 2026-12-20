@@ -104,8 +104,26 @@ def stage(root):
     generation = root / GENERATION
     if generation.exists():
         trusted(generation, directory=True, private=True)
-        if not all(verify(generation / name, ng["files"][name]) for name in NAMES):
-            raise ValueError("Corrupt staged runtime")
+        for name in NAMES:
+            item = ng["files"][name]
+            if item["path"] != f"NG/{name}":
+                raise ValueError("Unexpected runtime artifact path")
+            target = generation / name
+            if os.path.lexists(target):
+                if not verify(target, item):
+                    raise ValueError("Corrupt staged runtime")
+                continue
+            fd, temporary = tempfile.mkstemp(prefix=".repair-", dir=generation)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    download(item["path"], stream, item["size"], item["sha256"])
+                    os.fchmod(stream.fileno(), 0o755)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, target)
+                journal._sync(generation)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
         return generation
     # A fixed scratch directory makes interrupted downloads bounded and retryable.
     scratch = root / "incoming"
@@ -243,6 +261,10 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
         with binary.open("rb") as stream:
             if stream.read(1024) != launcher(generation):
                 raise ValueError("Runtime entry changed")
+        if not all((generation / name).is_file() for name in NAMES):
+            if not idle():
+                return "DEFERRED_ACTIVITY"
+            stage(root)
         return "ACTIVE"
 
     if phase is None:

@@ -1,5 +1,6 @@
 """Direct read-only ROM admission; no payload copy or content hash."""
 import os
+from base64 import b64encode
 import stat
 from pathlib import Path
 
@@ -40,7 +41,7 @@ class Direct(mixed.Mixed):
         with q._lock("admission", mixed.EXCLUSIVE, self.root):
             self.interface(session)
             old = q.read_state(self.root, mixed.VIEW)
-            if old and old.get("session") == session:
+            if old and (old.get("session"), old.get("boot")) == (session, self.boot):
                 pin = self.pin(session)
                 if pin["generation"] != generation:
                     raise mixed.Denied("NAVIGATION_CHANGED")
@@ -59,6 +60,22 @@ class Direct(mixed.Mixed):
         view = {"library": nav.LIBRARY, "generation": generation, "platforms": groups}
         return {**view, "digest": catalog.digest(catalog.encode(view)),
                 "expires_at": pin["expires_at"], "storage": self.storage()}
+
+    def image(self, session, system, game_id, sha):
+        with q._lock("admission", mixed.EXCLUSIVE, self.root):
+            self.interface(session)
+            pin = self.pin(session)
+        doc = document()
+        row = doc["index"]["games"].get(game_id)
+        if doc["manifest"]["generation"] != pin["generation"] or not row or row["platform"] != system:
+            raise mixed.Denied("IMAGE_UNAVAILABLE")
+        for item in row["images"].values():
+            if item["sha256"] == sha:
+                path = nav.Store(nav.PROFILE).image_root() / ("image-" + sha)
+                with path.open("rb") as stream:
+                    raw = catalog.check_media(stream.read(catalog.MEDIA_LIMIT + 1), item)
+                return {"sha256": sha, "type": item["type"], "data": b64encode(raw).decode("ascii")}
+        raise mixed.Denied("IMAGE_UNAVAILABLE")
 
     def row(self, request):
         doc = document()
