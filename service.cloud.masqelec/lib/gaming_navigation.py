@@ -258,6 +258,39 @@ def manifest(raw):
     return value
 
 
+def split_index(data):
+    public = {"schema": data["schema"], "library": data["library"], "games": {}}
+    paths = {}
+    for identity, row in data["games"].items():
+        public["games"][identity] = {k: v for k, v in row.items() if k != "relative_path"}
+        if "relative_path" in row:
+            paths[identity] = row["relative_path"]
+    return public, paths
+
+
+def resolver_object(m, paths):
+    return {"library": LIBRARY, "generation": m["generation"], "paths": paths}
+
+
+def resolver_path(m):
+    return BASE + "resolver-" + m["generation"] + ".json"
+
+
+def validate_resolver(m, indexed, resolver):
+    if (set(resolver) != {"library", "generation", "paths"}
+            or resolver["library"] != LIBRARY or resolver["generation"] != m["generation"]
+            or resolver["paths"].keys() != indexed["games"].keys()):
+        raise ValueError("Invalid Gaming resolution index")
+    for identity, path in resolver["paths"].items():
+        row = indexed["games"][identity]
+        if (relative_path(path) != path or game_id(path) != identity
+                or not row.get("resource_revision") or not any(
+                    system == row["platform"] and fmt == row["format"]
+                    for _, system, fmt, _ in choices([path]))):
+            raise ValueError("Invalid Gaming resolution path")
+    return resolver
+
+
 def object_path(value):
     return BASE + "index-" + value["generation"] + ".json"
 
@@ -284,17 +317,19 @@ class Store:
     def read(self):
         try:
             with self.path.open("rb") as stream:
-                raw = stream.read(LIMIT + 8193)
+                raw = stream.read(2 * LIMIT + 8193)
         except FileNotFoundError:
             return None
-        if len(raw) > LIMIT + 8192:
+        if len(raw) > 2 * LIMIT + 8192:
             raise ValueError("Stored Gaming navigation is oversized")
         view = c.decode(raw)
-        if not isinstance(view, dict) or set(view) != {"manifest", "index"}:
+        if not isinstance(view, dict) or set(view) not in ({"manifest", "index"}, {"manifest", "index", "resolver"}):
             raise ValueError("Invalid stored Gaming navigation view")
         m = manifest(c.encode(view["manifest"]))
         index_raw = c.encode(view["index"])
         validate_index(c.checked_bytes(index_raw, m["bytes"], m["generation"], LIMIT))
+        if "resolver" in view:
+            validate_resolver(m, view["index"], view["resolver"])
         return view
 
     def image_root(self):
@@ -338,13 +373,15 @@ class Store:
                 if m["revision"] <= current["revision"]:
                     if m != current:
                         raise ValueError("Stale or conflicting Gaming navigation revision")
-                    return "UNCHANGED"
+                    if "resolver" in before:
+                        return "UNCHANGED"
             indexed = complete(transport, m)
             if before and before["index"]["games"] and not indexed["games"]:
                 raise ValueError("Empty navigation update would discard the library")
+            resolver = validate_resolver(m, indexed, c.decode(c.fetch(transport, resolver_path(m), LIMIT)))
             self.images(indexed, transport)
             guard()
-            _replace_private(self.path, c.encode({"manifest": m, "index": indexed}))
+            _replace_private(self.path, c.encode({"manifest": m, "index": indexed, "resolver": resolver}))
             return "ACTIVATED"
 
     def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
@@ -381,6 +418,7 @@ class Store:
                             accepted[checksum] = None
                     if accepted[checksum] != image:
                         del row["images"][label]
+            data, paths = split_index(data)
             raw = c.encode(data)
             if len(raw) > LIMIT or not validate_index(raw)["games"]:
                 raise ValueError("Empty or oversized Gaming navigation publication")
@@ -388,7 +426,9 @@ class Store:
             if old and old["generation"] == generation:
                 self.images(data, transport)
                 guard()
-                _replace_private(self.path, c.encode({"manifest": old, "index": data}))
+                resolver = validate_resolver(old, data, resolver_object(old, paths))
+                transport.put_immutable(resolver_path(old), c.encode(resolver))
+                _replace_private(self.path, c.encode({"manifest": old, "index": data, "resolver": resolver}))
                 return "UNCHANGED"
             if old_data:
                 removed = old_data["games"].keys() - data["games"].keys()
@@ -402,6 +442,10 @@ class Store:
                         raise Deferred("gaming_navigation_removal_pending")
             m = {"schema": VERSION, "library": LIBRARY, "generation": generation,
                  "revision": old["revision"] + 1 if old else 1, "bytes": len(raw)}
+            resolver = validate_resolver(m, data, resolver_object(m, paths))
+            if len(c.encode(resolver)) > LIMIT:
+                raise ValueError("Oversized Gaming resolution index")
+            transport.put_immutable(resolver_path(m), c.encode(resolver))
             transport.put_immutable(object_path(m), raw)
             if complete(transport, m) != data:
                 raise ValueError("Gaming navigation publisher readback differs")
@@ -410,7 +454,7 @@ class Store:
                 raise Deferred("gaming_navigation_publisher_conflict")
             self.images(data, transport)
             guard()
-            _replace_private(self.path, c.encode({"manifest": m, "index": data}))
+            _replace_private(self.path, c.encode({"manifest": m, "index": data, "resolver": resolver}))
             (self.directory / "removal").unlink(missing_ok=True)
             return "PUBLISHED"
 
@@ -535,7 +579,7 @@ def main():
                 except (OSError, ValueError):
                     storage = "MOUNT_UNAVAILABLE"
             result = ({"result": "OK", "storage": storage,
-                       "view": store} if store else {"result": "UNAVAILABLE"})
+                       "view": {key: store[key] for key in ("manifest", "index")}} if store else {"result": "UNAVAILABLE"})
         elif len(sys.argv) == 3 and sys.argv[1] == "image" and fullmatch(c.SHA, sys.argv[2]):
             from base64 import b64encode
 

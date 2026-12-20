@@ -90,7 +90,10 @@ class Direct(mixed.Mixed):
         if self.online(self.root)["route"] == "UNAVAILABLE":
             raise mixed.Denied("OFFLINE")
         before = self.receipts()
-        path = row.get("relative_path")
+        doc = document()
+        if doc["manifest"]["generation"] != request["generation"]:
+            raise mixed.Denied("NAVIGATION_CHANGED")
+        path = doc.get("resolver", {}).get("paths", {}).get(request["game"])
         if not path or nav.game_id(path) != request["game"]:
             raise mixed.Denied("RESOLUTION_INDEX_UNAVAILABLE")
         nav.relative_path(path)
