@@ -28,7 +28,7 @@ import urllib.request
 import urllib.parse
 
 # Resolver cloud antes de importar consumidores.
-from lib import constants, fuse_probe, quiesce, storage_observation, storage_retry
+from lib import constants
 from lib import cloud_version_routes as cloud_routes
 try:
     cloud_routes.initialize_runtime_route(
@@ -43,6 +43,7 @@ except cloud_routes.CloudVersionError as exc:
     early_log.emit(event.message, event.level, module=event.module, journal=False)
     raise SystemExit(1)
 
+from lib import fuse_probe, quiesce, storage_observation, storage_retry
 from lib import backend_owner, cloud_daemon, persistent_scheduler
 from lib import log_utils
 from lib import jsonrpc_utils

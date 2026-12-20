@@ -125,6 +125,11 @@ class CloudLogRuntimeTests(unittest.TestCase):
 
         self.active.write_text("OLD_SESSION\n")
 
+        self.logs.start_service_log()
+
+        previous = Path(str(self.active) + ".1")
+        self.assertEqual(previous.read_text(), "OLD_SESSION\n")
+
         def writer(index):
 
             for number in range(100):
