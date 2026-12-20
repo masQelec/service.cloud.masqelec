@@ -12,6 +12,7 @@ import sys
 import time
 
 from . import gaming_catalog as c, gaming_github as github, gaming_local_pilot as r48
+from . import gaming_editorial as editorial_v2
 from . import gaming_mixed, persistent_scheduler, quiesce as q, storage_retry
 from .gaming_resources import ROOTS, relative_path
 from .rclone_two_mount_journal import _private_dir, _replace_private, locked
@@ -504,7 +505,7 @@ class Store:
             return "ACTIVATED"
 
     def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
-                asset=None):
+                asset=None, editorial_mode=False, batch=None, authorize_editorial=lambda: None):
         with locked(str(self.directory / "publish")):
             previous = transport.read(MANIFEST, 4096)
             old = manifest(previous) if previous is not None else None
@@ -513,13 +514,30 @@ class Store:
             elif self.revision_floor():
                 raise ValueError("Gaming navigation manifest disappeared")
             old_data = complete(transport, old) if old else None
-            if old_data and preserve_metadata:
+            if editorial_mode and old:
+                resolver = validate_resolver(old, old_data, c.decode(c.fetch(transport, resolver_path(old), LIMIT)))
+                authenticate_binding(old, resolver, c.decode(c.fetch(transport, binding_path(old), 4096)))
+                known_generations = editorial_v2.history(self.directory, old["generation"])
+            else:
+                known_generations = editorial_v2.history(self.directory) if editorial_mode else frozenset()
+            if old_data and (preserve_metadata or editorial_mode):
                 for identity, row in data["games"].items():
                     prior = old_data["games"].get(identity)
-                    if prior and row.get("resource_revision") == prior.get("resource_revision"):
+                    if prior and row.get("resource_revision") and row["resource_revision"] == prior.get("resource_revision"):
                         for key in ("title", "description", "images"):
                             row[key] = prior[key]
                         row.update(editorial_fields(prior))
+            results = None
+            editorial_rejected = False
+            if batch is not None:
+                if not editorial_mode:
+                    raise ValueError("Editorial publication not enabled")
+                try:
+                    results = batch.merge(data, known_generations, transport, guard, authorize_editorial)
+                except editorial_v2.BatchRejected:
+                    # Reject before any row changes. Keep inventory independent.
+                    batch = None
+                    editorial_rejected = True
             known = {image["sha256"]: image for row in (old_data or {"games": {}})["games"].values()
                      for image in row["images"].values()}
             accepted = {}
@@ -542,19 +560,39 @@ class Store:
                         except (FileNotFoundError, ValueError):
                             accepted[checksum] = None
                     if accepted[checksum] != image:
+                        if batch is not None:
+                            raise ValueError("Editorial publication lost a referenced image")
                         del row["images"][label]
             data, paths = split_index(data)
             raw = c.encode(data)
             if len(raw) > LIMIT or not validate_index(raw)["games"]:
                 raise ValueError("Empty or oversized Gaming navigation publication")
             generation = c.digest(raw)
+
+            def finish(status, m):
+                if batch is not None:
+                    guard()
+                    authorize_editorial()
+                    # Re-read the authoritative manifest and signed view before ACK.
+                    if manifest(c.fetch(transport, MANIFEST, 4096)) != m or complete(transport, m) != data:
+                        raise Deferred("gaming_editorial_publication_changed")
+                    resolver = validate_resolver(m, data, c.decode(c.fetch(transport, resolver_path(m), LIMIT)))
+                    authenticate_binding(m, resolver, c.decode(c.fetch(transport, binding_path(m), 4096)))
+                    view = self.read()
+                    if not view or view["manifest"] != m or view["index"] != data or "binding" not in view:
+                        raise Deferred("gaming_editorial_local_activation_pending")
+                    batch.acknowledge(view, results)
+                return "EDITORIAL_BATCH_PENDING" if editorial_rejected else status
+
             if old and old["generation"] == generation:
                 try:
                     local = self.read()
                 except (ValueError, OSError, KeyError, TypeError):
                     local = None
                 if local and local["manifest"] == old and "binding" in local:
-                    return "UNCHANGED"
+                    if batch is not None:
+                        self.images(data, transport)
+                    return finish("UNCHANGED", old)
                 self.images(data, transport)
                 guard()
                 resolver = validate_resolver(old, data, resolver_object(old, paths))
@@ -562,7 +600,7 @@ class Store:
                 transport.put_immutable(resolver_path(old), c.encode(resolver))
                 transport.put_immutable(binding_path(old), c.encode(binding))
                 self.activate(old, data, resolver, binding)
-                return "UNCHANGED"
+                return finish("UNCHANGED", old)
             if old_data:
                 removed = old_data["games"].keys() - data["games"].keys()
                 if removed:
@@ -579,19 +617,28 @@ class Store:
             if len(c.encode(resolver)) > LIMIT:
                 raise ValueError("Oversized Gaming resolution index")
             binding = sign_binding(m, resolver, self.directory)
+            if batch is not None:
+                authorize_editorial()
+                batch.check()
             transport.put_immutable(resolver_path(m), c.encode(resolver))
             transport.put_immutable(binding_path(m), c.encode(binding))
             transport.put_immutable(object_path(m), raw)
             if complete(transport, m) != data:
                 raise ValueError("Gaming navigation publisher readback differs")
+            if editorial_mode:
+                self.images(data, transport)  # validate image budget/bytes before publishing editorial
             guard()
+            if batch is not None:
+                authorize_editorial()
+                batch.check()
             if not transport.compare_and_swap(MANIFEST, previous, c.encode(m)):
                 raise Deferred("gaming_navigation_publisher_conflict")
-            self.images(data, transport)
+            if not editorial_mode:
+                self.images(data, transport)
             guard()
             self.activate(m, data, resolver, binding)
             (self.directory / "removal").unlink(missing_ok=True)
-            return "PUBLISHED"
+            return finish("PUBLISHED", m)
 
 
 def signed_source(boot):
@@ -658,7 +705,28 @@ def tick(schedule, role, profile, online, stopping):
                     guard()
                     if receipt != direct_receipts():
                         raise Deferred("gaming_navigation_mount_changed")
-                    status = store.publish(remote, data, guard, preserve_metadata=not metadata, asset=asset)
+                    # C13 v2 is opt-in for content whose redistribution is authorized.
+                    # History also preserves prior v2 metadata if the grant is later removed.
+                    editorial_mode = (os.path.lexists(store.directory / "editorial-v2.json")
+                                      or os.path.lexists(store.directory / "editorial-history.json"))
+                    batch = None
+                    editorial_error = False
+                    try:
+                        if editorial_mode and editorial_v2.authorized(store.directory):
+                            batch = editorial_v2.Batch.load(Path(profile) / "gaming-runtime-v1" / "inbox")
+                    except (OSError, ValueError, TypeError, KeyError, Deferred):
+                        editorial_error = True
+
+                    def authorize_editorial():
+                        guard()
+                        if not editorial_v2.authorized(store.directory) or direct_receipts() != receipt:
+                            raise Deferred("gaming_editorial_authorization_changed")
+
+                    status = store.publish(remote, data, guard, preserve_metadata=not metadata, asset=asset,
+                                           editorial_mode=editorial_mode, batch=batch,
+                                           authorize_editorial=authorize_editorial)
+                    if editorial_error or status == "EDITORIAL_BATCH_PENDING":
+                        return persistent_scheduler.Deferred("gaming_editorial_batch_pending")
                 else:
                     status = store.sync(remote, guard)
                 return status in ("UNCHANGED", "ACTIVATED", "PUBLISHED")
@@ -713,7 +781,9 @@ def main():
     if os.geteuid() != 0:
         return 2
     try:
-        if sys.argv[1:] == ["view"]:
+        if sys.argv[1:] == ["editorial-capabilities"]:
+            result = editorial_v2.capabilities()
+        elif sys.argv[1:] == ["view"]:
             store = Store(PROFILE).read()
             storage = "OFFLINE"
             if storage_retry.link_available():

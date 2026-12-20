@@ -1,8 +1,8 @@
 # C13 incremental · contrapropuesta Cloud para EmuELEC 1.0.13
 
-Estado: acuerdo bilateral [ACK EmuELEC](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7895363329), pendiente de implementación.
+Estado: acuerdo bilateral [ACK EmuELEC](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7895363329). Lector, merge, ACK y consulta de rol implementados en desarrollo; pruebas conjuntas y despliegue pendientes.
 Referencia del consumidor: [7eda7df8 / propuesta C13](https://github.com/masQelec/EmuELEC-Addon/blob/7eda7df8b2faecc29a05c48812a50b09528a3563/docs/C13_INCREMENTAL_PROPOSAL.md).
-No es una capability activa ni autoriza despliegue. Gaming v1 y USB permanecen intactos.
+La capability está implementada en el candidato; no está instalada ni autoriza despliegue. Gaming v1 y USB permanecen intactos.
 
 ## Identidad y revisión
 
@@ -37,6 +37,13 @@ El cliente descarga catálogo y solo imágenes nuevas por SHA; jamás accede a p
 
 ## Rol y negociación
 
-Se propone `python3 -B -m lib.gaming_navigation editorial-capabilities` mediante el mismo puente privilegiado que view/image. Respuesta version: gaming-navigation/1, result: OK, role: MASTER|CLIENT, editorial_protocols: lista (contendrá c13-editorial/2 únicamente si el lector y ACK están instalados). No exponer MAC, nombre de nodo ni secretos. La autorización se revalida en Cloud con la regla existente MASTER (MAC eth0 y nombre ZeroTier); no confiar en un rol declarado por EmuELEC. Fallo/desconocido deniega escritura y scraping integrado. Rol no equivale a permiso de redistribución o disponibilidad de credencial de publicación. Esta operación es propuesta, no existe todavía.
+Se propone `python3 -B -m lib.gaming_navigation editorial-capabilities` mediante el mismo puente privilegiado que view/image. Respuesta version: gaming-navigation/1, result: OK, role: MASTER|CLIENT, editorial_protocols: lista (contendrá c13-editorial/2 únicamente si el lector y ACK están instalados). No exponer MAC, nombre de nodo ni secretos. La autorización se revalida en Cloud con la regla existente MASTER (MAC eth0 y nombre ZeroTier); no confiar en un rol declarado por EmuELEC. Fallo/desconocido deniega escritura y scraping integrado. Rol no equivale a permiso de redistribución o disponibilidad de credencial de publicación. Operación implementada en el candidato con el detector autónomo existente; no requiere importar Kodi. El rol desconocido devuelve BLOCKED y una lista de protocolos vacía.
 No emitir v2 sin capability y ACK coordinado. El MASTER realiza scraping USB y GamingCloud exclusivamente; CLIENT importa gamelist.xml USB offline. Los permisos de redistribución de ScreenScraper no están acreditados: no publicar sus resultados sin confirmación. Se permiten datos/medios de autoría propia o autorizados, con el mismo formato.
 Validación conjunta dirigida: alta/cambio/baja, delta parcial, revisión obsoleta, imágenes duplicadas y corruptas, lote interrumpido, ACK idempotente, compatibilidad legacy, CLIENT sin proveedor, preservación de admisión y juegos nuevos sin metadatos. Sin instalación física ni publicación productiva.
+
+## Activación y límites de la implementación Cloud
+
+- Para publicar v2, MASTER debe tener primero una generación de navegación autenticada por el binding vigente y su credencial de publicación de laboratorio. Cloud mantiene un historial privado acotado a las últimas 64 generaciones autenticadas observadas por el publicador v2. Una fuente no reconocida queda pendiente; el inventario ordinario sigue avanzando. EmuELEC puede reexportar contra la vista actual sin volver a contactar al proveedor.
+- La autorización de redistribución es **independiente** de la capability y está desactivada inicialmente. Solo después de comprobar derechos de los contenidos procesados, el operador puede provisionar `gaming-navigation-v1/editorial-v2.json` en el userdata Cloud (root, 0600, directorio 0700), con JSON exacto `{"schema":2,"redistribution_authorized":true}`. No se crea automáticamente. Revocar retirando el permiso; conservar histórico y catálogo ya publicado. Cloud comprueba también el rol autónomo y la identidad del montaje antes de subir objetos editoriales y confirmar. EmuELEC conserva la responsabilidad de no exportar contenido sin derechos.
+- El inbox y su padre deben ser privados, propiedad del usuario efectivo del trabajador (en destino root, 0700). ACK atómico 0600 sin sobrescribir un ACK existente; el productor retira su marcador/ACK después de consumirlo. Los lotes inválidos o no reconocidos no reciben éxito. Cuando v2 está habilitado o ya existe historial, la edición de una revisión conservada tiene prioridad sobre el nuevo seed legacy; la vía legacy y sus marcadores permanecen intactos.
+- Evidencia: 20/20 pruebas dirigidas en snapshot de código GitHub (Python 3.12 y OpenSSL disponibles en el ejecutor), 12 de navegación (6 casos nuevos C13), 2 de contrato editorial y 6 de rol autónomo. Transporte GitHub simulado y datos sintéticos, sin OneDrive ni MASTER. No constituye prueba física, entrega EmuELEC ni acreditación del proveedor.
