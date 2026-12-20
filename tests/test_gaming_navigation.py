@@ -1,6 +1,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import subprocess
+from unittest.mock import patch
 
 from lib import gaming_catalog as c, gaming_navigation as nav
 from test_gaming_catalog_v2 import GitHubSimulation
@@ -18,6 +20,27 @@ class NavigationTests(unittest.TestCase):
         client.mkdir(mode=0o700)
         self.client = nav.Store(client)
         self.remote = GitHubSimulation()
+        key = self.master.directory / "navigation-signing.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key)], check=True)
+        key.chmod(0o600)
+        public = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout"])
+        authority = patch.object(nav, "navigation_key", return_value=public)
+        authority.start()
+        self.addCleanup(authority.stop)
+        images = patch.object(nav.Store, "image_root", lambda store: self.local_images(store))
+        images.start()
+        self.addCleanup(images.stop)
+
+    @staticmethod
+    def local_images(store):
+        path = store.directory / "images"
+        path.mkdir(mode=0o700, exist_ok=True)
+        return path
+
+    @staticmethod
+    def inventory(paths, annotations=None):
+        return nav.index(paths, annotations, versions={p: c.digest(p.encode()) for p in paths},
+                         resolver=True)
 
     def test_inventory_contains_all_platforms_without_payloads_or_personal_data(self):
         slot = self.master.root / "slot"
@@ -43,11 +66,11 @@ class NavigationTests(unittest.TestCase):
             nav.index(nav.walk_slot(slot))
 
     def test_atomic_visibility_and_offline_last_generation(self):
-        first = nav.index(["roms/gba/A.gba"])
+        first = self.inventory(["roms/gba/A.gba"])
         self.assertEqual(self.master.publish(self.remote, first), "PUBLISHED")
         self.assertEqual(self.client.sync(self.remote), "ACTIVATED")
         previous = self.client.read()
-        second = nav.index(["roms/gba/A.gba", "roms/nes/B.nes"])
+        second = self.inventory(["roms/gba/A.gba", "roms/nes/B.nes"])
         self.remote.fail_commit = True
         with self.assertRaises(OSError):
             self.master.publish(self.remote, second)
@@ -65,8 +88,8 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(self.client.read()["manifest"]["revision"], 2)
 
     def test_deletion_waits_for_a_second_complete_cut(self):
-        both = nav.index(["roms/gba/A.gba", "roms/nes/B.nes"])
-        partial = nav.index(["roms/gba/A.gba"])
+        both = self.inventory(["roms/gba/A.gba", "roms/nes/B.nes"])
+        partial = self.inventory(["roms/gba/A.gba"])
         self.master.publish(self.remote, both)
         with self.assertRaisesRegex(nav.Deferred, "removal_pending"):
             self.master.publish(self.remote, partial, now=lambda: 10)
@@ -78,14 +101,14 @@ class NavigationTests(unittest.TestCase):
 
     def test_editorial_cannot_grant_execution_or_publish_path(self):
         path = "roms/gba/A.gba"
-        doc = nav.index([path], {path: {"title": "Known title", "description": "Notes", "launch": "unsafe"}})
+        doc = self.inventory([path], {path: {"title": "Known title", "description": "Notes", "launch": "unsafe"}})
         self.master.publish(self.remote, doc)
-        retained = nav.index([path, "roms/nes/B.nes"])
+        retained = self.inventory([path, "roms/nes/B.nes"])
         self.master.publish(self.remote, retained, preserve_metadata=True)
         self.client.sync(self.remote)
         row = self.client.read()["index"]["games"][nav.game_id(path)]
         self.assertEqual((row["title"], row["description"]), ("Known title", "Notes"))
-        self.assertEqual(set(row), {"platform", "title", "format", "description", "images", "availability"})
+        self.assertEqual(set(row), {"platform", "title", "format", "description", "images", "availability", "resource_revision"})
         row["path"] = path
         bad = {"schema": nav.VERSION, "library": nav.LIBRARY, "games": {nav.game_id(path): row}}
         with self.assertRaises(ValueError):
@@ -95,7 +118,7 @@ class NavigationTests(unittest.TestCase):
         path = "roms/gba/A.gba"
         raw = b"\x89PNG\r\n\x1a\n" + b"Fixture"
         asset = {"type": "image/png", "bytes": len(raw), "sha256": c.digest(raw)}
-        doc = nav.index([path], {path: {"media": {"cover": asset}}})
+        doc = self.inventory([path], {path: {"media": {"cover": asset}}})
         self.remote.files[c.media_path(asset)] = raw
         self.master.publish(self.remote, doc)
         self.remote.files[c.media_path(asset)] = b"tampered"
@@ -105,3 +128,18 @@ class NavigationTests(unittest.TestCase):
         self.remote.files[c.media_path(asset)] = raw
         self.assertEqual(self.client.sync(self.remote), "ACTIVATED")
         self.assertEqual((self.client.image_root() / ("image-" + asset["sha256"])).read_bytes(), raw)
+
+    def test_corrupt_local_view_does_not_allow_rollback(self):
+        self.master.publish(self.remote, self.inventory(["roms/gba/A.gba"]))
+        first = self.remote.files[nav.MANIFEST]
+        self.client.sync(self.remote)
+        self.master.publish(self.remote, self.inventory(["roms/gba/A.gba", "roms/nes/B.nes"]))
+        self.client.sync(self.remote)
+        latest = self.remote.files[nav.MANIFEST]
+        self.client.path.write_bytes(b"corrupt")
+        self.remote.files[nav.MANIFEST] = first
+        with self.assertRaisesRegex(ValueError, "rollback"):
+            self.client.sync(self.remote)
+        self.remote.files[nav.MANIFEST] = latest
+        self.assertEqual(self.client.sync(self.remote), "ACTIVATED")
+        self.assertEqual(self.client.read()["manifest"]["revision"], 2)
