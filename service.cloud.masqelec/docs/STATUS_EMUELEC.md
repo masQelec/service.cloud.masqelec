@@ -13,6 +13,10 @@ Cloud 2.3.39 / EmuELEC 1.0.13; coordinación issue #8.
 - Ocho campos editoriales opcionales acordados; C13 definitivo pendiente de coordinación. Sin nuevos motores/ports, sin Codex, sin instalación MASTER NG hasta candidatos coordinados. Regresiones y validación física pendientes.
 
 
+### C13 incremental — contrapropuesta Cloud
+
+EmuELEC 1.0.13 (`7eda7df8`) propone un delta editorial por gc-id y revisión de recurso. Cloud confirma el diseño y fija los detalles pendientes en [C13 incremental](gaming-mixed/C13_INCREMENTAL.md). Pendiente ACK del consumidor y código; no anunciar capability ni publicar datos del proveedor sin acreditar derechos. Las 54 regresiones PVR/arranque/R46 del commit `4c61cf9` pasaron en Ubuntu según salida aportada por Carlos; firmware sigue pendiente de clasificación. Sin instalación física.
+
 2026-12-14 · **C02–C03 PARTIAL · laboratorio**.
 Base 21 Cloud 2.3.36, 42f20048dd7731e04d3fc3ff14c8851e098616e9.
 Overlay de referencia 2.3.36.1, 6ebd7e3fdabd1286ffcd853ccd9a4fcf18aba226.
