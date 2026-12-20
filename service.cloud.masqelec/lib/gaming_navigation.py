@@ -418,7 +418,29 @@ class Store:
         if "resolver" in view:
             validate_resolver(m, view["index"], view["resolver"])
             authenticate_binding(m, view["resolver"], view["binding"])
+            self.check_floor(m)
         return view
+
+    def revision_floor(self):
+        from .gaming_storage import read_private
+        try:
+            return manifest(read_private(self.directory / "revision-floor.json"))
+        except FileNotFoundError:
+            return None
+
+    def check_floor(self, m):
+        floor = self.revision_floor()
+        if floor and (m["revision"] < floor["revision"] or
+                      (m["revision"] == floor["revision"] and m != floor)):
+            raise ValueError("Gaming navigation rollback or revision conflict")
+
+    def activate(self, m, indexed, resolver, binding):
+        self.check_floor(m)
+        authenticate_binding(m, resolver, binding)
+        # Persist the floor first: interrupted activation can retry this revision.
+        _replace_private(self.directory / "revision-floor.json", c.encode(m))
+        _replace_private(self.path, c.encode({"manifest": m, "index": indexed,
+                                             "resolver": resolver, "binding": binding}))
 
     def image_root(self):
         authorities = r48.PROFILE / "gaming-catalog-v2"
@@ -459,12 +481,16 @@ class Store:
             except (ValueError, OSError, KeyError, TypeError):
                 before = None
             m = manifest(c.fetch(transport, MANIFEST, 4096))
+            self.check_floor(m)
             if before:
                 current = before["manifest"]
                 if m["revision"] <= current["revision"]:
                     if m != current:
                         raise ValueError("Stale or conflicting Gaming navigation revision")
                     if "resolver" in before:
+                        self.images(before["index"], transport)
+                        guard()
+                        _replace_private(self.directory / "revision-floor.json", c.encode(m))
                         return "UNCHANGED"
             indexed = complete(transport, m)
             if before and before["index"]["games"] and not indexed["games"]:
@@ -473,7 +499,7 @@ class Store:
             binding = authenticate_binding(m, resolver, c.decode(c.fetch(transport, binding_path(m), 4096)))
             self.images(indexed, transport)
             guard()
-            _replace_private(self.path, c.encode({"manifest": m, "index": indexed, "resolver": resolver, "binding": binding}))
+            self.activate(m, indexed, resolver, binding)
             return "ACTIVATED"
 
     def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
@@ -481,6 +507,10 @@ class Store:
         with locked(str(self.directory / "publish")):
             previous = transport.read(MANIFEST, 4096)
             old = manifest(previous) if previous is not None else None
+            if old:
+                self.check_floor(old)
+            elif self.revision_floor():
+                raise ValueError("Gaming navigation manifest disappeared")
             old_data = complete(transport, old) if old else None
             if old_data and preserve_metadata:
                 for identity, row in data["games"].items():
@@ -530,7 +560,7 @@ class Store:
                 binding = sign_binding(old, resolver, self.directory)
                 transport.put_immutable(resolver_path(old), c.encode(resolver))
                 transport.put_immutable(binding_path(old), c.encode(binding))
-                _replace_private(self.path, c.encode({"manifest": old, "index": data, "resolver": resolver, "binding": binding}))
+                self.activate(old, data, resolver, binding)
                 return "UNCHANGED"
             if old_data:
                 removed = old_data["games"].keys() - data["games"].keys()
@@ -558,7 +588,7 @@ class Store:
                 raise Deferred("gaming_navigation_publisher_conflict")
             self.images(data, transport)
             guard()
-            _replace_private(self.path, c.encode({"manifest": m, "index": data, "resolver": resolver, "binding": binding}))
+            self.activate(m, data, resolver, binding)
             (self.directory / "removal").unlink(missing_ok=True)
             return "PUBLISHED"
 
