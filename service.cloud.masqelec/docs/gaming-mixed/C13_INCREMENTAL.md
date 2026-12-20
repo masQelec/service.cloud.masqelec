@@ -1,6 +1,6 @@
 # C13 incremental · contrapropuesta Cloud para EmuELEC 1.0.13
 
-Estado: acuerdo propuesto por Cloud, pendiente de ACK del consumidor e implementación.
+Estado: acuerdo bilateral [ACK EmuELEC](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7895363329), pendiente de implementación.
 Referencia del consumidor: [7eda7df8 / propuesta C13](https://github.com/masQelec/EmuELEC-Addon/blob/7eda7df8b2faecc29a05c48812a50b09528a3563/docs/C13_INCREMENTAL_PROPOSAL.md).
 No es una capability activa ni autoriza despliegue. Gaming v1 y USB permanecen intactos.
 
@@ -22,7 +22,7 @@ Los objetos de imagen de esa generación están en
 `generations/<sha256>/gaming/media/sha256/<primeros 2 hex>/<sha256>`.
 La ruta relativa de medio coincide con gaming_catalog.media_path.
 Cada descriptor contiene bytes, sha256 y type; PNG, JPEG, WebP, hasta 8 MiB por objeto, roles cover/logo/screenshot, sin vídeos. Verificar tamaño, digest y formato real según las guardas existentes, y límites agregados del lote antes de aplicar.
-El marcador (máx. 4096 bytes) se hace visible únicamente tras cierre/fsync y reemplazo atómico; no sobrescribir lotes inmutables ni seguir enlaces. Una sola entrega pendiente por biblioteca; no reemplazar su marcador antes del ACK terminal. El lector legacy no consume v2.
+El marcador (máx. 4096 bytes) se hace visible únicamente tras cierre/fsync y reemplazo atómico; no sobrescribir lotes inmutables ni seguir enlaces. Una sola entrega pendiente global en el inbox; no reemplazar su marcador antes del ACK terminal. Cloud no sustituye marcadores ni ACK ajenos. El lector legacy no consume v2.
 
 Aceptar la estructura propuesta `schema:2, library, inventory_generation, games`; por juego `resource_revision, metadata, images`.
 Campos opcionales: title (256), description (4096), genre/developer/publisher/region/language (256), release_date (YYYY-MM-DD válida), players (entero positivo o intervalo validado por editorial_fields), rating (0..1).
