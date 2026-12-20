@@ -10,12 +10,18 @@ Cloud 2.3.39 / EmuELEC 1.0.13; coordinación issue #8.
 - USB independiente y offline: gamelist.xml nativo, rutas relativas, imágenes locales, raíz configurable, identidad persistente, ROMs compatibles, partidas y save states en USB. Se admiten bibliotecas preparadas externamente sin firma ni formato propietario. No cambiar IPC de admisión USB por esta decisión.
 - GamingCloud: Ubuntu RW, MASTER/CLIENTES RO. Cloud MASTER inventaría; EmuELEC MASTER enriquece y exporta C13; Cloud integra, autentica, firma y publica; CLIENTES sincronizan incrementalmente y consumen caché local persistente de imágenes. REMOTE_READ y partidas locales. Sin vídeos.
 - Redistribuir únicamente metadatos e imágenes cuya licencia y condiciones del proveedor lo permitan; pendiente acreditar permiso antes de publicar contenido de ScreenScraper.
-- Ocho campos editoriales opcionales acordados; C13 definitivo pendiente de coordinación. Sin nuevos motores/ports, sin Codex, sin instalación MASTER NG hasta candidatos coordinados. Regresiones y validación física pendientes.
+- Ocho campos editoriales opcionales acordados; C13 incremental acordado bilateralmente, pendiente de implementación. Sin nuevos motores/ports, sin Codex, sin instalación MASTER NG hasta candidatos coordinados. Regresiones y validación física pendientes.
 
 
-### C13 incremental — contrapropuesta Cloud
+### C13 incremental — acuerdo bilateral
 
-EmuELEC 1.0.13 (`7eda7df8`) propone un delta editorial por gc-id y revisión de recurso. Cloud confirma el diseño y fija los detalles pendientes en [C13 incremental](gaming-mixed/C13_INCREMENTAL.md). Pendiente ACK del consumidor y código; no anunciar capability ni publicar datos del proveedor sin acreditar derechos. Las 54 regresiones PVR/arranque/R46 del commit `4c61cf9` pasaron en Ubuntu según salida aportada por Carlos; firmware sigue pendiente de clasificación. Sin instalación física.
+EmuELEC 1.0.13 (`7eda7df8`) propone un delta editorial por gc-id y revisión de recurso. Cloud confirma el diseño y fija los detalles pendientes en [C13 incremental](gaming-mixed/C13_INCREMENTAL.md). [ACK EmuELEC](https://github.com/masQelec/service.cloud.masqelec/issues/8#issuecomment-7895363329): acepta revisión opaca, marcador v2 separado, medios SHA, ACK terminal, merge parcial y consulta de rol. Una entrega pendiente global en el inbox; no sustituir marcadores ni ACK ajenos. Pendiente implementación y pruebas conjuntas; no anunciar capability ni publicar contenido del proveedor sin acreditar derechos. Sin instalación física.
+
+### Regresiones dirigidas Cloud 2.3.39
+
+- `4c61cf9`: 54 pruebas PVR/arranque/R46 PASS en Ubuntu (30+7+17), según salida aportada por Carlos.
+- Firmware: 895 pruebas en modo laboratorio solo dentro del proceso Python, 843 PASS y 52 errores `INVALID_BOOTSTRAP_RESOURCE`. El PEM y los cuatro manifest.json/manifest.sig NG/NE del checkout tenían modo 0664. Tras corregir esos cinco archivos a 0644, los cuatro módulos afectados pasaron 57/57 (incluidos los 52 previos). Cobertura acumulada de las 895 pruebas: PASS; no se repitió la batería completa. `RUNTIME_ENABLED=True` restaurado al salir de la prueba; sin cambios de firmware, bytes de claves ni controles de confianza. Preparar futuros checkouts/ZIP con permisos no escribibles por grupo/otros; Git no conserva este bit de permisos.
+- Las pruebas físicas y la consolidación final siguen pendientes.
 
 2026-12-14 · **C02–C03 PARTIAL · laboratorio**.
 Base 21 Cloud 2.3.36, 42f20048dd7731e04d3fc3ff14c8851e098616e9.
