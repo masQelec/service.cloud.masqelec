@@ -56,7 +56,21 @@ class RunnerTests(unittest.TestCase):
             Path(temp.name) / "writer-fence"
         )
 
+        from lib import quiesce
+        from lib import rclone_two_mount_normalization_guards as normalizer
+
+        # Exercise the real admission and writer locks, but never use
+        # the host's /run or /storage state in this isolated test.
+        operation = quiesce.operation
+        admission_root = Path(temp.name) / "quiesce"
+
         for patcher in (
+            mock.patch.object(
+                quiesce, "operation",
+                side_effect=lambda *args, **kwargs: operation(admission_root, **kwargs)
+            ),
+            mock.patch.object(guard, "legacy_recovery_pending", return_value=False),
+            mock.patch.object(normalizer, "run_scheduled", return_value="NO_PENDING"),
             mock.patch.object(
                 fence, "FENCE_PARENT",
                 self.fence_parent
