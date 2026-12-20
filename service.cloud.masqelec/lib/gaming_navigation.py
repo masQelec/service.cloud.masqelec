@@ -276,6 +276,47 @@ def resolver_path(m):
     return BASE + "resolver-" + m["generation"] + ".json"
 
 
+def binding_path(m):
+    return BASE + "binding-" + m["generation"] + ".json"
+
+
+def binding_body(m, resolver):
+    return {"schema": "gaming-resolution/1", "manifest": m,
+            "resolver_sha256": c.digest(c.encode(resolver))}
+
+
+def authenticate_binding(m, resolver, binding):
+    from base64 import b64decode
+    from .firmware_signature import verify_signature
+
+    body = binding_body(m, resolver)
+    if set(binding) != {"body", "signature"} or binding["body"] != body:
+        raise ValueError("Gaming resolution binding mismatch")
+    key = r48.Pilot(r48.PROFILE, "").trusted_key()
+    verify_signature(b"masqelec-gaming-resolution-v1\\0" + c.encode(body),
+                     b64decode(binding["signature"], validate=True), key)
+    return binding
+
+
+def sign_binding(m, resolver, directory):
+    from base64 import b64encode
+    from tempfile import NamedTemporaryFile
+    import subprocess
+    from .gaming_storage import read_private
+
+    body = binding_body(m, resolver)
+    key = read_private(directory / "navigation-signing.pem")
+    with NamedTemporaryFile(dir=directory) as message, NamedTemporaryFile(dir=directory) as sealed:
+        message.write(b"masqelec-gaming-resolution-v1\\0" + c.encode(body))
+        message.flush()
+        sealed.write(key)
+        sealed.flush()
+        result = subprocess.run(["/usr/bin/openssl", "pkeyutl", "-sign", "-rawin",
+                                 "-inkey", sealed.name, "-in", message.name],
+                                capture_output=True, check=True, timeout=5)
+    return authenticate_binding(m, resolver, {"body": body, "signature": b64encode(result.stdout).decode("ascii")})
+
+
 def validate_resolver(m, indexed, resolver):
     if (set(resolver) != {"library", "generation", "paths"}
             or resolver["library"] != LIBRARY or resolver["generation"] != m["generation"]
@@ -323,13 +364,14 @@ class Store:
         if len(raw) > 2 * LIMIT + 8192:
             raise ValueError("Stored Gaming navigation is oversized")
         view = c.decode(raw)
-        if not isinstance(view, dict) or set(view) not in ({"manifest", "index"}, {"manifest", "index", "resolver"}):
+        if not isinstance(view, dict) or set(view) not in ({"manifest", "index"}, {"manifest", "index", "resolver", "binding"}):
             raise ValueError("Invalid stored Gaming navigation view")
         m = manifest(c.encode(view["manifest"]))
         index_raw = c.encode(view["index"])
         validate_index(c.checked_bytes(index_raw, m["bytes"], m["generation"], LIMIT))
         if "resolver" in view:
             validate_resolver(m, view["index"], view["resolver"])
+            authenticate_binding(m, view["resolver"], view["binding"])
         return view
 
     def image_root(self):
@@ -379,9 +421,10 @@ class Store:
             if before and before["index"]["games"] and not indexed["games"]:
                 raise ValueError("Empty navigation update would discard the library")
             resolver = validate_resolver(m, indexed, c.decode(c.fetch(transport, resolver_path(m), LIMIT)))
+            binding = authenticate_binding(m, resolver, c.decode(c.fetch(transport, binding_path(m), 4096)))
             self.images(indexed, transport)
             guard()
-            _replace_private(self.path, c.encode({"manifest": m, "index": indexed, "resolver": resolver}))
+            _replace_private(self.path, c.encode({"manifest": m, "index": indexed, "resolver": resolver, "binding": binding}))
             return "ACTIVATED"
 
     def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
@@ -427,8 +470,10 @@ class Store:
                 self.images(data, transport)
                 guard()
                 resolver = validate_resolver(old, data, resolver_object(old, paths))
+                binding = sign_binding(old, resolver, self.directory)
                 transport.put_immutable(resolver_path(old), c.encode(resolver))
-                _replace_private(self.path, c.encode({"manifest": old, "index": data, "resolver": resolver}))
+                transport.put_immutable(binding_path(old), c.encode(binding))
+                _replace_private(self.path, c.encode({"manifest": old, "index": data, "resolver": resolver, "binding": binding}))
                 return "UNCHANGED"
             if old_data:
                 removed = old_data["games"].keys() - data["games"].keys()
@@ -445,7 +490,9 @@ class Store:
             resolver = validate_resolver(m, data, resolver_object(m, paths))
             if len(c.encode(resolver)) > LIMIT:
                 raise ValueError("Oversized Gaming resolution index")
+            binding = sign_binding(m, resolver, self.directory)
             transport.put_immutable(resolver_path(m), c.encode(resolver))
+            transport.put_immutable(binding_path(m), c.encode(binding))
             transport.put_immutable(object_path(m), raw)
             if complete(transport, m) != data:
                 raise ValueError("Gaming navigation publisher readback differs")
@@ -454,7 +501,7 @@ class Store:
                 raise Deferred("gaming_navigation_publisher_conflict")
             self.images(data, transport)
             guard()
-            _replace_private(self.path, c.encode({"manifest": m, "index": data, "resolver": resolver}))
+            _replace_private(self.path, c.encode({"manifest": m, "index": data, "resolver": resolver, "binding": binding}))
             (self.directory / "removal").unlink(missing_ok=True)
             return "PUBLISHED"
 
