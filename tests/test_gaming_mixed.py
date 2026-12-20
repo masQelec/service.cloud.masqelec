@@ -261,7 +261,7 @@ class MixedTests(TestCase):
             mixed.refresh(schedule, stopping=lambda: False, link_available=lambda: self.online,
                           request_factory=lambda: request)
 
-        with patch.object(mixed, "configured", return_value=self.service):
+        with patch.object(mixed, "legacy_configured", return_value=self.service):
             tick()
             self.assertEqual(self.remote.reads, [])
             self.assertEqual(self.catalog.state()["active"], self.generation)
