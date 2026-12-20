@@ -54,7 +54,7 @@ class Direct(mixed.Mixed):
         groups = {}
         for gid, row in doc["index"]["games"].items():
             groups.setdefault(row["platform"], {})[gid] = {
-                "metadata": {"title": row["title"], "description": row["description"]},
+                "metadata": {"title": row["title"], "description": row["description"], **nav.editorial_fields(row)},
                 "images": row["images"], "strategy": "REMOTE_READ" if eligible(row) else None,
                 "availability": "UNVERIFIED" if eligible(row) else "PREPARATION_UNSUPPORTED"}
         view = {"library": nav.LIBRARY, "generation": generation, "platforms": groups}

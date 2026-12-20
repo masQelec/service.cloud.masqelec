@@ -1,6 +1,7 @@
 """Descriptive, locally browsable GamingCloud view with no execution authority."""
 from dataclasses import dataclass
 import fcntl
+from datetime import date
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -25,6 +26,8 @@ MAX_ENTRIES = 85000
 EXCLUSIVE = fcntl.LOCK_EX | fcntl.LOCK_NB
 PLATFORM = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 MEDIA = {"cover", "logo", "screenshot"}
+EDITORIAL_TEXT = frozenset(("genre", "developer", "publisher", "region", "language"))
+EDITORIAL = EDITORIAL_TEXT | {"release_date", "players", "rating"}
 ROM_EXTENSIONS = frozenset("""
     7z zip nes fds unf unif gba gb gbc sfc smc fig swc bs st vb z64 n64 v64 nds dsi 3ds cia
     cue chd iso gdi ccd m3u pbp cso rvz gcz wud wux wbfs nrg cdi
@@ -196,6 +199,7 @@ def index(paths, annotations=None, *, versions=None, resolver=False):
                      "description": description if text(description, 4096, empty=True) else "",
                      "images": images,
                      "availability": "UNVERIFIED"}
+        rows[key].update(editorial_fields(source))
         if versions is not None:
             rows[key]["resource_revision"] = versions[path]
         if resolver:
@@ -212,6 +216,33 @@ def text(value, maximum, *, empty=False):
             and all(char in "\n\t" or (ord(char) >= 32 and ord(char) != 127) for char in value))
 
 
+def editorial_fields(source):
+    """Project optional presentation fields; never use them for admission."""
+    result = {}
+    for key in EDITORIAL_TEXT:
+        value = source.get(key)
+        if text(value, 256):
+            result[key] = value
+    value = source.get("release_date")
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        try:
+            date.fromisoformat(value)
+            result["release_date"] = value
+        except ValueError:
+            pass
+    value = source.get("players")
+    if type(value) is int and 1 <= value <= 2**31 - 1:
+        result["players"] = value
+    elif isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,8}[-–][1-9][0-9]{0,8}", value):
+        low, high = map(int, re.split("[-–]", value))
+        if low <= high:
+            result["players"] = value
+    value = source.get("rating")
+    if type(value) in (int, float) and 0 <= value <= 1:
+        result["rating"] = value
+    return result
+
+
 def image_descriptor(image):
     return (isinstance(image, dict) and set(image) == {"bytes", "sha256", "type"}
             and fullmatch(c.SHA, image["sha256"]) and type(image["bytes"]) is int
@@ -226,7 +257,7 @@ def validate_index(raw):
         raise ValueError("Invalid Gaming navigation schema")
     for key, row in obj["games"].items():
         if (not re.fullmatch(r"gc-[a-f0-9]{32}", key) or not isinstance(row, dict)
-                or set(row) - {"resource_revision", "relative_path"} != {
+                or set(row) - ({"resource_revision", "relative_path"} | EDITORIAL) != {
                     "platform", "format", "title", "description", "images", "availability"}
                 or ("resource_revision" in row and not fullmatch(c.SHA, row["resource_revision"]))
                 or not fullmatch(PLATFORM, row["platform"])
@@ -453,9 +484,11 @@ class Store:
             old_data = complete(transport, old) if old else None
             if old_data and preserve_metadata:
                 for identity, row in data["games"].items():
-                    if identity in old_data["games"]:
+                    prior = old_data["games"].get(identity)
+                    if prior and row.get("resource_revision") == prior.get("resource_revision"):
                         for key in ("title", "description", "images"):
-                            row[key] = old_data["games"][identity][key]
+                            row[key] = prior[key]
+                        row.update(editorial_fields(prior))
             known = {image["sha256"]: image for row in (old_data or {"games": {}})["games"].values()
                      for image in row["images"].values()}
             accepted = {}
