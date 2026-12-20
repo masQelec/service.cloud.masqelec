@@ -130,6 +130,7 @@ class CoordinatorTests(unittest.TestCase):
                 "xmltv_activity_allowed": lambda: True,
                 "reconcile_xmltv_config": self.config,
                 "pending_transaction": self.pending,
+                "refetch": SimpleNamespace(pending=Mock(return_value=False)),
                 "native_playlist": SimpleNamespace(
                     busy=Mock(return_value=False),
                     RECEIPT=self.receipt
@@ -314,6 +315,12 @@ class CoordinatorTests(unittest.TestCase):
                 "health",
             ],
         )
+
+    def test_pending_refetch_blocks_binary_update(self):
+        self.ns["refetch"].pending.return_value = True
+        self.run_cycle()
+        self.runtime.assert_not_called()
+        self.playlist.assert_called_once()
 
     def test_unverified_iptv_limit_blocks_playlist(self):
         self.iptv_limit.side_effect = None

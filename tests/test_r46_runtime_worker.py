@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from lib import cloud_daemon, constants, gaming, gaming_slot3_runtime, persistent_scheduler
-from lib import pvr_http, quiesce, storage_retry
+from lib import gaming_mixed, pvr_http, quiesce, storage_retry
 from lib import rclone_runtime_update as runtime
 from lib import rclone_two_mount_boot_guard as guard
 from lib import rclone_two_mount_journal as journal
@@ -94,6 +94,7 @@ class RuntimeWorkerTest(unittest.TestCase):
         # Exercise the interrupted cutover path, which uses the same idle gate
         # as first activation. Intercept only the destructive rollback boundary.
         journal._replace_private(self.runtime / "state", b"switching\n")
+        runtime.install_entry(self.runtime / "previous", content=b"#!/bin/sh\nexit 0\n")
         self.boot = "fixture-boot"
         self.schedule = persistent_scheduler.Schedule(self.root / "schedule", self.boot, "test", "2.3.37")
         self.kodi = Kodi()
@@ -143,6 +144,10 @@ class RuntimeWorkerTest(unittest.TestCase):
         self.apply_patch(guard.recovery_required, "__kwdefaults__",
                          dict(guard.recovery_required.__kwdefaults__, parent=str(txn.parent), state_path=str(state)))
         self.apply_patch(rollout.mode, "__defaults__", (False, str(state)))
+        self.apply_patch(rollout, "STATE_PATH", str(state))
+        # Catalog refresh has its own integration tests; do not touch the real
+        # catalog, network or credentials from the runtime-worker fixture.
+        self.apply_patch(gaming_mixed, "refresh", lambda *args, **kwargs: None)
         self.apply_patch(runtime, "ROOT", self.runtime)
         self.apply_patch(gaming_slot3_runtime, "PROFILE", self.runtime / "gaming")
         self.apply_patch(runtime, "tick", partial(runtime.tick, root=self.runtime, binary=self.root / "rclone"))
@@ -176,6 +181,11 @@ class RuntimeWorkerTest(unittest.TestCase):
         self.assertEqual(self.run_worker()["status"], "success")
         self.assertEqual(self.tvh_reads, ["/api/status/activity"])
         self.assertEqual(self.after_gate, [self.runtime / "state"])
+
+    def test_missing_rollback_blocks_recovery(self):
+        (self.runtime / "previous").unlink()
+        self.assert_blocked("blocked_rollback_unavailable")
+        self.assertEqual(self.tvh_reads, [])
 
     def test_kodi_playback_blocks(self):
         self.kodi.playing = True
@@ -247,7 +257,13 @@ class RuntimeWorkerTest(unittest.TestCase):
     def test_active_runtime_dispatches_real_slot_maintenance(self):
         journal._replace_private(self.runtime / "state", b"active\n")
         journal._replace_private(self.runtime / "enable", b"NG\n")
-        runtime.install_entry(self.root / "rclone", content=runtime.launcher(self.runtime / runtime.GENERATION))
+        generation = self.runtime / runtime.GENERATION
+        generation.mkdir(mode=0o700)
+        for name in runtime.NAMES:
+            runtime.install_entry(generation / name, content=b"#!/bin/sh\nexit 0\n")
+        # This test checks slot dispatch, not the physical multimedia FUSE health.
+        self.apply_patch(runtime, "media_healthy", lambda expected: expected == generation / "rclone")
+        runtime.install_entry(self.root / "rclone", content=runtime.launcher(generation))
         self.assertEqual(self.run_worker()["status"], "success")
         self.assertIn("[GAMING_DISABLED]", self.logs[-1][1])
         self.assertEqual(self.after_gate, [])

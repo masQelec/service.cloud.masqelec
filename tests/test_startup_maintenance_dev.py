@@ -53,6 +53,7 @@ class StartupShutdownTests(unittest.TestCase):
             "utils": SimpleNamespace(is_online=lambda: True, is_client=lambda: client,
                                      load_catalog_github=publish),
             "core_catalog": catalog,
+            "quiesce": SimpleNamespace(ROOT=None, has_kodi_jobs=lambda _: False),
             "xbmc": SimpleNamespace(Monitor=lambda: monitor,
                 Player=lambda: SimpleNamespace(isPlaying=lambda: False),
                 getCondVisibility=lambda _: False, executeJSONRPC=Mock()),
