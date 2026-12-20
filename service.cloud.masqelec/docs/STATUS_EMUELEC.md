@@ -1,5 +1,18 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## Decisión vigente 2026-12-20 · scraping y USB
+
+Esta sección prevalece sobre decisiones históricas incompatibles de este documento.
+Cloud 2.3.39 / EmuELEC 1.0.13; coordinación issue #8.
+
+- USB y GamingCloud son los únicos orígenes visibles. LOCAL es almacenamiento técnico y mecanismo interno.
+- ScreenScraper predeterminado; exclusivamente EmuELEC MASTER realiza scraping integrado, tanto USB como GamingCloud. CLIENTES no realizan scraping integrado ni reciben credenciales. Cloud no gestiona proveedores.
+- USB independiente y offline: gamelist.xml nativo, rutas relativas, imágenes locales, raíz configurable, identidad persistente, ROMs compatibles, partidas y save states en USB. Se admiten bibliotecas preparadas externamente sin firma ni formato propietario. No cambiar IPC de admisión USB por esta decisión.
+- GamingCloud: Ubuntu RW, MASTER/CLIENTES RO. Cloud MASTER inventaría; EmuELEC MASTER enriquece y exporta C13; Cloud integra, autentica, firma y publica; CLIENTES sincronizan incrementalmente y consumen caché local persistente de imágenes. REMOTE_READ y partidas locales. Sin vídeos.
+- Redistribuir únicamente metadatos e imágenes cuya licencia y condiciones del proveedor lo permitan; pendiente acreditar permiso antes de publicar contenido de ScreenScraper.
+- Ocho campos editoriales opcionales acordados; C13 definitivo pendiente de coordinación. Sin nuevos motores/ports, sin Codex, sin instalación MASTER NG hasta candidatos coordinados. Regresiones y validación física pendientes.
+
+
 2026-12-14 · **C02–C03 PARTIAL · laboratorio**.
 Base 21 Cloud 2.3.36, 42f20048dd7731e04d3fc3ff14c8851e098616e9.
 Overlay de referencia 2.3.36.1, 6ebd7e3fdabd1286ffcd853ccd9a4fcf18aba226.
