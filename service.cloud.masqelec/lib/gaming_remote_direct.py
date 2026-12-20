@@ -1,0 +1,167 @@
+"""Direct read-only ROM admission; no payload copy or content hash."""
+import os
+import stat
+from pathlib import Path
+
+from . import gaming_navigation as nav, gaming_slot3_runtime as slot
+from . import gaming_mixed as mixed, quiesce as q
+from . import gaming_catalog as catalog
+
+# Descriptor-based and executable content needs a separately negotiated policy.
+COMPLEX = frozenset(("cue", "gdi", "m3u", "ccd", "sh", "cia", "wux", "wad", "pak", "love", "p8"))
+
+def receipts():
+    targets = (slot.plan.GAMING_ROOT, slot.view.VIEW)
+    records = [slot.mount_receipt(target) for target in targets]
+    if not all(slot.owns_mount(target, record) for target, record in zip(targets, records)):
+        raise mixed.Denied("MOUNT_UNAVAILABLE")
+    if records[0]["device"] != records[1]["device"]:
+        raise mixed.Denied("MOUNT_CHANGED")
+    return records
+
+def eligible(row):
+    return row["platform"] != "ports" and row["format"] not in COMPLEX
+
+def document():
+    result = nav.Store(nav.PROFILE).read()
+    if not result:
+        raise mixed.Denied("NAVIGATION_UNAVAILABLE")
+    return result
+
+class Direct(mixed.Mixed):
+    def __init__(self, boot):
+        super().__init__(q.ROOT, nav.PROFILE, boot, None, receipts=receipts)
+
+    def view(self, session, *, create=False, extended=False):
+        if extended:
+            raise mixed.Denied("EXTENSION_UNSUPPORTED")
+        doc = document()
+        generation = doc["manifest"]["generation"]
+        with q._lock("admission", mixed.EXCLUSIVE, self.root):
+            self.interface(session)
+            old = q.read_state(self.root, mixed.VIEW)
+            if old and old.get("session") == session:
+                pin = self.pin(session)
+                if pin["generation"] != generation:
+                    raise mixed.Denied("NAVIGATION_CHANGED")
+            elif create:
+                pin = {"boot": self.boot, "session": session, "generation": generation,
+                       "expires_at": self.clock() + mixed.VIEW_AGE, "extended": False}
+                q.write_state(self.root, mixed.VIEW, pin)
+            else:
+                raise mixed.Denied("CATALOG_NOT_PINNED")
+        groups = {}
+        for gid, row in doc["index"]["games"].items():
+            groups.setdefault(row["platform"], {})[gid] = {
+                "metadata": {"title": row["title"], "description": row["description"]},
+                "images": row["images"], "strategy": "REMOTE_READ" if eligible(row) else None,
+                "availability": "UNVERIFIED" if eligible(row) else "PREPARATION_UNSUPPORTED"}
+        view = {"library": nav.LIBRARY, "generation": generation, "platforms": groups}
+        return {**view, "digest": catalog.digest(catalog.encode(view)),
+                "expires_at": pin["expires_at"], "storage": self.storage()}
+
+    def row(self, request):
+        doc = document()
+        row = doc["index"]["games"].get(request["game"])
+        if (request["library"] != nav.LIBRARY or request["generation"] != doc["manifest"]["generation"]
+                or not row or row["platform"] != request["system"] or not eligible(row)):
+            raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+        return row
+
+    def resource(self, request):
+        row = self.row(request)
+        if self.online(self.root)["route"] == "UNAVAILABLE":
+            raise mixed.Denied("OFFLINE")
+        before = self.receipts()
+        versions = {}
+        paths = nav.walk_slot(self.mount, versions=versions)
+        matches = [path for path, system, fmt, _ in nav.choices(paths)
+                   if system == request["system"] and fmt == row["format"]
+                   and nav.game_id(path) == request["game"]]
+        if len(matches) != 1:
+            raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+        path = matches[0]
+        if row.get("resource_revision") and row["resource_revision"] != versions[path]:
+            raise mixed.Denied("NAVIGATION_CHANGED")
+        source = self.mount / path
+        identity = self.remote_identity(source)
+        if before != self.receipts():
+            raise mixed.Denied("MOUNT_CHANGED")
+        return str(source), identity, before
+
+    def remote_identity(self, source):
+        parts = source.relative_to(self.mount).parts
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(self.mount, flags)
+        try:
+            device = os.fstat(fd).st_dev
+            for part in parts[:-1]:
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                if os.fstat(fd).st_dev != device:
+                    raise mixed.Denied("MOUNT_CHANGED")
+            info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_size <= 0:
+                raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+            return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns]
+        finally:
+            os.close(fd)
+
+    def _prepare(self, session, request):
+        rid = request["reservation"]
+        with q._lock("admission", mixed.EXCLUSIVE, self.root):
+            self.interface(session)
+            if self.pin(session)["generation"] != request["generation"]:
+                raise mixed.Denied("NAVIGATION_CHANGED")
+            if q.read_state(self.root, "mixed-retired-" + rid):
+                raise mixed.Denied("RESERVATION_RETIRED")
+            old = q.read_state(self.root, mixed.GAME)
+            if old:
+                if old["state"] == "PREPARED" and old["session"] == session and old["boot"] == self.boot:
+                    if self.clock() >= old["expires_at"]:
+                        self.retire(old, "CANCELLED")
+                    elif all(old.get(key) == request[key] for key in mixed.FIELDS["prepare"]):
+                        return self.result(old)
+                    else:
+                        raise mixed.Denied("RESERVATION_ACTIVE")
+                else:
+                    raise mixed.Denied("RESERVATION_ACTIVE")
+            state = {key: request[key] for key in mixed.FIELDS["prepare"]}
+            state.update(boot=self.boot, session=session, state="PREPARING", direct=True)
+            q.write_state(self.root, mixed.GAME, state)
+        try:
+            source, identity, receipt = self.resource(request)
+            with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                self.interface(session)
+                self.pin(session)
+                self.check_cancel(rid)
+                state.update(state="PREPARED", strategy="REMOTE_READ", source=source,
+                             identity=identity, receipt=receipt, bytes=identity[2],
+                             expires_at=self.clock() + mixed.PREPARED_AGE)
+                q.write_state(self.root, mixed.GAME, state)
+            return self.result(state)
+        except BaseException:
+            with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                self.retire(state, "CANCELLED")
+            raise
+
+    def release_content(self, state):
+        if not state.get("direct"):
+            super().release_content(state)
+
+    def control(self, op, session, rid):
+        if op != "handoff":
+            return super().control(op, session, rid)
+        with q._lock("mixed-work", mixed.EXCLUSIVE, self.root):
+            state = q.read_state(self.root, mixed.GAME)
+            if not state or (state["session"], state["boot"], state["reservation"]) != (session, self.boot, rid):
+                raise mixed.Denied("RESERVATION_UNKNOWN")
+            self.row(state)
+            if (self.receipts() != state["receipt"] or
+                    self.remote_identity(Path(state["source"])) != state["identity"]):
+                raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+            observed = self.probe()
+            with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                self.interface(session)
+                return self._control(op, session, rid, observed, offer={"source": state["source"]})

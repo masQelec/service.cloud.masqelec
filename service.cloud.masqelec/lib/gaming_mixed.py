@@ -624,7 +624,7 @@ def validate(request):
             raise ValueError("Invalid selection")
 
 
-def configured(boot):
+def legacy_configured(boot):
     try:
         _private_dir(r22.PROFILE)
     except FileNotFoundError:
@@ -640,9 +640,18 @@ def configured(boot):
                  limits=q.read_state(r22.PROFILE, "mixed-policy.json"))
 
 
+def configured(boot):
+    from . import gaming_remote_direct, gaming_slot3_runtime
+    if not rclone_runtime_update.qualified_ng():
+        return None
+    if not rclone_runtime_update.read_flag(gaming_slot3_runtime.PROFILE / "enable", b"NG\n"):
+        return None
+    return gaming_remote_direct.Direct(boot)
+
+
 def refresh(schedule, *, stopping, link_available, role="MASTER", request_factory=gaming_github.https_contents_request):
     """Run the existing C12 sync through the Kodi scheduler for this opt-in."""
-    mixed = configured(schedule.boot)
+    mixed = legacy_configured(schedule.boot)
     if mixed is None:
         return
     settings = mixed.profile / "gaming-runtime-v1" / "config.json"
@@ -673,6 +682,8 @@ def refresh(schedule, *, stopping, link_available, role="MASTER", request_factor
 def command(request, mixed):
     validate(request)
     op = request["operation"]
+    if op == "capabilities" and mixed is not None and mixed.source is None:
+        return {"result": "OK", "gaming": 1, "capabilities": [VERSION], "preparation": ["REMOTE_READ"]}
     if op == "capabilities":
         response = {"result": "OK", "gaming": 1, "capabilities": [VERSION] if mixed else [],
                     "preparation": ["LOCAL_PREPARATION"] if mixed else []}

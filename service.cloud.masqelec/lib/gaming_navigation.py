@@ -414,6 +414,11 @@ def signed_source(boot):
         return None
 
 
+def direct_receipts():
+    from .gaming_remote_direct import receipts
+    return receipts()
+
+
 def tick(schedule, role, profile, online, stopping):
     if role not in ("MASTER", "CLIENT") or not online or stopping() or q.closed(q.ROOT):
         return
@@ -421,7 +426,7 @@ def tick(schedule, role, profile, online, stopping):
     if not config_path.is_dir() and role == "MASTER":
         # A MASTER without the account-3 units must not list another mount.
         try:
-            r48.Pilot.mount_receipts()
+            direct_receipts()
         except (OSError, ValueError):
             return
     store = Store(Path(profile))
@@ -447,7 +452,7 @@ def tick(schedule, role, profile, online, stopping):
                 if publish:
                     if not remote.publish_authorized:
                         return persistent_scheduler.Deferred("gaming_navigation_publisher_unconfigured")
-                    receipt = r48.Pilot.mount_receipts()
+                    receipt = direct_receipts()
                     metadata, asset = editorial(signed_source(schedule.boot))
                     try:
                         local_metadata, asset = editorial_handoff(Path(profile) / "gaming-runtime-v1" / "inbox")
@@ -458,7 +463,7 @@ def tick(schedule, role, profile, online, stopping):
                     data = index(walk_slot(Path(r48.view.VIEW), guard, versions=versions), metadata,
                                  versions=versions)
                     guard()
-                    if receipt != r48.Pilot.mount_receipts():
+                    if receipt != direct_receipts():
                         raise Deferred("gaming_navigation_mount_changed")
                     status = store.publish(remote, data, guard, preserve_metadata=not metadata, asset=asset)
                 else:
@@ -495,18 +500,11 @@ def resolve(session, boot, system, identity, generation):
     with q._lock("admission", EXCLUSIVE, q.ROOT):
         mixed.interface(session)
         pin = mixed.pin(session)
-    try:
-        signed, library, platforms, _ = mixed.source.verified_index(pin["generation"])
-        platform = platforms.get(system)
-        for game_id_value, game in (platform["games"].items() if platform else ()):
-            launch = game["launch"]
-            primary = launch.get("primary") or launch.get("port_script") or launch["discs"][0]
-            if game_id(platform["resources"][primary]["path"]) == identity:
-                return {"result": "OK", "library": library, "generation": signed, "system": system,
-                        "game": game_id_value}
-    except (ValueError, KeyError, OSError):
-        pass
-    return {"result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED"}
+    from .gaming_remote_direct import eligible
+    if pin["generation"] != generation or not eligible(row):
+        return {"result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED"}
+    return {"result": "OK", "library": LIBRARY, "generation": generation,
+            "system": system, "game": identity}
 
 
 def main():
@@ -518,7 +516,7 @@ def main():
             storage = "OFFLINE"
             if storage_retry.link_available():
                 try:
-                    r48.Pilot.mount_receipts()
+                    direct_receipts()
                     storage = "UNVERIFIED"
                 except (OSError, ValueError):
                     storage = "MOUNT_UNAVAILABLE"
