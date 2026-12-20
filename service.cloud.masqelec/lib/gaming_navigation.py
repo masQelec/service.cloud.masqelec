@@ -180,7 +180,7 @@ def editorial_handoff(inbox):
     return entries, asset
 
 
-def index(paths, annotations=None, *, versions=None):
+def index(paths, annotations=None, *, versions=None, resolver=False):
     rows = {}
     annotations = annotations or {}
     for path, platform, fmt, label in choices(paths):
@@ -198,6 +198,8 @@ def index(paths, annotations=None, *, versions=None):
                      "availability": "UNVERIFIED"}
         if versions is not None:
             rows[key]["resource_revision"] = versions[path]
+        if resolver:
+            rows[key]["relative_path"] = path
     return {"schema": VERSION, "library": LIBRARY, "games": rows}
 
 
@@ -224,7 +226,7 @@ def validate_index(raw):
         raise ValueError("Invalid Gaming navigation schema")
     for key, row in obj["games"].items():
         if (not re.fullmatch(r"gc-[a-f0-9]{32}", key) or not isinstance(row, dict)
-                or set(row) - {"resource_revision"} != {
+                or set(row) - {"resource_revision", "relative_path"} != {
                     "platform", "format", "title", "description", "images", "availability"}
                 or ("resource_revision" in row and not fullmatch(c.SHA, row["resource_revision"]))
                 or not fullmatch(PLATFORM, row["platform"])
@@ -233,6 +235,12 @@ def validate_index(raw):
                 or row["availability"] != "UNVERIFIED"
                 or not isinstance(row["images"], dict) or not row["images"].keys() <= MEDIA):
             raise ValueError("Invalid Gaming navigation entry")
+        if "relative_path" in row:
+            path = relative_path(row["relative_path"])
+            if game_id(path) != key or not any(
+                    system == row["platform"] and fmt == row["format"]
+                    for _, system, fmt, _ in choices([path])):
+                raise ValueError("Invalid Gaming resolution entry")
         for image in row["images"].values():
             if not image_descriptor(image):
                 raise ValueError("Invalid Gaming navigation image")
@@ -378,6 +386,9 @@ class Store:
                 raise ValueError("Empty or oversized Gaming navigation publication")
             generation = c.digest(raw)
             if old and old["generation"] == generation:
+                self.images(data, transport)
+                guard()
+                _replace_private(self.path, c.encode({"manifest": old, "index": data}))
                 return "UNCHANGED"
             if old_data:
                 removed = old_data["games"].keys() - data["games"].keys()
@@ -397,6 +408,9 @@ class Store:
             guard()
             if not transport.compare_and_swap(MANIFEST, previous, c.encode(m)):
                 raise Deferred("gaming_navigation_publisher_conflict")
+            self.images(data, transport)
+            guard()
+            _replace_private(self.path, c.encode({"manifest": m, "index": data}))
             (self.directory / "removal").unlink(missing_ok=True)
             return "PUBLISHED"
 
@@ -461,7 +475,7 @@ def tick(schedule, role, profile, online, stopping):
                         pass
                     versions = {}
                     data = index(walk_slot(Path(r48.view.VIEW), guard, versions=versions), metadata,
-                                 versions=versions)
+                                 versions=versions, resolver=True)
                     guard()
                     if receipt != direct_receipts():
                         raise Deferred("gaming_navigation_mount_changed")

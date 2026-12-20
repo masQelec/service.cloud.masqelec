@@ -90,21 +90,28 @@ class Direct(mixed.Mixed):
         if self.online(self.root)["route"] == "UNAVAILABLE":
             raise mixed.Denied("OFFLINE")
         before = self.receipts()
-        versions = {}
-        paths = nav.walk_slot(self.mount, versions=versions)
-        matches = [path for path, system, fmt, _ in nav.choices(paths)
-                   if system == request["system"] and fmt == row["format"]
-                   and nav.game_id(path) == request["game"]]
-        if len(matches) != 1:
-            raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
-        path = matches[0]
-        if row.get("resource_revision") and row["resource_revision"] != versions[path]:
-            raise mixed.Denied("NAVIGATION_CHANGED")
+        path = row.get("relative_path")
+        if not path or nav.game_id(path) != request["game"]:
+            raise mixed.Denied("RESOLUTION_INDEX_UNAVAILABLE")
+        nav.relative_path(path)
         source = self.mount / path
         identity = self.remote_identity(source)
+        revision = catalog.digest(catalog.encode([path, identity[2], identity[4]]))
+        if row.get("resource_revision") != revision:
+            raise mixed.Denied("NAVIGATION_CHANGED")
         if before != self.receipts():
             raise mixed.Denied("MOUNT_CHANGED")
         return str(source), identity, before
+
+    @staticmethod
+    def mount_id(fd):
+        with open("/proc/self/fdinfo/" + str(fd), encoding="ascii") as stream:
+            for line in stream:
+                if line.startswith("mnt_id:"):
+                    value = line.split()[1]
+                    if value.isdecimal():
+                        return value
+        raise mixed.Denied("MOUNT_UNVERIFIED")
 
     def remote_identity(self, source):
         parts = source.relative_to(self.mount).parts
@@ -112,13 +119,22 @@ class Direct(mixed.Mixed):
         fd = os.open(self.mount, flags)
         try:
             device = os.fstat(fd).st_dev
+            mount_id = self.mount_id(fd)
+            if mount_id != self.receipts()[1]["id"]:
+                raise mixed.Denied("MOUNT_CHANGED")
             for part in parts[:-1]:
                 child = os.open(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = child
-                if os.fstat(fd).st_dev != device:
+                if os.fstat(fd).st_dev != device or self.mount_id(fd) != mount_id:
                     raise mixed.Denied("MOUNT_CHANGED")
-            info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+            leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                info = os.fstat(leaf)
+                if self.mount_id(leaf) != mount_id:
+                    raise mixed.Denied("MOUNT_CHANGED")
+            finally:
+                os.close(leaf)
             if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_size <= 0:
                 raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
             return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns]
