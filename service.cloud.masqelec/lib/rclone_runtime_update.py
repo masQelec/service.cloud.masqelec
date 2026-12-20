@@ -248,6 +248,33 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
     phase = state(root)
     enabled = read_flag(root / "enable", b"NG\n")
     rollback = read_flag(root / "rollback", b"NG\n")
+    generation = root / GENERATION
+    if phase is None and not rollback:
+        trusted(binary)
+        with binary.open("rb") as stream:
+            selected = stream.read(1024) == launcher(generation)
+        if selected:
+            if not idle():
+                return "DEFERRED_ACTIVITY"
+            if any(active(unit) for unit in rollout.LEGACY_SERVICES):
+                return "DEFERRED_MEDIA_LAYOUT"
+            if not media_healthy(generation / "rclone"):
+                return "DEFERRED_MEDIA_TOPOLOGY"
+            with quiesce.phase("rclone-runtime", "CRITICAL_BLOCKER"):
+                stage(root)
+                if not idle() or not media_healthy(generation / "rclone"):
+                    return "DEFERRED_ACTIVITY"
+                marker = Path(rollout.STATE_PATH)
+                if not os.path.lexists(marker):
+                    journal._replace_private(marker, json.dumps({
+                        "schema": rollout.SCHEMA, "layout": rollout.LAYOUT,
+                        "state": "active", "candidate_id": rollout.CANDIDATE_ID
+                    }).encode())
+                if rollout.mode(True) != "active":
+                    return "DEFERRED_MEDIA_LAYOUT"
+                journal._replace_private(root / "enable", b"NG\\n")
+                journal._replace_private(root / "state", b"active\\n")
+            return "RECOVERED_ACTIVE"
     if phase == "restored" or (phase is None and (rollback or not enabled)):
         return "DISABLED"
     if rollout.mode(True) != "active" or any(active(unit) for unit in rollout.LEGACY_SERVICES):

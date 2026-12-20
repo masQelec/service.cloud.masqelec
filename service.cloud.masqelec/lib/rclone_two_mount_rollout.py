@@ -56,6 +56,12 @@ def mode(feature_allowed=False, state_path=STATE_PATH):
         with open(state_path, "rb") as stream:
             raw = stream.read(4097)
     except FileNotFoundError:
+        if os.fspath(state_path) == STATE_PATH:
+            # Missing state is not permission to reactivate legacy writers.
+            if (any(os.path.lexists("/storage/.config/system.d/" + unit)
+                    for unit in NEW_SERVICES + BIND_SERVICES)
+                    or os.path.lexists("/storage/.config/masqelec/rclone-runtime/1.76.1-NG")):
+                return "unsafe"
         return "legacy"
     except OSError:
         return "unsafe"
