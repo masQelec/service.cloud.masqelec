@@ -285,6 +285,21 @@ def binding_body(m, resolver):
             "resolver_sha256": c.digest(c.encode(resolver))}
 
 
+def navigation_key():
+    from .gaming_storage import read_private
+
+    path = PROFILE / DIRECTORY / "navigation-public.pem"
+    try:
+        key = read_private(path)
+    except FileNotFoundError:
+        key = r48.Pilot(r48.PROFILE, "").trusted_key()
+        _private_dir(path.parent)
+        _replace_private(path, key)
+    if c.digest(key) != r48.KEY_SHA256:
+        raise ValueError("Untrusted Gaming navigation authority")
+    return key
+
+
 def authenticate_binding(m, resolver, binding):
     from base64 import b64decode
     from .firmware_signature import verify_signature
@@ -292,7 +307,7 @@ def authenticate_binding(m, resolver, binding):
     body = binding_body(m, resolver)
     if set(binding) != {"body", "signature"} or binding["body"] != body:
         raise ValueError("Gaming resolution binding mismatch")
-    key = r48.Pilot(r48.PROFILE, "").trusted_key()
+    key = navigation_key()
     verify_signature(b"masqelec-gaming-resolution-v1\\0" + c.encode(body),
                      b64decode(binding["signature"], validate=True), key)
     return binding
@@ -408,7 +423,10 @@ class Store:
 
     def sync(self, transport, guard=lambda: None):
         with locked(str(self.directory / "update")):
-            before = self.read()
+            try:
+                before = self.read()
+            except (ValueError, OSError, KeyError, TypeError):
+                before = None
             m = manifest(c.fetch(transport, MANIFEST, 4096))
             if before:
                 current = before["manifest"]
@@ -467,6 +485,12 @@ class Store:
                 raise ValueError("Empty or oversized Gaming navigation publication")
             generation = c.digest(raw)
             if old and old["generation"] == generation:
+                try:
+                    local = self.read()
+                except (ValueError, OSError, KeyError, TypeError):
+                    local = None
+                if local and local["manifest"] == old and "binding" in local:
+                    return "UNCHANGED"
                 self.images(data, transport)
                 guard()
                 resolver = validate_resolver(old, data, resolver_object(old, paths))
@@ -582,8 +606,17 @@ def tick(schedule, role, profile, online, stopping):
     if role == "MASTER":
         schedule.run("gaming_navigation_publish", 300, (VERSION, github.LAB_BRANCH),
                      lambda: action(True), cooldown=0, independent=True)
-    schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH),
-                 lambda: action(False), cooldown=0, independent=True)
+    if role == "CLIENT":
+        schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH),
+                     lambda: action(False), cooldown=0, independent=True)
+    else:
+        try:
+            local = store.read()
+        except (OSError, ValueError, KeyError, TypeError):
+            local = None
+        if not local or "binding" not in local:
+            schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH),
+                         lambda: action(False), cooldown=0, independent=True)
 
 
 def resolve(session, boot, system, identity, generation):
