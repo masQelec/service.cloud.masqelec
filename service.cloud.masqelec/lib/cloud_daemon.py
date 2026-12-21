@@ -257,11 +257,15 @@ def main():
     parser.add_argument("--runtime", default=quiesce.ROOT, type=Path)
     parser.add_argument("--gaming-catalog-config", type=Path)
     parser.add_argument("--gaming-ipc", action="store_true")
+    parser.add_argument("--start-if-selected", action="store_true")
     parser.add_argument("--select", choices=(backend_owner.ADDON, backend_owner.DAEMON))
     args = parser.parse_args()
     path = backend_owner.schedule_path(args.profile)
     if args.select:
         backend_owner.select(path, args.select, args.runtime)
+        return
+    if args.start_if_selected and backend_owner.selected(path) != backend_owner.DAEMON:
+        print("Cloud: backend autónomo no seleccionado.", flush=True)
         return
     version = ET.parse(Path(__file__).resolve().parents[1] / "addon.xml").getroot().attrib["version"]
     def catalog_factory(stopping):

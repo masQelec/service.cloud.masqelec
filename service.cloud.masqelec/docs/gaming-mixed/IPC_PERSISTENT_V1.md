@@ -144,3 +144,20 @@ When enabled via --gaming-ipc, periodic catalog work runs in NORMAL with route
 available, on 300-second cadence and after network/Gaming return. No separate
 scraper, role implementation or daemon. Installation and autonomous storage
 recovery are separate remaining work; no version bump at this commit.
+
+## Persistent unit registration (development)
+
+The existing Cloud addon registers the independent
+`masqelec-cloud-backend.service` in CoreELEC's persistent system.d directory.
+The installer uses the existing exclusive durable artifact writer, checks the
+loaded fragment and refuses operator units, symlinks and unknown drop-ins.
+Registration may reload the systemd manager, but never starts/stops/enables
+services or changes the owner selector. No change to rclone unit files,
+mount topology, Kodi or Tvheadend. The unit is not bound to Kodi's lifetime.
+It exits normally when the persistent owner is still addon.
+
+This is the registration step, NOT activation or a release. The selector
+remains addon on existing installations. Before autonomous activation,
+the remaining storage/OAuth/recovery ownership audit and real-device
+systemd/mount tests are required. No forced restart or automatic promotion
+is permitted by this commit.

@@ -1508,6 +1508,12 @@ def run_service(path=None, owner=backend_owner.ADDON):
         sys.exit()
 
     log_utils.start_service_log()
+    # Register without changing owner, starting/stopping services or mounts.
+    from lib import backend_install
+    registration = backend_install.ensure_installed()
+    log_utils.state("backend-unit", "Registro backend: " + registration,
+                    "INFO" if registration == "BACKEND_UNIT_READY" else "WARNING",
+                    module="CLOUD")
 
     role = utils.get_device_role()
     role_label = {"MASTER": "MASTER", "CLIENT": "CLIENTE"}.get(role, "rol no disponible")
@@ -1850,4 +1856,5 @@ if __name__ == "__main__":
         path = backend_owner.schedule_path(log_utils.PROFILE_PATH)
         with backend_owner.addon(path) as owner:
             run_service(path, owner)
+
 
