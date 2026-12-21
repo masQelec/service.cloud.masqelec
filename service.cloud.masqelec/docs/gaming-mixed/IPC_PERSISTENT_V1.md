@@ -261,3 +261,16 @@ NG runtime commitment completes during Kodi operation, activation is deferred
 until a subsequent Kodi addon startup. The physical NG boot, Kodi/EmuELEC
 round trip, mount PID retention and latency measurements are release gates;
 NE has not been homologated for this activation. IPC schemas are unchanged.
+
+
+### NG cold-boot slot 3 recovery
+
+The 2026-12-22 MASTER NG reboot confirmed the daemon and IPC booted normally,
+but slot 3 remained absent while the last successful gaming_slot3 schedule
+record from the previous boot was younger than the 300-second interval.
+The shared slot worker now scopes successful maintenance intervals to the
+current boot: the first NORMAL, network-eligible cycle can recover slot 3
+without waiting for a previous boot's success to expire. Subsequent cycles
+retain the 300-second interval, same-boot daemon restart suppression and
+existing pending retry backoff. No new mount process, systemd unit or IPC
+change; existing role, writer, mount topology and admission checks remain.

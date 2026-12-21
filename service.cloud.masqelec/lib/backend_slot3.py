@@ -45,8 +45,11 @@ class SlotMaintenance:
     def tick(self, schedule, *, offline=False):
         if offline or not self.normal() or not runtime.qualified_ng() or schedule.path is None:
             return
+        # A previous boot's healthy mount is not evidence of this boot's
+        # mount. Run at the first eligible cycle, then keep the normal interval
+        # (including across daemon/Kodi restarts within the same boot).
         return schedule.run("gaming_slot3", 300, (runtime.CANDIDATE, "domain-v1"),
-                            self._cycle, cooldown=0, independent=True)
+                            self._cycle, once_per_boot=True, cooldown=0, independent=True)
 
     def close(self):
         from . import gaming_slot3_sync

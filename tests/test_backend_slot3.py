@@ -72,6 +72,58 @@ class SlotTests(unittest.TestCase):
             schedule.run.assert_called_once()
             self.assertEqual(schedule.run.call_args.args[0], "gaming_slot3")
 
+    def test_first_eligible_cycle_after_reboot_ignores_previous_mount_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = backend_owner.schedule_path(Path(tmp) / "profile")
+            mono, wall = [200.0], [1000.0]
+
+            def schedule(boot, process):
+                return persistent_scheduler.Schedule(
+                    path, boot, process, "2.3.43", clock=lambda: mono[0],
+                    wall=lambda: wall[0], owner="daemon")
+
+            with patch.object(runtime, "qualified_ng", return_value=True), \
+                    patch.object(self.worker, "_cycle", return_value=True) as cycle:
+                previous = schedule("boot-1", "daemon-1")
+                self.assertEqual(self.worker.tick(previous), "SUCCESS")
+                mono[0] = 15.0
+                wall[0] = 1030.0
+                current = schedule("boot-2", "daemon-2")
+                self.assertEqual(self.worker.tick(current), "SUCCESS")
+                self.assertEqual(cycle.call_count, 2)
+                mono[0] += 60
+                wall[0] += 60
+                attached = schedule("boot-2", "daemon-3")
+                self.assertEqual(self.worker.tick(attached), "NOT_DUE")
+                mono[0] += 240
+                wall[0] += 240
+                self.assertEqual(self.worker.tick(attached), "SUCCESS")
+                self.assertEqual(cycle.call_count, 3)
+
+    def test_new_boot_preserves_retry_backoff_within_that_boot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = backend_owner.schedule_path(Path(tmp) / "profile")
+            mono, wall = [200.0], [1000.0]
+
+            def schedule(boot):
+                return persistent_scheduler.Schedule(
+                    path, boot, "p", "2.3.43", clock=lambda: mono[0],
+                    wall=lambda: wall[0], owner="daemon")
+
+            with patch.object(runtime, "qualified_ng", return_value=True), \
+                    patch.object(self.worker, "_cycle", return_value=persistent_scheduler.Deferred(
+                        "gaming_network_unavailable")) as cycle:
+                self.assertEqual(self.worker.tick(schedule("boot-1")), "PENDING")
+                mono[0], wall[0] = 5.0, 1001.0
+                current = schedule("boot-2")
+                self.assertEqual(self.worker.tick(current), "PENDING")
+                self.assertEqual(self.worker.tick(current), "PENDING")
+                self.assertEqual(cycle.call_count, 2)
+                mono[0] += 60
+                wall[0] += 60
+                self.assertEqual(self.worker.tick(current), "PENDING")
+                self.assertEqual(cycle.call_count, 3)
+
     def test_shutdown_only_closes_publisher(self):
         with patch.object(sync, "close") as close, patch.object(slot, "stop") as stop:
             self.worker.close()
