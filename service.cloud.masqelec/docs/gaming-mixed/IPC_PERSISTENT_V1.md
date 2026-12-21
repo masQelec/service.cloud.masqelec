@@ -161,3 +161,26 @@ remains addon on existing installations. Before autonomous activation,
 the remaining storage/OAuth/recovery ownership audit and real-device
 systemd/mount tests are required. No forced restart or automatic promotion
 is permitted by this commit.
+
+## Autonomous Slot 3 maintenance (development)
+
+The existing Slot 3 worker is shared by the addon and backend via
+`backend_slot3.SlotMaintenance` and the existing owner selector. Kodi
+dispatches the worker only with owner=addon; the selected daemon runs it
+on a dedicated single-thread pool, independent of the catalog and IPC.
+The same scheduler key and common writer/admission fence are retained.
+The existing NG runtime eligibility, mount receipt, OAuth reader grant,
+native writer and role checks remain authoritative.
+
+ZeroTier identity parsing and the bounded OAuth probe no longer need to
+import Kodi for this path. The probe uses the verified shared NG runtime
+entry; multimedia token maintenance continues to use its existing binary
+resolver and shared probe. During GAMING/closed admission or offline,
+no new slot repair/publication job is started. Existing native mounts
+and their OAuth/VFS remain running; a broken mount is not remounted under
+an active game reservation. Shutdown closes only the credential publisher,
+not the mount. The worker does not change multimedia or Tvheadend units.
+
+Autonomous multimedia startup and account-scoped OAuth still need porting
+and physical verification. The systemd unit is registered but not enabled
+by this development commit. No contract or version change.

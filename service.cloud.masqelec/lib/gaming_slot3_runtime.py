@@ -207,9 +207,10 @@ def mounted_read():
 
 
 def probe(path):
-    from . import rclone_token_sync
+    from . import rclone_probe
 
-    return rclone_token_sync._probe(READER, str(path))
+    # slot3_ready has already verified the committed shared runtime entry.
+    return rclone_probe.probe(READER, str(path), lambda: str(runtime.BINARY))
 
 
 def native_lock():
@@ -377,3 +378,4 @@ if __name__ == "__main__":
         unit_action(sys.argv[1])
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError):
         sys.exit(1)
+

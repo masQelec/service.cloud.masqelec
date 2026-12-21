@@ -869,7 +869,7 @@ def _rclone_runtime_worker(monitor):
             # A new CLIENT may need the reader profile to enable the runtime itself.
             # Preserve the initial provisioning path before waiting for an active binary.
             role = device_utils.get_device_role()
-            if (role == "CLIENT" and rclone_two_mount_rollout.mode(True) == "active"
+            if (_backend == backend_owner.ADDON and role == "CLIENT" and rclone_two_mount_rollout.mode(True) == "active"
                     and runtime.state(runtime.ROOT) in (None, "active")
                     and not runtime.read_flag(runtime.ROOT / "rollback", b"NG\n")
                     and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "disable", b"NG\n")
@@ -888,32 +888,6 @@ def _rclone_runtime_worker(monitor):
             status = "BLOCKED_RUNTIME_MAINTENANCE"
         return result("rclone-runtime", status)
 
-    def slot_cycle():
-        # Keep the existing common writer fence for the shared executable. Do not
-        # acquire PVR/library locks or gate slot 3 on multimedia migration journals.
-        if not runtime.slot3_ready():
-            return persistent_scheduler.Deferred("gaming_runtime_unavailable")
-        try:
-            with rclone_two_mount_writer_fence.hold():
-                if not normal() or not runtime.slot3_ready():
-                    return persistent_scheduler.Deferred("gaming_runtime_unavailable")
-                role = device_utils.get_device_role()
-                if role not in ("MASTER", "CLIENT"):
-                    return persistent_scheduler.Deferred("gaming_role_unavailable")
-                with quiesce.phase("gaming-slot3", "CRITICAL_BLOCKER"):
-                    if (role == "CLIENT"
-                            and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "disable", b"NG\n")
-                            and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "enable", b"NG\n")):
-                        gaming_slot3_sync.enable_client(
-                            gaming_slot3_runtime.fingerprint, gaming_slot3_runtime.media_configs())
-                    status = gaming_slot3_runtime.tick(role, normal, storage_retry.link_available)
-        except BlockingIOError:
-            status = "DEFERRED_WRITER_BUSY"
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
-            gaming_slot3_sync.close()
-            status = "BLOCKED_GAMING_MAINTENANCE"
-        return result("gaming-slot3", status)
-
     if _schedule is not None and runtime.qualified_ng():
         if _schedule.path is None:
             log_utils.state("rclone-runtime", status_messages.describe("BLOCKED_SCHEDULER"),
@@ -921,8 +895,12 @@ def _rclone_runtime_worker(monitor):
             return
         _plan("rclone_runtime", 300, (runtime.CANDIDATE, "domain-v1"), cycle,
               cooldown=0, independent=True)
-        _plan("gaming_slot3", 300, (runtime.CANDIDATE, "domain-v1"), slot_cycle,
-              cooldown=0, independent=True)
+        if _backend == backend_owner.ADDON:
+            from lib import backend_slot3
+            slot = backend_slot3.SlotMaintenance(
+                normal, device_utils.get_device_role, storage_retry.link_available,
+                report=lambda status: result("gaming-slot3", status))
+            slot.tick(_schedule)
 
 
 def _rclone_v2_oauth_worker():

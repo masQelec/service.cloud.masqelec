@@ -108,7 +108,7 @@ def listener(root):
 
 class Daemon:
     def __init__(self, path, root, boot, version, *, observe=storage_observation.read,
-                 log=lambda message: print(message, flush=True), recovery_factory=None, catalog_factory=None, ipc_factory=None):
+                 log=lambda message: print(message, flush=True), recovery_factory=None, catalog_factory=None, ipc_factory=None, slot_factory=None):
         self.root = root
         self.boot = boot
         self.observe = observe
@@ -129,6 +129,11 @@ class Daemon:
         self.catalog_due = 0
         self.ipc_factory = ipc_factory
         self.ipc = None
+        self.slot_factory = slot_factory
+        self.slot = None
+        self.slot_pool = None
+        self.slot_job = None
+        self.slot_due = 0
 
     def snapshot(self):
         offline = None
@@ -163,6 +168,20 @@ class Daemon:
             self.schedule.run("offline_readiness", 300, readiness, ready, cooldown=0)
             if self.recovery is not None:
                 self.recovery.tick(route=self.observation["route"] == "AVAILABLE")
+        if self.slot_job is not None and self.slot_job.done():
+            if self.slot_job.exception() is not None:
+                self.log("Cloud: mantenimiento GamingCloud aplazado.")
+            self.slot_job = None
+        if status["mode"] != "NORMAL" or self.observation.get("route") != "AVAILABLE":
+            self.slot_due = 0
+        if (self.slot is not None and self.slot_job is None
+                and status["mode"] == "NORMAL" and self.observation.get("route") == "AVAILABLE"
+                and time.monotonic() >= self.slot_due):
+            self.slot_due = time.monotonic() + 60
+            if self.slot_pool is None:
+                self.slot.tick(self.schedule, offline=False)
+            else:
+                self.slot_job = self.slot_pool.submit(self.slot.tick, self.schedule, offline=False)
         if self.catalog_job is not None and self.catalog_job.done():
             error = self.catalog_job.exception()
             if error is not None:
@@ -210,9 +229,23 @@ class Daemon:
                 self.recovery = self.recovery_factory(self.schedule, owner)
             if self.catalog_factory is not None:
                 self.catalog = self.catalog_factory(lambda: self.stopping)
+            if self.slot_factory is not None:
+                self.slot = self.slot_factory(
+                    lambda: not self.stopping and operating_mode(self.root, self.boot) == "NORMAL")
             pool = ThreadPoolExecutor(max_workers=1) if self.catalog is not None else nullcontext()
+            slot_pool = ThreadPoolExecutor(max_workers=1) if self.slot is not None else nullcontext()
             ipc = self.ipc_factory() if self.ipc_factory is not None else nullcontext()
-            with pool as self.catalog_pool, ipc as self.ipc, listener(self.root) as server:
+            # All worker pools drain before the daemon ownership lock is released.
+            # Close credential delivery only after slot work has completed.
+            @contextmanager
+            def slot_lifecycle():
+                try:
+                    with slot_pool as executor:
+                        yield executor
+                finally:
+                    if self.slot is not None:
+                        self.slot.close()
+            with pool as self.catalog_pool, slot_lifecycle() as self.slot_pool, ipc as self.ipc, listener(self.root) as server:
                 self.log("Cloud: servicio de mantenimiento iniciado.")
                 due = 0
                 while not self.stopping:
@@ -283,9 +316,15 @@ def main():
         from . import gaming_ipc
         return gaming_ipc.serve(args.runtime, version)
 
+    def slot_factory(normal):
+        from . import backend_slot3, gaming_editorial, storage_retry
+        return backend_slot3.SlotMaintenance(normal, gaming_editorial.role,
+                                              storage_retry.link_available)
+
     worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version,
                     catalog_factory=catalog_factory if (args.gaming_catalog_config or args.gaming_ipc) else None,
-                    ipc_factory=ipc_factory if args.gaming_ipc else None)
+                    ipc_factory=ipc_factory if args.gaming_ipc else None,
+                    slot_factory=slot_factory if args.gaming_ipc else None)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(worker, "stopping", True))
     worker.serve()

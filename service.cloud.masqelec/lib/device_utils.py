@@ -13,10 +13,7 @@ import subprocess
 import hashlib
 import traceback
 
-import xbmcvfs
-
-from lib import firmware_state, firmware_storage, log_records, log_utils
-from lib import system_utils
+from lib import log_records
 
 #cache de rol (None = no calculado aún)
 _DEVICE_ROLE = None
@@ -100,6 +97,7 @@ def get_device_role():
     _DEVICE_ROLE = "MASTER" if is_master else "CLIENT"
 
     try:
+        from lib import log_utils
         log_utils.write_log(
             "Rol dispositivo detectado: {}".format(_DEVICE_ROLE),
             "INFO",
@@ -135,6 +133,7 @@ def get_key_from_authorized_keys(filename=AUTH_KEYS_FILE):
                 return hashlib.sha256(line).digest()
 
     except Exception:
+        from lib import log_utils
         log_utils.write_log(
             "[device] error leyendo authorized_keys:\n{}".format(traceback.format_exc()),
             "WARNING",
@@ -144,6 +143,13 @@ def get_key_from_authorized_keys(filename=AUTH_KEYS_FILE):
     return None
 
 def get_net_info():
+    def warn(message):
+        try:
+            from lib import log_utils
+            log_utils.write_log(message, level="WARNING", module="SYSTEM")
+        except ImportError:
+            pass
+
     def _read_mac(interface):
         mac_path = "/sys/class/net/{}/address".format(interface)
         if not os.path.exists(mac_path):
@@ -154,10 +160,10 @@ def get_net_info():
                 if len(mac) == 12 and all(c in "0123456789abcdef" for c in mac):
                     return mac
                 else:
-                    log_utils.write_log("[net] MAC inválida en {}: {}".format(interface, mac), level="WARNING", module="SYSTEM")
+                    warn("[net] MAC inválida en {}: {}".format(interface, mac))
                     return "unknown_mac"
         except Exception as e:
-            log_utils.write_log("[net] Error leyendo MAC de {}: {}".format(interface, e), level="WARNING", module="SYSTEM")
+            warn("[net] Error leyendo MAC de {}: {}".format(interface, e))
             return "unknown_mac"
 
     return {"eth0": _read_mac("eth0"), "wlan0": _read_mac("wlan0")}
@@ -289,6 +295,7 @@ def _device_name(value):
 
 
 def _report_name(directory, mac, node, configured, networks, observed, local=None):
+    from lib import firmware_state, firmware_storage, log_utils
     local = local or {}
     path = Path(directory) / "zerotier-report-identity" / "identity.json"
     previous = None
@@ -340,6 +347,7 @@ def _report_name(directory, mac, node, configured, networks, observed, local=Non
 
 
 def log_network_inventory(net_info, zerotier_ids, *, profile=None, emit=True):
+    from lib import log_utils
     def local_log(message):
         if emit:
             log_utils.write_local_network(message, compact=True)
