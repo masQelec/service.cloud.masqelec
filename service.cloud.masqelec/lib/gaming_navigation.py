@@ -36,7 +36,7 @@ ROM_EXTENSIONS = frozenset("""
     md gen smd 32x gg sms sg pce sgx a26 a52 a78 lnx jag j64 ws wsc ngp ngc
     d64 d71 d81 t64 crt prg adf adz dms hdf ipf lha tzx tap z80 sna dsk trd scl
     rom col int vec min wat pok k7 cas atr atx xex d88 xdf hdm fdi ndc nhd
-    uze ard wad pak love pico8 p8
+    uze ard wad pak love pico8 p8 m3u8 toc mds hfe woz nib 2mg mx1 mx2
 """.split())
 # A BIN can be either a ROM or a data track. Only recognize it as a menu
 # entry in cartridge systems with no descriptor at the matching stem.

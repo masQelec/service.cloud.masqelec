@@ -1,4 +1,6 @@
 2.3.43
+- RC3: reduce comprobaciones redundantes de PREPARE y del frontend Kodi; métricas por etapa, registro compartido y trabajadores condicionados por flags.
+- Amplía formatos visibles de navegación y conserva la admisión conservadora de conjuntos arcade/dependencias.
 - Recupera el slot GamingCloud en el primer ciclo elegible de cada arranque, sin heredar el intervalo de mantenimiento del arranque anterior.
 - Backend persistente de Cloud en systemd para NG consolidado, con activación verificada y retorno seguro al addon si falla el arranque.
 - IPC GamingCloud persistente, operaciones de control e imágenes independientes, caché de navegación firmada y preparación directa.

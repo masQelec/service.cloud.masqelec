@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 import collections
 import contextlib
-import fcntl
-import stat
 import functools
 import os
 from pathlib import Path
@@ -15,7 +13,7 @@ import xbmc
 import xbmcgui
 import xbmcvfs
 
-from lib import log_records
+from lib import log_records, shared_log
 import xbmcaddon
 
 from lib import status_messages, constants
@@ -35,6 +33,7 @@ LOG_FILE = os.path.join(PROFILE_PATH, "service.log")
 MAX_LOG_BYTES = 512 * 1024
 _LOG_LOCK = threading.RLock()
 _first_write_done = False
+_continuous_log = False
 _recent = collections.deque(maxlen=120)
 _states = collections.OrderedDict()
 _totals = collections.Counter()
@@ -70,58 +69,34 @@ def _write_kodi(event):
 def _file_guard():
     if not xbmcvfs.exists(PROFILE_PATH):
         xbmcvfs.mkdirs(PROFILE_PATH)
-    fd = os.open(LOG_FILE + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise OSError("Unsafe log lock")
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with shared_log.guard(LOG_FILE):
         yield
-    finally:
-        os.close(fd)
 
 
 def _rotate_locked():
-    try:
-        info = os.lstat(LOG_FILE)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-        raise OSError("Unsafe log file")
-    if info.st_size:
-        os.replace(LOG_FILE, LOG_FILE + ".1")
+    shared_log.rotate_locked(LOG_FILE)
 
 
-def start_service_log():
+def start_service_log(*, continuous=False):
     """Explicit session boundary; never called by a diagnostic import."""
-    global _first_write_done
+    global _first_write_done, _continuous_log
     with _LOG_LOCK:
         if _first_write_done or not is_enabled():
             return
         try:
-            with _file_guard():
-                _rotate_locked()
+            if not continuous:
+                with _file_guard():
+                    _rotate_locked()
+            _continuous_log = continuous
             _first_write_done = True
         except OSError:
             _write_kodi(log_records.record("No se pudo iniciar el registro local.", "WARNING"))
 
 
 def _persist(line):
-    data = (line + "\n").encode("utf-8")
-    with _file_guard():
-        try:
-            info = os.lstat(LOG_FILE)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-                raise OSError("Unsafe log file")
-            size = info.st_size
-        except FileNotFoundError:
-            size = 0
-        if size and size + len(data) > MAX_LOG_BYTES:
-            _rotate_locked()
-        fd = os.open(LOG_FILE, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "ab") as target:
-            target.write(data)
+    if not xbmcvfs.exists(PROFILE_PATH):
+        xbmcvfs.mkdirs(PROFILE_PATH)
+    shared_log.append(LOG_FILE, line, limit=MAX_LOG_BYTES)
 
 
 def write_log(message, level="INFO", *, module="CLOUD", incident=None):
@@ -290,7 +265,7 @@ def create_log_snapshot(*, alert_records=(), startup_summary=False):
     with _LOG_LOCK:
         if startup_summary:
             errors, warnings = _totals.get("ERROR", 0), _totals.get("WARNING", 0)
-            write_log(f"Registro hasta esta captura: {errors} {'error' if errors == 1 else 'errores'} y "
+            write_log(f"Registro del frontend hasta esta captura: {errors} {'error' if errors == 1 else 'errores'} y "
                       f"{warnings} {'advertencia' if warnings == 1 else 'advertencias'}. "
                       "Las tareas periódicas pueden seguir ejecutándose.", module="REPORT")
         enabled = is_enabled()
@@ -303,7 +278,7 @@ def create_log_snapshot(*, alert_records=(), startup_summary=False):
                     data = _read_log_tail(LOG_FILE)
             except OSError:
                 pass
-        if data and _first_write_done:
+        if data and _first_write_done and not _continuous_log:
             # This session wrote and sanitized the entire current file.
             # Preserve the validated network fields and the exact record order.
             payload = data
@@ -402,6 +377,7 @@ def import_early_boot():
         )
 
         message = event.message
+        level = event.level
 
         if message.endswith(suffix):
             message = message[:-len(suffix)]
@@ -415,6 +391,8 @@ def import_early_boot():
 
             status = message[len(prefix):].rstrip(".")
 
+            if status == "DEFERRED_WRITER_BUSY":
+                level = "INFO"
             if status.isupper():
 
                 write_log(
@@ -431,6 +409,6 @@ def import_early_boot():
 
         write_log(
             message,
-            event.level,
+            level,
             module=event.module
         )

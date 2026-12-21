@@ -120,9 +120,9 @@ def receipt_path(target):
     raise ValueError("Unexpected Gaming mount target")
 
 
-def mount_receipt(target):
+def mount_receipt(target, *, raw=None):
     receipt_path(target)
-    raw = view.read_mountinfo()
+    raw = view.read_mountinfo() if raw is None else raw
     if not raw or len(raw) > 1024 * 1024:
         raise ValueError("Gaming mount inventory unavailable")
     entries = health.mount_entries(raw)

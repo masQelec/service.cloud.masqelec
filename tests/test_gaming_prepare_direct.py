@@ -44,7 +44,46 @@ class PrepareDirectTests(unittest.TestCase):
         self.assertEqual(result["result"], "PREPARED")
         self.assertEqual(result["strategy"], "REMOTE_READ")
         self.assertEqual(read.call_count, 1)
-        self.worker.remote_identity.assert_called_once_with(self.worker.mount / self.path)
+        self.worker.remote_identity.assert_called_once_with(self.worker.mount / self.path, 2)
+
+    def test_prepare_stage_metrics_and_two_receipt_snapshots(self):
+        from lib import gaming_timing
+        captured = []
+        with patch.object(direct, "document", return_value=self.doc), \
+                gaming_timing.using(lambda name, elapsed: captured.append((name, elapsed))):
+            self.worker.prepare(self.session, self.req)
+        self.assertEqual(self.worker.receipts.call_count, 2)
+        self.assertEqual({name for name, _ in captured},
+                         {"admission", "catalogue", "route", "receipts_before", "fuse_identity", "receipts_after", "commit"})
+        self.assertTrue(all(elapsed >= 0 for _, elapsed in captured))
+
+    def test_changed_receipts_are_rejected_after_fuse_access(self):
+        self.worker.receipts.side_effect = [[{"id": 1}, {"id": 2}], [{"id": 1}, {"id": 3}]]
+        with patch.object(direct, "document", return_value=self.doc):
+            with self.assertRaisesRegex(mixed.Denied, "MOUNT_CHANGED"):
+                self.worker.resource(self.req)
+
+    def test_arcade_and_new_dependencies_are_visible_not_directly_admitted(self):
+        paths = ["roms/mame/clone.zip", "roms/neogeo/set.7z", "roms/psx/discs.m3u8",
+                 "roms/apple2/disk.woz", "roms/gba/cart.gba", "bios/neogeo.zip"]
+        rows = nav.index(paths)["games"]
+        self.assertEqual(len(rows), 5)
+        for path in paths[:4]:
+            row = rows[nav.game_id(path)]
+            self.assertEqual(row["availability"], "UNVERIFIED")
+            self.assertFalse(direct.eligible(row))
+        self.assertTrue(direct.eligible(rows[nav.game_id(paths[4])]))
+
+    def test_receipts_use_one_mountinfo_sample_per_boundary(self):
+        snapshot = "fixture"
+        with patch.object(direct.slot.view, "read_mountinfo", return_value=snapshot) as read, \
+                patch.object(direct.slot, "mount_receipt", side_effect=[
+                    {"device": "1:2", "id": "1"}, {"device": "1:2", "id": "2"}]) as receipt, \
+                patch.object(direct.slot, "owns_mount", return_value=True):
+            direct.receipts()
+        read.assert_called_once()
+        self.assertEqual(receipt.call_count, 2)
+        self.assertTrue(all(call.kwargs == {"raw": snapshot} for call in receipt.call_args_list))
 
     def test_reject_wrong_platform_and_library(self):
         with patch.object(direct, "document", return_value=self.doc):

@@ -206,7 +206,13 @@ class Dispatcher:
             return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
         start = time.monotonic_ns()
         try:
-            response = self.dispatch(protocol, req)
+            if (protocol, op) == ("gaming-mixed/1", "prepare"):
+                from . import gaming_timing
+                with gaming_timing.using(lambda name, elapsed:
+                        self.metrics.record("prepare-stage", name, elapsed)):
+                    response = self.dispatch(protocol, req)
+            else:
+                response = self.dispatch(protocol, req)
             return {"transport": VERSION, "id": rid, "response": response}, True
         except Exception:
             # Unknown outcome: an unexpected handler error may follow mutation.

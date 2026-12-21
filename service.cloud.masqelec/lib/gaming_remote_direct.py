@@ -7,14 +7,16 @@ from pathlib import Path
 
 from . import gaming_navigation as nav, gaming_slot3_runtime as slot
 from . import gaming_mixed as mixed, quiesce as q
-from . import gaming_catalog as catalog
+from . import gaming_catalog as catalog, gaming_timing as timing, storage_retry
 
 # Descriptor-based and executable content needs a separately negotiated policy.
-COMPLEX = frozenset(("cue", "gdi", "m3u", "ccd", "sh", "cia", "wux", "wad", "pak", "love", "p8"))
+COMPLEX = frozenset(("cue", "gdi", "m3u", "ccd", "sh", "cia", "wux", "wad", "pak", "love", "p8", "m3u8", "toc", "mds", "hfe", "woz", "nib", "2mg", "mx1", "mx2"))
+ARCADE = frozenset(("arcade", "mame", "mame2000", "mame2003", "mame2010", "fbneo", "fba", "neogeo"))
 
 def receipts():
     targets = (slot.plan.GAMING_ROOT, slot.view.VIEW)
-    records = [slot.mount_receipt(target) for target in targets]
+    raw = slot.view.read_mountinfo()
+    records = [slot.mount_receipt(target, raw=raw) for target in targets]
     if not all(slot.owns_mount(target, record) for target, record in zip(targets, records)):
         raise mixed.Denied("MOUNT_UNAVAILABLE")
     if records[0]["device"] != records[1]["device"]:
@@ -22,7 +24,10 @@ def receipts():
     return records
 
 def eligible(row):
-    return row["platform"] != "ports" and row["format"] not in COMPLEX
+    # Direct path proof does not establish a parent/clone, BIOS or CHD set.
+    # Such archives stay visible but require a signed dependency policy.
+    return (row["platform"] != "ports" and row["format"] not in COMPLEX
+            and not (row["platform"] in ARCADE and row["format"] in ("zip", "7z", "chd")))
 
 def document():
     result = nav.Store(nav.PROFILE).read()
@@ -32,7 +37,8 @@ def document():
 
 class Direct(mixed.Mixed):
     def __init__(self, boot):
-        super().__init__(q.ROOT, nav.PROFILE, boot, None, receipts=receipts)
+        super().__init__(q.ROOT, nav.PROFILE, boot, None, receipts=receipts,
+                         online=lambda _: {"route": "AVAILABLE" if storage_retry.link_available() else "UNAVAILABLE"})
 
     def view(self, session, *, create=False, extended=False):
         if extended:
@@ -90,22 +96,27 @@ class Direct(mixed.Mixed):
         return row
 
     def resource(self, request):
-        doc = document()
-        row = self.row(request, doc)
-        if self.online(self.root)["route"] == "UNAVAILABLE":
-            raise mixed.Denied("OFFLINE")
-        before = self.receipts()
-        path = doc.get("resolver", {}).get("paths", {}).get(request["game"])
-        if not path or nav.game_id(path) != request["game"]:
-            raise mixed.Denied("RESOLUTION_INDEX_UNAVAILABLE")
-        nav.relative_path(path)
+        with timing.stage("catalogue"):
+            doc = document()
+            row = self.row(request, doc)
+            path = doc.get("resolver", {}).get("paths", {}).get(request["game"])
+            if not path or nav.game_id(path) != request["game"]:
+                raise mixed.Denied("RESOLUTION_INDEX_UNAVAILABLE")
+            nav.relative_path(path)
+        with timing.stage("route"):
+            if self.online(self.root)["route"] == "UNAVAILABLE":
+                raise mixed.Denied("OFFLINE")
+        with timing.stage("receipts_before"):
+            before = self.receipts()
         source = self.mount / path
-        identity = self.remote_identity(source)
-        revision = catalog.digest(catalog.encode([path, identity[2], identity[4]]))
-        if row.get("resource_revision") != revision:
-            raise mixed.Denied("NAVIGATION_CHANGED")
-        if before != self.receipts():
-            raise mixed.Denied("MOUNT_CHANGED")
+        with timing.stage("fuse_identity"):
+            identity = self.remote_identity(source, before[1]["id"])
+            revision = catalog.digest(catalog.encode([path, identity[2], identity[4]]))
+            if row.get("resource_revision") != revision:
+                raise mixed.Denied("NAVIGATION_CHANGED")
+        with timing.stage("receipts_after"):
+            if before != self.receipts():
+                raise mixed.Denied("MOUNT_CHANGED")
         return str(source), identity, before
 
     @staticmethod
@@ -118,14 +129,14 @@ class Direct(mixed.Mixed):
                         return value
         raise mixed.Denied("MOUNT_UNVERIFIED")
 
-    def remote_identity(self, source):
+    def remote_identity(self, source, expected_mount_id):
         parts = source.relative_to(self.mount).parts
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fd = os.open(self.mount, flags)
         try:
             device = os.fstat(fd).st_dev
             mount_id = self.mount_id(fd)
-            if mount_id != self.receipts()[1]["id"]:
+            if mount_id != expected_mount_id:
                 raise mixed.Denied("MOUNT_CHANGED")
             for part in parts[:-1]:
                 child = os.open(part, flags, dir_fd=fd)
@@ -148,39 +159,41 @@ class Direct(mixed.Mixed):
 
     def _prepare(self, session, request):
         rid = request["reservation"]
-        with q._lock("admission", mixed.EXCLUSIVE, self.root):
-            self.interface(session)
-            if self.pin(session)["generation"] != request["generation"]:
-                raise mixed.Denied("NAVIGATION_CHANGED")
-            if q.read_state(self.root, "mixed-retired-" + rid):
-                raise mixed.Denied("RESERVATION_RETIRED")
-            old = q.read_state(self.root, mixed.GAME)
-            if old:
-                if old["state"] == "PREPARED" and old["session"] == session and old["boot"] == self.boot:
-                    if self.clock() >= old["expires_at"]:
-                        self.retire(old, "CANCELLED")
-                        if old["reservation"] == rid:
-                            raise mixed.Denied("RESERVATION_RETIRED")
-                    elif all(old.get(key) == request[key] for key in mixed.FIELDS["prepare"]):
-                        return self.result(old)
-                    else:
-                        raise mixed.Denied("RESERVATION_ACTIVE")
-                else:
-                    raise mixed.Denied("RESERVATION_ACTIVE")
-            state = {key: request[key] for key in mixed.FIELDS["prepare"]}
-            state.update(boot=self.boot, session=session, state="PREPARING", direct=True)
-            q.write_state(self.root, mixed.GAME, state)
-        try:
-            source, identity, receipt = self.resource(request)
+        with timing.stage("admission"):
             with q._lock("admission", mixed.EXCLUSIVE, self.root):
                 self.interface(session)
                 if self.pin(session)["generation"] != request["generation"]:
                     raise mixed.Denied("NAVIGATION_CHANGED")
-                self.check_cancel(rid)
-                state.update(state="PREPARED", strategy="REMOTE_READ", source=source,
-                             identity=identity, receipt=receipt, bytes=identity[2],
-                             expires_at=self.clock() + mixed.PREPARED_AGE)
+                if q.read_state(self.root, "mixed-retired-" + rid):
+                    raise mixed.Denied("RESERVATION_RETIRED")
+                old = q.read_state(self.root, mixed.GAME)
+                if old:
+                    if old["state"] == "PREPARED" and old["session"] == session and old["boot"] == self.boot:
+                        if self.clock() >= old["expires_at"]:
+                            self.retire(old, "CANCELLED")
+                            if old["reservation"] == rid:
+                                raise mixed.Denied("RESERVATION_RETIRED")
+                        elif all(old.get(key) == request[key] for key in mixed.FIELDS["prepare"]):
+                            return self.result(old)
+                        else:
+                            raise mixed.Denied("RESERVATION_ACTIVE")
+                    else:
+                        raise mixed.Denied("RESERVATION_ACTIVE")
+                state = {key: request[key] for key in mixed.FIELDS["prepare"]}
+                state.update(boot=self.boot, session=session, state="PREPARING", direct=True)
                 q.write_state(self.root, mixed.GAME, state)
+        try:
+            source, identity, receipt = self.resource(request)
+            with timing.stage("commit"):
+                with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                    self.interface(session)
+                    if self.pin(session)["generation"] != request["generation"]:
+                        raise mixed.Denied("NAVIGATION_CHANGED")
+                    self.check_cancel(rid)
+                    state.update(state="PREPARED", strategy="REMOTE_READ", source=source,
+                                 identity=identity, receipt=receipt, bytes=identity[2],
+                                 expires_at=self.clock() + mixed.PREPARED_AGE)
+                    q.write_state(self.root, mixed.GAME, state)
             return self.result(state)
         except BaseException:
             with q._lock("admission", mixed.EXCLUSIVE, self.root):
@@ -204,8 +217,10 @@ class Direct(mixed.Mixed):
                 raise mixed.Denied("PREPARATION_EXPIRED" if state["state"] == "PREPARED"
                                    else "RESERVATION_NOT_PREPARED")
             self.row(state)
-            if (self.receipts() != state["receipt"] or
-                    self.remote_identity(Path(state["source"])) != state["identity"]):
+            before = self.receipts()
+            if (before != state["receipt"] or
+                    self.remote_identity(Path(state["source"]), before[1]["id"]) != state["identity"] or
+                    self.receipts() != before):
                 raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
             observed = self.probe()
             with q._lock("admission", mixed.EXCLUSIVE, self.root):

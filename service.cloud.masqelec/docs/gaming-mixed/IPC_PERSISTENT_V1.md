@@ -274,3 +274,64 @@ without waiting for a previous boot's success to expire. Subsequent cycles
 retain the 300-second interval, same-boot daemon restart suppression and
 existing pending retry backoff. No new mount process, systemd unit or IPC
 change; existing role, writer, mount topology and admission checks remain.
+
+## 2.3.43 RC3: physical-session performance follow-up
+
+EmuELEC 1.0.13 commit 85d96f564ce69b3b28e81179635f36d40a1f3646 reported
+VIEW 88 ms, OPEN 184 ms, PREPARE 5708 ms, HANDOFF 133 ms, ATTACH 114 ms,
+RELEASE 117 ms and 12.9 s to audio. No independent RESOLVE or repeated ROLE
+was observed. These numbers are physical RC2 observations, not RC3 benchmarks.
+
+PREPARE now measures admission, catalogue (including cache access), route,
+receipts_before, fuse_identity, receipts_after and commit in the existing
+bounded internal operation metrics (prepare-stage:*). No request or response
+field changes to Gaming transport/domain protocols. The native private backend
+status reports these numbers; they do not contain paths, IDs or credentials.
+Direct preparation keeps the authenticated selection, revision, read-only
+mount receipts, per-component mount-ID/device checks, cancellation and durable
+admission/commit. Each receipt boundary uses one mountinfo sample for both
+mounts; a redundant receipt pair inside fd traversal is eliminated. A local
+route check replaces the full storage observation inside Direct. HANDOFF
+retains a fresh before/after receipt check. No payload read or full ROM copy.
+
+Kodi skips the storage writer when prepare_cloud_storage has already positively
+verified the live layout and staging is disabled. Three release-disabled
+workers are not launched in this configuration; cutover and runtime checks
+share a sequential periodic Kodi worker, retaining both writer fences and
+initial cutover. Kodi-dependent OAuth, PVR, library and safety checks remain.
+The daemon uses the same bounded private log file/lock/record format as Kodi;
+Kodi attachment does not rotate away the running daemon's records. The
+journal remains a secondary backend record. Continuous report data is
+re-sanitized; per-frontend startup severity counts are explicitly labelled.
+Advisory process CPU/RSS/PSS sampling is in NORMAL at most every 300 s, never
+a prerequisite for launching. Early clock verification is observational,
+not an attempt to set system time. A known deferred writer-busy early event
+is informational, not a recovery failure; unknown warnings are unchanged.
+
+### Platform expansion boundary
+
+Navigation identifies platforms dynamically from roms/<platform>/<file>; no
+engine/platform allowlist is imposed by the inventory. Examples: Nintendo
+(NES/FDS, SNES, GB/GBC/GBA, N64, DS/3DS), Sega (SG-1000, SMS, GG, MD/32X,
+Mega-CD, Saturn, Dreamcast), Atari (2600/5200/7800, Lynx, Jaguar, 8-bit/ST),
+NEC (PCE/SGX/CD), SNK (NGP/NGPC, Neo Geo), Bandai (WonderSwan), arcade
+(MAME/FBA/FBNeo), MSX, Amiga, C64, Spectrum, CPC, PC/PC98, and ports are
+inventory domains, not certified NG/NE execution support. All are subject
+to file classification, signed generation and applicable admission checks.
+
+Additional recognizable disk/descriptor formats m3u8, toc, mds, hfe, woz,
+nib, 2mg, mx1 and mx2 are navigation-only pending a negotiated content policy.
+Direct admission explicitly declines known arcade archive/CHD sets (arcade,
+mame, mame2000/2003/2010, fbneo, fba, neogeo) without an authenticated
+dependency closure, rather than implying a clone/parent/BIOS set is complete.
+Existing unavailable descriptor/port policies remain. BIOS and saves are not
+menu entries. Existing single-resource direct formats retain their behavior;
+REMOTE_READ certifies the resource identity, never emulator compatibility.
+Compound launches need a signed primary/dependency closure and a responsible
+NG/NE engine policy from EmuELEC. No change to stable gc-id, signature,
+incremental publication, local saves, RO targets or PortMaster scope.
+NE backend/mount qualification itself remains pending and is not enabled here.
+
+RC3 requires a fresh physical boot and integrated test; do not infer a latency
+improvement from reduced calls alone. RC2 remains the previously verified
+physical rollback candidate.

@@ -788,6 +788,11 @@ def _retry_storage_startup(monitor, checkpoint=None, *, observed_route=None):
             return storage_retry.Result("ABORTED")
         if result.code not in ("FETCHED", "EXTERNAL_ACTIVE", "PRESERVED_LIVE"):
             return result
+        if (result.code in ("EXTERNAL_ACTIVE", "PRESERVED_LIVE") and staged is None
+                and getattr(constants, "RCLONE_TWO_MOUNT_STAGING_ENABLED", False) is not True):
+            # prepare_cloud_storage has already checked the live layout and
+            # recovery guards. No mutation is required; avoid the writer fence.
+            return result
         observed = []
 
         def commit():
@@ -1500,7 +1505,7 @@ def run_service(path=None, owner=backend_owner.ADDON, activation=None):
         view_log()
         sys.exit()
 
-    log_utils.start_service_log()
+    log_utils.start_service_log(continuous=owner == backend_owner.DAEMON)
     if activation is not None:
         log_utils.state("backend-unit", "Activación backend: " + activation,
                         "INFO" if activation == "BACKEND_ACTIVE" else "WARNING",
@@ -1637,11 +1642,11 @@ def _run_service(monitor, role, alerts, workers):
         workers.append(bootstrap_worker)
         bootstrap_worker.start()
 
-    if not monitor.abortRequested():
+    if not monitor.abortRequested() and getattr(constants, "RCLONE_LEGACY_RECOVERY_AUTO_ENABLED", False) is True:
         quiesce.run(lambda: _legacy_recovery_worker(monitor), monitor.abortRequested,
                     worker="legacy_recovery")
 
-    if not monitor.abortRequested():
+    if not monitor.abortRequested() and getattr(constants, "RCLONE_TWO_MOUNT_NORMALIZATION_AUTO_ENABLED", False) is True:
         quiesce.run(_rclone_normalization_worker, monitor.abortRequested)
 
     if not monitor.abortRequested():
@@ -1656,11 +1661,24 @@ def _run_service(monitor, role, alerts, workers):
         quiesce.run(lambda: _serialized_storage_worker(
             _rclone_v2_autostart_worker, recovery=True), monitor.abortRequested)
 
+    # Initial cutover was just attempted above. Run subsequent cutover and
+    # runtime maintenance in the same worker, not two competing writer lanes.
+    # Preserve both checks, their individual writer fences and the startup order.
+    maintenance_first = True
+
+    def storage_maintenance_tick():
+        nonlocal maintenance_first
+        if not maintenance_first:
+            _serialized_storage_worker(_rclone_v2_autostart_worker, recovery=True)
+        maintenance_first = False
+        if not monitor.abortRequested():
+            _rclone_runtime_worker(monitor)
+
     # PVR runs independently. Give mount supervision its first opportunity before
     # launching the library maintenance; do not wait for IPTV/EPG completion.
     if not monitor.abortRequested():
         runtime_worker = StoppableWorker(
-            "periodic_rclone_runtime", lambda: _rclone_runtime_worker(monitor),
+            "periodic_rclone_runtime", storage_maintenance_tick,
             monitor, interval=CHECK_TICK_SECS)
         workers.append(runtime_worker)
         runtime_worker.start()
@@ -1726,8 +1744,6 @@ def _run_service(monitor, role, alerts, workers):
 
     workers_periodic = [
 
-        StoppableWorker("periodic_legacy_recovery", lambda: _legacy_recovery_worker(monitor), monitor, interval=CHECK_TICK_SECS),
-
         StoppableWorker(
             "periodic_catalog_bootstrap",
             lambda: _catalog_bootstrap_worker(
@@ -1737,23 +1753,8 @@ def _run_service(monitor, role, alerts, workers):
             interval=CATALOG_RECOVERY_INTERVAL
         ),
 
-        StoppableWorker(
-            "periodic_rclone_normalization",
-            _rclone_normalization_worker,
-            monitor,
-            interval=CHECK_TICK_SECS
-        ),
         StoppableWorker("periodic_library_tick", _periodic_library_worker, monitor, interval=CHECK_TICK_SECS),
         StoppableWorker("periodic_scheduler_observation", _observe_schedule, monitor, interval=300),
-        StoppableWorker(
-            "periodic_rclone_v2_cutover",
-            lambda: _serialized_storage_worker(
-                _rclone_v2_autostart_worker,
-                recovery=True
-            ),
-            monitor,
-            interval=CHECK_TICK_SECS
-        ),
         StoppableWorker(
             "periodic_rclone_v2_oauth",
             lambda: _serialized_storage_worker(
@@ -1762,15 +1763,18 @@ def _run_service(monitor, role, alerts, workers):
             monitor,
             interval=3600
         ),
-        StoppableWorker(
-            "periodic_rclone_token_tick",
-            lambda: _serialized_storage_worker(
-                rclone_token_sync.tick
-            ),
-            monitor,
-            interval=CHECK_TICK_SECS
-        ),
     ]
+    # Release flags are immutable for this Kodi process. Do not start
+    # periodic workers or acquire writer leases for disabled features.
+    from lib import frontend_policy
+    optional = {
+        "legacy_recovery": ("periodic_legacy_recovery", lambda: _legacy_recovery_worker(monitor)),
+        "normalization": ("periodic_rclone_normalization", _rclone_normalization_worker),
+        "token_sync": ("periodic_rclone_token_tick", lambda: _serialized_storage_worker(rclone_token_sync.tick)),
+    }
+    for key in frontend_policy.optional_workers(constants):
+        name, action = optional[key]
+        workers_periodic.append(StoppableWorker(name, action, monitor, interval=CHECK_TICK_SECS))
     workers_periodic.append(StoppableWorker(
         "periodic_report_identity", _refresh_report_identity, monitor, interval=300,
     ))
@@ -1803,7 +1807,8 @@ def _run_service(monitor, role, alerts, workers):
 
 
     if not monitor.abortRequested():
-        log(f"Trabajadores periódicos iniciados: {sum(w.is_alive() for w in workers_periodic + [pvr_periodic, runtime_worker])}.", module="CLOUD")
+        log(f"Trabajadores periódicos Kodi activos antes del informe: "
+            f"{sum(w.is_alive() and not getattr(w, '_run_once', False) for w in workers)}.", module="CLOUD")
 
         # Capturar el primer resultado sin retrasar
         # indefinidamente el informe de arranque.

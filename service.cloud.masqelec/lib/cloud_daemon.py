@@ -42,12 +42,12 @@ def record_gaming_return(schedule, root):
         return
 
 
-def proc_metrics(proc=Path("/proc/self")):
+def proc_metrics(proc=Path("/proc/self"), *, pss_fallback=True):
     with (proc / "stat").open() as stream:
         fields = stream.read().rsplit(")", 1)[1].split()
     with (proc / "status").open() as stream:
         status = dict(line.split(":", 1) for line in stream if ":" in line)
-    for name in ("smaps_rollup", "smaps"):
+    for name in (("smaps_rollup", "smaps") if pss_fallback else ("smaps_rollup",)):
         try:
             with (proc / name).open() as stream:
                 pss = sum(int(line.split()[1]) for line in stream if line.startswith("Pss:"))
@@ -134,6 +134,9 @@ class Daemon:
         self.slot_pool = None
         self.slot_job = None
         self.slot_due = 0
+        self.metrics_due = 0
+        self.metrics_previous = None
+        self.clock_verified = False
 
     def snapshot(self):
         offline = None
@@ -209,6 +212,27 @@ class Daemon:
             self.log(f"Cloud: {mode}; {network}; montajes {mounts}.")
             self.last = summary
 
+    def report_runtime_metrics(self):
+        now = time.monotonic()
+        if now < self.metrics_due:
+            return
+        self.metrics_due = now + 300
+        try:
+            current = proc_metrics(pss_fallback=False)
+            previous = self.metrics_previous
+            self.metrics_previous = (now, current["cpu_seconds"])
+            cpu = (100 * (current["cpu_seconds"] - previous[1]) / (now - previous[0])
+                   if previous and now > previous[0] else None)
+            usage = "sin muestra previa" if cpu is None else f"{cpu:.2f} % de un núcleo"
+            self.log(f"Recursos Cloud: CPU {usage}; RSS {current['rss_kib']} KiB; "
+                     f"PSS {current['pss_kib']} KiB; procesos {current['processes']}.")
+            if not self.clock_verified and Path("/run/systemd/timesync/synchronized").is_file():
+                self.clock_verified = True
+                self.log("Sincronización horaria de systemd registrada.")
+        except (OSError, ValueError, KeyError, IndexError):
+            # Metrics are advisory and cannot interrupt maintenance or IPC.
+            pass
+
     def respond(self, connection):
         if peer_uid(connection) != os.geteuid():
             return
@@ -253,6 +277,8 @@ class Daemon:
                     now = time.monotonic()
                     if now >= due:
                         self.tick()
+                        if operating_mode(self.root, self.boot) == "NORMAL" and not backend_owner.activating(self.root):
+                            self.report_runtime_metrics()
                         due = time.monotonic() + INTERVAL
                     try:
                         server.settimeout(max(0.001, due - time.monotonic()))
@@ -302,12 +328,15 @@ def main():
         print("Cloud: backend autónomo no seleccionado.", flush=True)
         return
     version = ET.parse(Path(__file__).resolve().parents[1] / "addon.xml").getroot().attrib["version"]
+    from . import shared_log, status_messages
+    backend_log = shared_log.BackendLog(args.profile)
+
     def catalog_factory(stopping):
         if args.gaming_catalog_config:
             from .gaming_catalog_runtime import configured
             return configured(args.runtime, args.profile, args.gaming_catalog_config, stopping)
         from .backend_catalog import CatalogMaintenance
-        return CatalogMaintenance(args.profile, stopping)
+        return CatalogMaintenance(args.profile, stopping, log=backend_log)
 
     if args.gaming_ipc and (args.runtime != quiesce.ROOT or args.profile != Path(
             "/storage/.kodi/userdata/addon_data/service.cloud.masqelec")):
@@ -320,7 +349,11 @@ def main():
     def slot_factory(normal):
         from . import backend_media, backend_oauth, backend_slot3, gaming_editorial, storage_retry
         slot = backend_slot3.SlotMaintenance(normal, gaming_editorial.role,
-                                             storage_retry.link_available)
+                                             storage_retry.link_available,
+                                             report=lambda status: backend_log.state(
+                                                 "slot3", "GamingCloud. " + status_messages.describe(status),
+                                                 "WARNING" if status.startswith("BLOCKED") else "INFO",
+                                                 module="RCLONE"))
         media = backend_media.MediaMaintenance(normal, storage_retry.link_available)
         return backend_media.Maintenance(slot, media,
                                          backend_oauth.OAuthMaintenance(media, gaming_editorial.role))
@@ -328,7 +361,7 @@ def main():
     worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version,
                     catalog_factory=catalog_factory if (args.gaming_catalog_config or args.gaming_ipc) else None,
                     ipc_factory=ipc_factory if args.gaming_ipc else None,
-                    slot_factory=slot_factory if args.gaming_ipc else None)
+                    slot_factory=slot_factory if args.gaming_ipc else None, log=backend_log)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(worker, "stopping", True))
     worker.serve()
