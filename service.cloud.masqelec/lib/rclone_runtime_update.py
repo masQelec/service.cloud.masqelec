@@ -370,6 +370,33 @@ def state(root):
     return None
 
 
+def maintain_committed_media(expected, idle):
+    """Repair the already committed layout, never migrate or rotate credentials."""
+    if not media_healthy(expected):
+        if not idle():
+            return "DEFERRED_ACTIVITY"
+        # One special partial layout is safe to reconcile: verified
+        # deleted bind inodes on an unchanged, active read-only FUSE.
+        repaired = _repair_deleted_binds(expected, idle)
+        if repaired is not None:
+            return repaired
+        # For every other topology only recover a completely absent layout.
+        # Foreign or ambiguous partial mounts must not be replaced.
+        targets = (*plan.FUSE_ROOTS, *(row[3] for row in plan.BIND_MAP))
+        if any(target in health.mount_entries(view.read_mountinfo()) for target in targets):
+            return "DEFERRED_MEDIA_TOPOLOGY"
+        if any(active(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES):
+            return "DEFERRED_MEDIA_ACTIVITY"
+        if any(account_systemd._writer_present(path) for path in plan.ACCOUNT_CONFS):
+            return "DEFERRED_MEDIA_WRITER"
+        if not idle():
+            return "DEFERRED_ACTIVITY"
+        with quiesce.phase("rclone-media-recovery", "CRITICAL_BLOCKER"):
+            start_media(expected)
+        return "RECOVERED_ACTIVE"
+    return "ACTIVE"
+
+
 def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
     if not qualified_ng():
         return "UNQUALIFIED"
@@ -429,28 +456,7 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
             if not idle():
                 return "DEFERRED_ACTIVITY"
             stage(root)
-        if not media_healthy(generation / "rclone"):
-            if not idle():
-                return "DEFERRED_ACTIVITY"
-            # One special partial layout is safe to reconcile: verified
-            # deleted bind inodes on an unchanged, active read-only FUSE.
-            repaired = _repair_deleted_binds(generation / "rclone", idle)
-            if repaired is not None:
-                return repaired
-            # For every other topology only recover a completely absent layout.
-            # Foreign or ambiguous partial mounts must not be replaced.
-            targets = (*plan.FUSE_ROOTS, *(row[3] for row in plan.BIND_MAP))
-            if any(target in health.mount_entries(view.read_mountinfo()) for target in targets):
-                return "DEFERRED_MEDIA_TOPOLOGY"
-            if any(active(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES):
-                return "DEFERRED_MEDIA_ACTIVITY"
-            if any(account_systemd._writer_present(path) for path in plan.ACCOUNT_CONFS):
-                return "DEFERRED_MEDIA_WRITER"
-            if not idle():
-                return "DEFERRED_ACTIVITY"
-            start_media(generation / "rclone")
-            return "RECOVERED_ACTIVE"
-        return "ACTIVE"
+        return maintain_committed_media(generation / "rclone", idle)
 
     if phase is None:
         if view.observe(view.read_mountinfo()).state != "ABSENT" or not media_healthy(binary):
@@ -493,3 +499,4 @@ def restore(binary, backup, receipt, stop_gaming):
     start_media(binary)
     journal._replace_private(receipt, b"restored\n")
     return "ROLLED_BACK"
+

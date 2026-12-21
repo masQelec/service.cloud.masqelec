@@ -317,9 +317,11 @@ def main():
         return gaming_ipc.serve(args.runtime, version)
 
     def slot_factory(normal):
-        from . import backend_slot3, gaming_editorial, storage_retry
-        return backend_slot3.SlotMaintenance(normal, gaming_editorial.role,
-                                              storage_retry.link_available)
+        from . import backend_media, backend_slot3, gaming_editorial, storage_retry
+        slot = backend_slot3.SlotMaintenance(normal, gaming_editorial.role,
+                                             storage_retry.link_available)
+        media = backend_media.MediaMaintenance(normal, storage_retry.link_available)
+        return backend_media.Maintenance(slot, media)
 
     worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version,
                     catalog_factory=catalog_factory if (args.gaming_catalog_config or args.gaming_ipc) else None,

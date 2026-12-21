@@ -542,23 +542,8 @@ def check_legacy_activity(
         return _unknown()
 
 
-def check_activity(
-    rpc_call, api_get, *,
-    dvr_guard_seconds=DVR_GUARD_SECONDS,
-):
-    """Comprueba Kodi y Tvheadend sin modificar servicios.
-
-    api_get utiliza el contrato existente de
-    update_pvr._tvh_api_get_json:
-
-        ok, code, data, body
-    """
-
-    kodi = check_kodi_activity(rpc_call)
-
-    if not kodi.allowed:
-        return kodi
-
+def check_tvh_activity(api_get, *, dvr_guard_seconds=DVR_GUARD_SECONDS):
+    """Read Tvheadend alone; callers must supply their separate Kodi/activity proof."""
     try:
 
         ok, code, data, _ = api_get(
@@ -586,6 +571,27 @@ def check_activity(
 
     except Exception:
         return _unknown()
+    return tvh
+
+
+def check_activity(
+    rpc_call, api_get, *,
+    dvr_guard_seconds=DVR_GUARD_SECONDS,
+):
+    """Comprueba Kodi y Tvheadend sin modificar servicios.
+
+    api_get utiliza el contrato existente de
+    update_pvr._tvh_api_get_json:
+
+        ok, code, data, body
+    """
+
+    kodi = check_kodi_activity(rpc_call)
+
+    if not kodi.allowed:
+        return kodi
+
+    tvh = check_tvh_activity(api_get, dvr_guard_seconds=dvr_guard_seconds)
 
     if not tvh.allowed:
         return tvh
@@ -593,3 +599,4 @@ def check_activity(
     # Segunda observacion de Kodi: puede haber
     # comenzado una reproduccion durante la consulta TVH.
     return check_kodi_activity(rpc_call)
+

@@ -184,3 +184,29 @@ not the mount. The worker does not change multimedia or Tvheadend units.
 Autonomous multimedia startup and account-scoped OAuth still need porting
 and physical verification. The systemd unit is registered but not enabled
 by this development commit. No contract or version change.
+
+## Committed multimedia runtime recovery (development)
+
+The existing active NG recovery path is shared through
+`rclone_runtime_update.maintain_committed_media`. The native daemon uses it
+on the existing maintenance worker lane, with the same rclone_runtime
+scheduler key and writer fence as Kodi. No additional daemon, mount process
+or recovery implementation. Native eligibility requires enabled feature,
+committed NG binary, ACTIVE layout and an open NORMAL admission gate.
+
+The headless path requires positive process absence, inactive Kodi and the
+two gaming systemd units with no jobs or cgroup members, and no tracked Kodi
+jobs. Before any mutation it independently checks Tvheadend's existing
+activity API (including legacy fallback), rechecks absence and admission.
+Unknown activity, recording or impending recording defers repair. Healthy
+mounts are untouched. Only fully absent multimedia topology or the existing
+verified deleted-bind repair is eligible; foreign/ambiguous partial mounts,
+active native writers and pending journals stay blocked. No binary staging,
+runtime migration, rollback, OAuth replacement or legacy cutover is started
+by the daemon. During GAMING existing native rclone OAuth/VFS and mounts stay
+alive; disruptive repair is deferred.
+
+Kodi retains its existing recovery path while active and its other
+Kodi-dependent maintenance. Same scheduler task and cross-process writer
+fence prevent duplicate simultaneous recovery. NE remains on its existing
+maintenance path; standalone multimedia OAuth and activation remain pending.
