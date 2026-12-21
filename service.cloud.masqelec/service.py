@@ -1490,7 +1490,7 @@ def _stop_workers(workers):
         log("Trabajadores de Cloud finalizados.", module="CLOUD")
 
 
-def run_service(path=None, owner=backend_owner.ADDON):
+def run_service(path=None, owner=backend_owner.ADDON, activation=None):
     global _schedule, _backend, _backend_mount_recheck
     _backend = owner
     _backend_mount_recheck = None
@@ -1501,12 +1501,10 @@ def run_service(path=None, owner=backend_owner.ADDON):
         sys.exit()
 
     log_utils.start_service_log()
-    # Register without changing owner, starting/stopping services or mounts.
-    from lib import backend_install
-    registration = backend_install.ensure_installed()
-    log_utils.state("backend-unit", "Registro backend: " + registration,
-                    "INFO" if registration == "BACKEND_UNIT_READY" else "WARNING",
-                    module="CLOUD")
+    if activation is not None:
+        log_utils.state("backend-unit", "Activación backend: " + activation,
+                        "INFO" if activation == "BACKEND_ACTIVE" else "WARNING",
+                        module="CLOUD")
 
     role = utils.get_device_role()
     role_label = {"MASTER": "MASTER", "CLIENT": "CLIENTE"}.get(role, "rol no disponible")
@@ -1849,7 +1847,9 @@ if __name__ == "__main__":
         run_service()
     else:
         path = backend_owner.schedule_path(log_utils.PROFILE_PATH)
+        from lib import backend_activation
+        activation = backend_activation.activate(path, utils.addon.getAddonInfo("version"))
         with backend_owner.addon(path) as owner:
-            run_service(path, owner)
+            run_service(path, owner, activation)
 
 

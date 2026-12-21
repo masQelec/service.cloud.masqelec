@@ -43,6 +43,14 @@ def select(path, owner, root=quiesce.ROOT):
             quiesce.write_state(path, SELECTOR, {"version": 1, "owner": owner})
 
 
+def activating(root=quiesce.ROOT):
+    try:
+        with quiesce._lock("backend-activation", EXCLUSIVE, root):
+            return False
+    except (OSError, ValueError):
+        return True
+
+
 @contextmanager
 def addon(path, root=quiesce.ROOT):
     with quiesce.service(root), ExitStack() as locks:
@@ -72,3 +80,4 @@ def daemon(path, root=quiesce.ROOT):
             yield lease
         finally:
             lease._release()
+

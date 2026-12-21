@@ -1,3 +1,9 @@
+2.3.43
+- Backend persistente de Cloud en systemd para NG consolidado, con activación verificada y retorno seguro al addon si falla el arranque.
+- IPC GamingCloud persistente, operaciones de control e imágenes independientes, caché de navegación firmada y preparación directa.
+- Mantenimiento autónomo de catálogo, slot GamingCloud, recuperación multimedia y OAuth con los bloqueos existentes.
+- Candidato pendiente de validación física; NE conserva la ruta de mantenimiento existente.
+
 2.3.42
 - Presentación unificada en español de estados de mantenimiento.
 - Recuperación selectiva de enlaces multimedia con inodos borrados, sin reiniciar FUSE.
@@ -68,3 +74,4 @@ v2.3.29
 2.3.26
 - Restablece los nombres de la playlist en el bouquet IPTV gestionado al completar la migración HLS.
 - Espera el guardado de Tvheadend y la convergencia Kodi antes de cerrar el recibo de migración.
+

@@ -233,3 +233,31 @@ native rclone keeps its normal token refresh and VFS. Network requests
 recheck normal admission and role and disallow redirects, wrong refs and
 the legacy endpoint. Unfinished existing journals retain their current
 blocking/recovery rules. No activation or release-version bump here.
+
+## 2.3.43 candidate: managed activation on NG
+
+On Kodi addon startup, only a qualified NG device with an existing committed
+rclone runtime, ACTIVE rollout and verified MASTER/CLIENT role is eligible.
+Before acquiring the normal Kodi ownership lease, activation fences admission,
+checks for ongoing Cloud/Kodi/gaming work, verifies the exact managed systemd
+unit and selects the daemon under the exclusive backend lease. It starts the
+unit asynchronously and verifies both local sockets, the root peer PID against
+systemd MainPID, NORMAL status and the complete 2.3.43 transport capabilities.
+Only a verified backend is enabled for subsequent boot.
+
+The activation lock defers new maintenance dispatch during this handoff. No
+rclone mount, Kodi or Tvheadend unit is stopped. If this invocation's new
+backend fails readiness or enabling, it cancels its own unit start and
+restores ADDON only after systemd confirms no PID/job and the backend lease
+is free. Otherwise it retains DAEMON ownership and reports blocked rollback
+rather than allowing two writers. An already active but unverified backend
+is not automatically terminated; investigate it before any update/restart.
+An existing healthy enabled backend is reused without restarting it. A
+previously enabled but inactive unit may remain enabled after fallback;
+--start-if-selected exits without workers when ADDON owns the selector.
+
+Unsupported or uncommitted devices remain on the existing path. If initial
+NG runtime commitment completes during Kodi operation, activation is deferred
+until a subsequent Kodi addon startup. The physical NG boot, Kodi/EmuELEC
+round trip, mount PID retention and latency measurements are release gates;
+NE has not been homologated for this activation. IPC schemas are unchanged.

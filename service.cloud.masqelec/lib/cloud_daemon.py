@@ -153,7 +153,8 @@ class Daemon:
         self.ticks += 1
         self.schedule.checkpoint("storage_observation", self.observation)
         record_gaming_return(self.schedule, self.root)
-        if status["mode"] == "NORMAL":
+        normal = status["mode"] == "NORMAL" and not backend_owner.activating(self.root)
+        if normal:
             # Only re-evaluate whether lightweight prerequisites recovered.
             # This observation remains independent of the catalogue jobs.
             def ready():
@@ -175,7 +176,7 @@ class Daemon:
         if status["mode"] != "NORMAL" or self.observation.get("route") != "AVAILABLE":
             self.slot_due = 0
         if (self.slot is not None and self.slot_job is None
-                and status["mode"] == "NORMAL" and self.observation.get("route") == "AVAILABLE"
+                and normal and self.observation.get("route") == "AVAILABLE"
                 and time.monotonic() >= self.slot_due):
             self.slot_due = time.monotonic() + 60
             if self.slot_pool is None:
@@ -189,7 +190,7 @@ class Daemon:
             self.catalog_job = None
         if status["mode"] != "NORMAL" or self.observation.get("route") != "AVAILABLE":
             self.catalog_due = 0
-        if (status["mode"] == "NORMAL" and self.observation.get("route") == "AVAILABLE"
+        if (normal and self.observation.get("route") == "AVAILABLE"
                 and self.catalog is not None and self.catalog_job is None
                 and time.monotonic() >= self.catalog_due):
             self.catalog_due = time.monotonic() + 300
