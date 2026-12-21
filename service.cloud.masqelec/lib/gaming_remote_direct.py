@@ -131,31 +131,44 @@ class Direct(mixed.Mixed):
 
     def remote_identity(self, source, expected_mount_id):
         parts = source.relative_to(self.mount).parts
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(self.mount, flags)
+        if not parts or any(part in (".", "..") for part in parts):
+            raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+        # Linux path-only directory descriptors preserve safe openat traversal
+        # without asking FUSE to open directories for reading. A fresh lookup
+        # and all per-component device/mount checks still apply.
+        flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = None
         try:
-            device = os.fstat(fd).st_dev
-            mount_id = self.mount_id(fd)
-            if mount_id != expected_mount_id:
-                raise mixed.Denied("MOUNT_CHANGED")
-            for part in parts[:-1]:
-                child = os.open(part, flags, dir_fd=fd)
-                os.close(fd)
-                fd = child
-                if os.fstat(fd).st_dev != device or self.mount_id(fd) != mount_id:
+            with timing.stage("fuse_root"):
+                fd = os.open(self.mount, flags)
+                device = os.fstat(fd).st_dev
+                mount_id = self.mount_id(fd)
+                if mount_id != expected_mount_id:
                     raise mixed.Denied("MOUNT_CHANGED")
-            leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+            with timing.stage("fuse_dirs"):
+                for part in parts[:-1]:
+                    child = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+                    if os.fstat(fd).st_dev != device or self.mount_id(fd) != mount_id:
+                        raise mixed.Denied("MOUNT_CHANGED")
+            leaf = None
             try:
-                info = os.fstat(leaf)
-                if self.mount_id(leaf) != mount_id:
-                    raise mixed.Denied("MOUNT_CHANGED")
+                with timing.stage("fuse_leaf_lookup"):
+                    leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+                with timing.stage("fuse_leaf_stat"):
+                    info = os.fstat(leaf)
+                    if self.mount_id(leaf) != mount_id:
+                        raise mixed.Denied("MOUNT_CHANGED")
+                    if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_size <= 0:
+                        raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+                return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns]
             finally:
-                os.close(leaf)
-            if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_size <= 0:
-                raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
-            return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns]
+                if leaf is not None:
+                    os.close(leaf)
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
     def _prepare(self, session, request):
         rid = request["reservation"]

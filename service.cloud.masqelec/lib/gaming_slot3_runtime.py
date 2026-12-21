@@ -26,6 +26,8 @@ UNIT_DIR = Path(stage.LEGACY_UNIT_DIR)
 ADDON = "/storage/.kodi/addons/service.cloud.masqelec"
 PROFILE = runtime.ROOT / "gaming"
 MAX_CONF = 24 * 1024
+DIR_CACHE_TIME = "5m"
+POLL_INTERVAL = "1m"
 
 UNITS = {
     runtime.GAMING_MOUNT: f"""[Unit]
@@ -324,6 +326,14 @@ def tick(role, idle, link_available):
     return "GAMING_VIEW_RO" if topology() == "VIEW_PRESENT_RO_UNVERIFIED" else "BLOCKED_GAMING_TOPOLOGY"
 
 
+def mount_args():
+    """Only Slot 3: metadata cache, not ROM/VFS payload preloading."""
+    return [str(runtime.BINARY), "mount", CRYPT + ":", plan.GAMING_ROOT, "--config", str(ACCOUNT),
+            "--read-only", "--allow-other", "--dir-cache-time", DIR_CACHE_TIME,
+            "--poll-interval", POLL_INTERVAL, "--contimeout", "10s", "--timeout", "30s",
+            "--log-level", "ERROR"]
+
+
 def unit_action(action):
     if action in ("unbind", "clean-root"):
         clean_mount(view.VIEW if action == "unbind" else plan.GAMING_ROOT)
@@ -363,11 +373,8 @@ def unit_action(action):
             raise PermissionError("Another Gaming writer is active")
         fingerprint(read_account(), media_configs())
         os.set_inheritable(fd, True)
-        binary = str(runtime.BINARY)
-        args = [binary, "mount", CRYPT + ":", plan.GAMING_ROOT, "--config", str(ACCOUNT),
-                "--read-only", "--allow-other", "--dir-cache-time", "1m",
-                "--contimeout", "10s", "--timeout", "30s", "--log-level", "ERROR"]
-        os.execve(binary, args, {"PATH": "/usr/bin:/bin", "LANG": "C",
+        args = mount_args()
+        os.execve(args[0], args, {"PATH": "/usr/bin:/bin", "LANG": "C",
                                 "NOTIFY_SOCKET": os.environ["NOTIFY_SOCKET"]})
 
 

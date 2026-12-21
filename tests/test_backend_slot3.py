@@ -124,6 +124,15 @@ class SlotTests(unittest.TestCase):
                 self.assertEqual(self.worker.tick(current), "PENDING")
                 self.assertEqual(cycle.call_count, 3)
 
+    def test_slot3_mount_uses_bounded_metadata_cache_without_payload_preload(self):
+        args = slot.mount_args()
+        self.assertIn("--read-only", args)
+        self.assertEqual(args[args.index("--dir-cache-time") + 1], "5m")
+        self.assertEqual(args[args.index("--poll-interval") + 1], "1m")
+        self.assertNotIn("--vfs-cache-mode", args)
+        self.assertNotIn("--rc", args)
+        self.assertEqual(args[3], slot.plan.GAMING_ROOT)
+
     def test_shutdown_only_closes_publisher(self):
         with patch.object(sync, "close") as close, patch.object(slot, "stop") as stop:
             self.worker.close()

@@ -335,3 +335,33 @@ NE backend/mount qualification itself remains pending and is not enabled here.
 RC3 requires a fresh physical boot and integrated test; do not infer a latency
 improvement from reduced calls alone. RC2 remains the previously verified
 physical rollback candidate.
+
+## 2.3.43 RC4: Slot 3 FUSE metadata latency
+
+The physical RC3 sample measured PREPARE 6268.626 ms, including
+fuse_identity 6240.579 ms (99.55%); all other work was 28.047 ms.
+Do not reduce authentication, mount checks or receipt fences for this cost.
+
+Direct preparation and handoff now traverse directories with Linux
+O_PATH|O_DIRECTORY|O_NOFOLLOW, without opening directories for reading.
+Each launch still opens fresh descriptors, verifies each mount ID and
+device, checks the regular nonempty leaf and signed resource revision, and
+rechecks receipts before/after. No persistent fd cache or ROM payload
+prefetch is introduced. PREPARE reports nested fuse_root, fuse_dirs,
+fuse_leaf_lookup and fuse_leaf_stat timings; these are contained in
+fuse_identity and MUST NOT be added to it. Names contain no paths.
+
+Only the Slot 3 mount uses dir-cache-time 5m and explicit poll-interval 1m
+(the polling interval is shorter than the directory cache lifetime).
+These cache metadata, not complete ROM contents. Cloud-side changes may
+be seen on the polling interval if change notification is supported;
+otherwise cached directory entries may remain stale until expiration
+(up to five minutes). The signed generation and fresh fd/receipt checks
+are unchanged; this is not a new guarantee of instant remote consistency.
+Multimedia rclone arguments, OAuth, admission, IPC and systemd units are
+unchanged. The new arguments are applied on the next normal Slot 3 mount
+start; never restart an active mount just to change cache options.
+
+RC3 remains the physically verified baseline. Compare cold/warm launch
+latencies on MASTER NG, including a different title and an idle interval;
+RC4 speed and NG FUSE behavior are not certified by local tests.

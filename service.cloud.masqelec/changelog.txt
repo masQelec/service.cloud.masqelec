@@ -1,4 +1,5 @@
 2.3.43
+- RC4: resolución de metadatos GamingCloud con descriptores O_PATH, caché de directorios Slot 3 de cinco minutos y métricas FUSE detalladas.
 - RC3: reduce comprobaciones redundantes de PREPARE y del frontend Kodi; métricas por etapa, registro compartido y trabajadores condicionados por flags.
 - Amplía formatos visibles de navegación y conserva la admisión conservadora de conjuntos arcade/dependencias.
 - Recupera el slot GamingCloud en el primer ciclo elegible de cada arranque, sin heredar el intervalo de mantenimiento del arranque anterior.

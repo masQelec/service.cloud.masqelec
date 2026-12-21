@@ -1,4 +1,5 @@
 """Direct preparation checks the authenticated selection without resolve RPC."""
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -36,6 +37,59 @@ class PrepareDirectTests(unittest.TestCase):
         self.worker.check_cancel = Mock()
         self.worker.clock = Mock(return_value=100.0)
         self.session = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+    def real_resource(self):
+        path = self.worker.mount / self.path
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"fixture")
+        fd = os.open(self.worker.mount, os.O_PATH | os.O_DIRECTORY)
+        try:
+            mount_id = direct.Direct.mount_id(fd)
+        finally:
+            os.close(fd)
+        return path, mount_id
+
+    def test_path_only_identity_uses_no_directory_read_open(self):
+        from lib import gaming_timing
+        path, mount_id = self.real_resource()
+        captured = []
+        calls = []
+        real_open = os.open
+
+        def observe_open(name, flags, *args, **kwargs):
+            calls.append(flags)
+            return real_open(name, flags, *args, **kwargs)
+
+        with patch.object(direct.os, "open", side_effect=observe_open), \
+                gaming_timing.using(lambda name, elapsed: captured.append(name)):
+            identity = direct.Direct.remote_identity(self.worker, path, mount_id)
+        info = path.stat()
+        self.assertEqual(identity, [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns])
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(all(flags & os.O_PATH and flags & os.O_NOFOLLOW for flags in calls))
+        self.assertTrue(all(flags & os.O_DIRECTORY for flags in calls[:-1]))
+        self.assertEqual(captured, ["fuse_root", "fuse_dirs", "fuse_leaf_lookup", "fuse_leaf_stat"])
+
+    def test_path_only_rejects_directory_symlink_leaf_symlink_and_wrong_mount(self):
+        path, mount_id = self.real_resource()
+        with self.assertRaisesRegex(mixed.Denied, "MOUNT_CHANGED"):
+            direct.Direct.remote_identity(self.worker, path, "0")
+        alias = self.worker.mount / "alias"
+        alias.symlink_to(path.parent, target_is_directory=True)
+        with self.assertRaises(OSError):
+            direct.Direct.remote_identity(self.worker, alias / path.name, mount_id)
+        leaf_alias = path.parent / "alias.gba"
+        leaf_alias.symlink_to(path)
+        with self.assertRaisesRegex(mixed.Denied, "CLOUD_RESOURCE_UNVERIFIED"):
+            direct.Direct.remote_identity(self.worker, leaf_alias, mount_id)
+
+    def test_path_only_rejects_empty_file_and_escaping_path(self):
+        path, mount_id = self.real_resource()
+        path.write_bytes(b"")
+        with self.assertRaisesRegex(mixed.Denied, "CLOUD_RESOURCE_UNVERIFIED"):
+            direct.Direct.remote_identity(self.worker, path, mount_id)
+        with self.assertRaisesRegex(mixed.Denied, "CLOUD_RESOURCE_UNVERIFIED"):
+            direct.Direct.remote_identity(self.worker, self.worker.mount / ".." / "outside", mount_id)
 
     def test_prepare_without_resolve(self):
         with patch.object(direct, "document", return_value=self.doc) as read, \
