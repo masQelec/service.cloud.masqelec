@@ -12,6 +12,7 @@ class CacheTests(unittest.TestCase):
         self.paths = tuple(Path(folder.name) / x for x in ("view", "floor", "key"))
         for path in self.paths:
             path.write_text("test data")
+            path.chmod(0o600)
         self.store = Mock()
         self.store.cache_paths.return_value = self.paths
         self.store._read_uncached.return_value = {"binding": {}, "resolver": {}, "index": {}}
@@ -28,6 +29,7 @@ class CacheTests(unittest.TestCase):
         for path in self.paths:
             temp = path.with_suffix(".new")
             temp.write_text("replacement")
+            temp.chmod(0o600)
             temp.replace(path)
             self.cache.read(self.store)
         self.assertEqual(self.store._read_uncached.call_count, 4)
@@ -59,6 +61,14 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cache.read(self.store)
         self.assertIsNone(self.cache.value)
+        self.assertEqual(self.store._read_uncached.call_count, 2)
+
+    def test_group_writable_authority_rejected_even_when_hot(self):
+        self.cache.read(self.store)
+        self.paths[2].chmod(0o660)
+        with self.assertRaisesRegex(ValueError, "Unsafe navigation snapshot file"):
+            self.cache.read(self.store)
+        self.assertEqual(self.store._read_uncached.call_count, 1)
 
 if __name__ == "__main__":
     unittest.main()
