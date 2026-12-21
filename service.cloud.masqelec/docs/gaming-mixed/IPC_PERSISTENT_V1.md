@@ -210,3 +210,26 @@ Kodi retains its existing recovery path while active and its other
 Kodi-dependent maintenance. Same scheduler task and cross-process writer
 fence prevent duplicate simultaneous recovery. NE remains on its existing
 maintenance path; standalone multimedia OAuth and activation remain pending.
+
+## Autonomous account-scoped multimedia OAuth (development)
+
+The existing MQC2 v2 MASTER publication and CLIENT account transaction
+engines receive an independent headless caller. The daemon requires the
+existing committed NG runtime, verified device role, NORMAL admission,
+network route and positive Kodi/game absence with Tvheadend idle. The
+Kodi service records the already validated Cloud branch in its durable
+scheduler for the current boot and addon version; the daemon does not
+guess a release branch, use legacy MQC2, or disclose credentials.
+
+The same account-v2 OAuth schedule key, common writer fence and role and
+release gates are used by Kodi and the daemon. The bounded shared rclone
+probe uses the committed runtime binary, never another native mount.
+MASTER continues authenticated CAS/readback; CLIENT continues the
+existing private-copy AUTH probe and exact-account durable transaction,
+with a fresh absence/Tvheadend/role check through the existing playback
+callback before recovery. No recovery on rate limit or ambiguous
+connectivity. No new publication or OAuth replacement during GAMING;
+native rclone keeps its normal token refresh and VFS. Network requests
+recheck normal admission and role and disallow redirects, wrong refs and
+the legacy endpoint. Unfinished existing journals retain their current
+blocking/recovery rules. No activation or release-version bump here.

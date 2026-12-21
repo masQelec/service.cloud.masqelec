@@ -88,7 +88,7 @@ def _get_role():
 
 def recover_one(*, account_index, auth_status, read_sources, head, get,
                 probe, key, rpc_call, media_check, authorized=False,
-                adapter_factory=None, account_path=None, journal_dir=None):
+                adapter_factory=None, account_path=None, journal_dir=None, role_reader=None):
     """Verify GitHub MQC2 and commit one account, only behind release flags.
 
     This is not a Kodi worker. Caller must independently attest AUTH and
@@ -102,7 +102,7 @@ def recover_one(*, account_index, auth_status, read_sources, head, get,
             getattr(constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)
             is not True):
         return "BLOCKED_RELEASE_GATES"
-    if not client_role.allowed(_get_role()):
+    if not client_role.allowed((role_reader or _get_role)()):
         return "BLOCKED_NOT_CLIENT"
     if rollout.mode(True) != "active":
         return "BLOCKED_NOT_ACTIVE"

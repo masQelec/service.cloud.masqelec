@@ -97,15 +97,20 @@ class MediaMaintenance:
 
 class Maintenance:
     """One existing worker lane, with no second persistent daemon or process."""
-    def __init__(self, slot, media):
+    def __init__(self, slot, media, oauth=None):
         self.slot = slot
         self.media = media
+        self.oauth = oauth
 
     def tick(self, schedule, *, offline=False):
         try:
             self.media.tick(schedule, offline=offline)
         finally:
-            self.slot.tick(schedule, offline=offline)
+            try:
+                self.slot.tick(schedule, offline=offline)
+            finally:
+                if self.oauth is not None:
+                    self.oauth.tick(schedule, offline=offline)
 
     def close(self):
         self.slot.close()

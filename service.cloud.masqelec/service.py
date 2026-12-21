@@ -903,7 +903,7 @@ def _rclone_runtime_worker(monitor):
             slot.tick(_schedule)
 
 
-def _rclone_v2_oauth_worker():
+def _rclone_v2_oauth_cycle():
     """Account-scoped v2 sync only after the local layout is ACTIVE."""
     if (getattr(constants, "RCLONE_TWO_MOUNT_FEATURE_ALLOWED", False)
             is not True):
@@ -920,6 +920,7 @@ def _rclone_v2_oauth_worker():
             result = rclone_two_mount_master_runtime.run_once(
                 release_authorized=True, report=details.append)
             log_utils.mqc2_status(result, details[0] if details else None)
+            return result
         elif (role == "CLIENT"
                 and getattr(constants,
                             "RCLONE_TWO_MOUNT_CLIENT_RECOVERY_ENABLED",
@@ -935,8 +936,22 @@ def _rclone_v2_oauth_worker():
             result = rclone_two_mount_client_worker.tick(
                 xbmc.executeJSONRPC, authorized=True, role=role, observe=observe)
             log_utils.mount_status("rclone-oauth-cliente", "Credenciales del cliente", result)
+            return result
     except Exception:
         log_utils.mount_status("rclone-oauth", "Credenciales de almacenamiento", "BLOCKED_WORKER_ERROR")
+
+
+def _rclone_v2_oauth_worker():
+    from lib import backend_oauth
+
+    def cycle():
+        result = _rclone_v2_oauth_cycle()
+        return True if result in backend_oauth.SUCCESS else persistent_scheduler.Deferred("oauth_pending")
+
+    if _schedule is not None and _schedule.path is not None:
+        backend_oauth.schedule_tick(_schedule, cycle)
+    else:
+        _rclone_v2_oauth_cycle()
 
 
 # ------------- FASES -------------
@@ -1511,6 +1526,8 @@ def run_service(path=None, owner=backend_owner.ADDON):
             report=lambda: log("Estado de planificación inválido. Se recuperarán los pendientes.",
                                "WARNING", module="CLOUD"),
         )
+        from lib import backend_oauth
+        backend_oauth.attest_route(_schedule, constants)
         saved = _schedule.checkpoint("storage_retry", independent=True)
         if saved:
             same_boot = saved.get("boot") == boot

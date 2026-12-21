@@ -95,7 +95,7 @@ def _local_sources():
     return split.full_view(result[0], accounts), accounts
 
 
-def _probe_candidate(candidate, names, *, report=None):
+def _probe_candidate(candidate, names, *, report=None, token_probe=None):
     """Sondeo explícito, solo con flag de release y en archivo temporal 0600.
 
     Una copia de rclone.conf puede rotar los tokens dentro del temporal;
@@ -110,14 +110,16 @@ def _probe_candidate(candidate, names, *, report=None):
             stream.write(candidate)
             stream.flush()
             os.fsync(stream.fileno())
-        from lib import rclone_token_sync as tokens
+        if token_probe is None:
+            from lib import rclone_token_sync as tokens
+            token_probe = tokens._probe
         from lib import rclone_token_policy as policy
         # A private rclone lsf may itself rotate a refresh_token. We must
         # not publish the PRE-probe token as if that fresh rotation had been
         # durably committed by the active FUSE. Refuse to publish until the
         # live account writer provides a stable generation.
         initial = policy.oauth_tokens(candidate)
-        states = {name: tokens._probe(name, path) for name in names}
+        states = {name: token_probe(name, path) for name in names}
         checked, _ = stage._read_file(path, confidential=True)
         rotated = policy.oauth_tokens(checked)
         from lib import rclone_conf_merge as conf
@@ -157,7 +159,7 @@ def _get_gh_token():
 
 
 def run_once(*, release_authorized=False, request=None,
-             sources=None, probe=None, key=None, token=None, report=None):
+             sources=None, probe=None, key=None, token=None, report=None, role_reader=None):
     """Una iteración MASTER; SIN autorización explícita no lee ni conecta.
 
     No forma parte de la release actual. El montaje v2 debe estar ACTIVO
@@ -170,7 +172,7 @@ def run_once(*, release_authorized=False, request=None,
             getattr(constants, "RCLONE_TWO_MOUNT_MASTER_SYNC_ENABLED", False)
             is not True or
             not cloud_routes.rclone_transport_branch_allowed(constants.CLOUD_BRANCH) or
-            _get_role() != "MASTER" or
+            (role_reader or _get_role)() != "MASTER" or
             rollout.mode(True) != "active"):
         return "blocked_master_not_ready"
     try:

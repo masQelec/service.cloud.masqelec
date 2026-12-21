@@ -35,7 +35,7 @@ def _token_probe(name, path):
     return tokens._probe(name, path)
 
 
-def _probe_private(index, content):
+def _probe_private(index, content, *, token_probe=None):
     """Probe exactly one underlying OneDrive remote in 0700/0600 temp."""
     names = policy.oauth_tokens(content)
     if len(names) != 1:
@@ -51,7 +51,7 @@ def _probe_private(index, content):
             output.write(content)
             output.flush()
             os.fsync(output.fileno())
-        result = _token_probe(name, path)
+        result = (token_probe or _token_probe)(name, path)
         if result != "ok":
             return result, b""
         # Probe can renew the refresh token. Only return the tested copy.
@@ -99,7 +99,7 @@ def non_auth_summary(states):
 
 def tick(rpc_call, *, authorized=False, now=None,
          read_sources=None, transport=None, key=None, known=None,
-         probe=None, role=None, observe=None):
+         probe=None, role=None, observe=None, auth_probe=None, role_reader=None):
     """One bounded v2 CLIENT check. Returns status only, no OAuth bytes.
 
     Auth failures are account-scoped. Do not recover on rate limit, network
@@ -131,7 +131,7 @@ def tick(rpc_call, *, authorized=False, now=None,
         non_auth_states = []
 
         for index, account in enumerate(accounts):
-            state = _auth_state(index, account)
+            state = (auth_probe or _auth_state)(index, account)
             if state != "auth":
                 non_auth_states.append(state)
                 continue
@@ -153,7 +153,7 @@ def tick(rpc_call, *, authorized=False, now=None,
                 probe=probe if probe is not None else _probe_private,
                 key=secret, rpc_call=rpc_call,
                 media_check=lambda i: _media_check(i, actual_known),
-                authorized=True)
+                authorized=True, **({"role_reader": role_reader} if role_reader is not None else {}))
         status = non_auth_summary(non_auth_states)
         if observe is not None:
             observe(status)
