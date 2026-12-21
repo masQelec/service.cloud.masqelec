@@ -1,3 +1,8 @@
+2.3.41
+- Separa los bloqueos del runtime compartido y el slot GamingCloud.
+- CLIENT sincroniza STRM sin OneDrive y limita escaneo/limpieza a fuentes locales.
+- Inicia almacenamiento sin esperar al mantenimiento PVR.
+
 2.3.40
 - Reconoce el runtime multimedia v2 acreditado sin exigir el journal histórico de migración.
 - Conserva la recuperación de transacciones interrumpidas.

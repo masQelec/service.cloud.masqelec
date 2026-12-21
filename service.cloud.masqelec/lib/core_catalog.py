@@ -688,13 +688,23 @@ def verify_catalog_db_vs_fs(sample_limit: int = 50, *, strict=False) -> dict:
     """
     # FS
     def list_local_paths(root):
+        _bootstrap_validate_root(root)
+        if not os.path.isdir(root):
+            raise ValueError("Missing local STRM root")
         def failed(error):
             raise error
-
-        # Deletion decisions only need names. Propagate unreadable directories.
-        return [os.path.relpath(os.path.join(base, name), root)
-                for base, _, names in os.walk(root, onerror=failed)
-                for name in names if name.endswith(".strm")]
+        result = []
+        for base, dirs, names in os.walk(root, followlinks=False, onerror=failed):
+            for name in dirs:
+                if not stat.S_ISDIR(os.lstat(os.path.join(base, name)).st_mode):
+                    raise ValueError("Unsafe local STRM directory")
+            for name in names:
+                if name.endswith(".strm"):
+                    path = os.path.join(base, name)
+                    if not stat.S_ISREG(os.lstat(path).st_mode):
+                        raise ValueError("Unsafe local STRM file")
+                    result.append(os.path.relpath(path, root))
+        return result
 
     collect = list_local_paths if strict else _collect_strm
     fs_movies = collect(MOVIES_DIR)

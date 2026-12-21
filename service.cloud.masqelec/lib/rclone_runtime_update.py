@@ -229,6 +229,24 @@ def start_media(executable):
         raise RuntimeError("Runtime mount verification failed")
 
 
+def slot3_ready():
+    """The shared executable is committed; multimedia mounts are not a dependency."""
+    try:
+        trusted(ROOT, directory=True, private=True)
+        if (state(ROOT) != "active" or not read_flag(ROOT / "enable", b"NG\n")
+                or read_flag(ROOT / "rollback", b"NG\n")):
+            return False
+        generation = ROOT / GENERATION
+        trusted(generation, directory=True, private=True)
+        for name in NAMES:
+            trusted(generation / name)
+        trusted(BINARY)
+        with BINARY.open("rb") as stream:
+            return stream.read(1024) == launcher(generation)
+    except (OSError, ValueError):
+        return False
+
+
 def state(root):
     for phase in ("switching", "active", "restoring", "restored"):
         if read_flag(root / "state", (phase + "\n").encode()):

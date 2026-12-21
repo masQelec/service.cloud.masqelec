@@ -62,7 +62,8 @@ class LibraryCleanTests(unittest.TestCase):
         self.assertEqual(env["clean_library_silent"](), "deferred")
         rpc.assert_not_called()
 
-    def scenario(self, result, probe=False, extra=0, client=True, ready=True, mounted=True):
+    def scenario(self, result, probe=False, extra=0, client=True, ready=True,
+                 mounted=True, extra_after=0, inventory_error=False):
         clean = Mock(return_value=result)
         mark = Mock()
         env = load("_run_library_clean", _library_available=lambda: True,
@@ -72,19 +73,46 @@ class LibraryCleanTests(unittest.TestCase):
                    errno=errno, _clean_probe_context=(2, 'lectura del montaje', errno.EIO),
                    _clean_storage_failures=0,
                    core_catalog=SimpleNamespace(
-                       verify_catalog_db_vs_fs=lambda **options: {"total": {"extra": extra}}),
+                       MOVIES_DIR="/storage/videos", TV_DIR="/storage/tvshows",
+                       verify_catalog_db_vs_fs=Mock(side_effect=(
+                           OSError("Unverified local inventory") if inventory_error else [
+                               {"total": {"extra": extra},
+                                "extra_samples": ["videos/fixture.strm"] if extra else []},
+                               {"total": {"extra": extra_after}, "extra_samples": []}
+                           ]))),
                    clean_library_silent=clean, log_utils=Mock(),
                    time=SimpleNamespace(time=lambda: 100, monotonic=lambda: 20), _hours_to_secs=lambda h: h*3600,
                    _task_mark_failure=Mock(), _task_mark_success=mark)
         outcome = env["_run_library_clean"](Monitor(), client)
         return outcome, clean, mark, env
 
-    def test_client_catalog_and_mount_gates(self):
-        for ready, mounted in ((False, True), (True, False)):
-            outcome, clean, mark, env = self.scenario("completed", extra=1, ready=ready, mounted=mounted)
-            self.assertFalse(outcome)
-            clean.assert_not_called()
-            mark.assert_not_called()
+    def test_client_catalog_gate(self):
+        outcome, clean, mark, env = self.scenario("completed", extra=1, ready=False)
+        self.assertFalse(outcome)
+        clean.assert_not_called()
+        mark.assert_not_called()
+
+    def test_client_local_cleanup_independent_of_mount(self):
+        outcome, clean, mark, env = self.scenario(
+            "completed", extra=1, mounted=False, probe=None)
+        self.assertTrue(outcome)
+        clean.assert_called_once_with(directory="/storage/videos")
+        mark.assert_called_once_with("clean")
+
+    def test_client_unverified_inventory_blocks_cleanup(self):
+        outcome, clean, mark, env = self.scenario(
+            "completed", extra=1, inventory_error=True)
+        self.assertFalse(outcome)
+        clean.assert_not_called()
+        mark.assert_not_called()
+
+    def test_client_remaining_extra_is_not_success(self):
+        outcome, clean, mark, env = self.scenario(
+            "completed", extra=1, extra_after=1)
+        self.assertFalse(outcome)
+        clean.assert_called_once_with(directory="/storage/videos")
+        mark.assert_not_called()
+        self.assertTrue(env["_clean_pending"])
 
     def test_storage_probe_distinguishes_removed_folder_from_offline_root(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -108,7 +136,7 @@ class LibraryCleanTests(unittest.TestCase):
             mark.assert_not_called()
 
     def test_unavailable_mount_preserves_pending_data(self):
-        outcome, clean, mark, env = self.scenario("completed", probe=None, extra=1)
+        outcome, clean, mark, env = self.scenario("completed", probe=None, extra=1, client=False)
         self.assertFalse(outcome)
         clean.assert_not_called()
         mark.assert_not_called()

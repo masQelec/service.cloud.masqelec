@@ -149,6 +149,7 @@ class RuntimeWorkerTest(unittest.TestCase):
         # catalog, network or credentials from the runtime-worker fixture.
         self.apply_patch(gaming_mixed, "refresh", lambda *args, **kwargs: None)
         self.apply_patch(runtime, "ROOT", self.runtime)
+        self.apply_patch(runtime, "BINARY", self.root / "rclone")
         self.apply_patch(gaming_slot3_runtime, "PROFILE", self.runtime / "gaming")
         self.apply_patch(runtime, "tick", partial(runtime.tick, root=self.runtime, binary=self.root / "rclone"))
         self.apply_patch(tvheadend_platform, "detect", lambda: tvheadend_platform.detect_from_text(
@@ -266,4 +267,33 @@ class RuntimeWorkerTest(unittest.TestCase):
         runtime.install_entry(self.root / "rclone", content=runtime.launcher(generation))
         self.assertEqual(self.run_worker()["status"], "success")
         self.assertIn("[GAMING_DISABLED]", self.logs[-1][1])
+        with self.schedule.edit() as state:
+            self.assertEqual(state["tasks"]["gaming_slot3"]["status"], "success")
         self.assertEqual(self.after_gate, [])
+
+    def test_slot3_independent_of_library_pvr_and_media_mounts(self):
+        journal._replace_private(self.runtime / "state", b"active\n")
+        journal._replace_private(self.runtime / "enable", b"NG\n")
+        generation = self.runtime / runtime.GENERATION
+        generation.mkdir(mode=0o700)
+        for name in runtime.NAMES:
+            runtime.install_entry(generation / name, content=b"#!/bin/sh\nexit 0\n")
+        runtime.install_entry(self.root / "rclone", content=runtime.launcher(generation))
+        self.apply_patch(runtime, "media_healthy", lambda *a: False)
+        calls = []
+        def slot_tick(role, idle, link):
+            self.assertTrue(idle())
+            self.assertTrue(quiesce.active_work(self.admission, time.monotonic()))
+            calls.append(role)
+            return "GAMING_VIEW_RO"
+        self.apply_patch(gaming_slot3_runtime, "tick", slot_tick)
+        worker = load_worker(ADDON, kodi=self.kodi, schedule=self.schedule,
+                             log=lambda *args, **kwargs: self.logs.append(args))
+        # Even pending multimedia migration cannot block the independent account.
+        journal._replace_private(Path(guard.TXN_PARENT) / guard.ARCHIVE_PENDING, b"pending")
+        with worker.__globals__["_LIBRARY_LOCK"], worker.__globals__["_PVR_LOCK"]:
+            worker(self.kodi)
+        self.assertEqual(calls, ["MASTER"])
+        self.assertEqual(self.tvh_reads, [])
+        with self.schedule.edit() as state:
+            self.assertEqual(state["tasks"]["gaming_slot3"]["status"], "success")

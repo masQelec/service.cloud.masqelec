@@ -19,7 +19,7 @@ def _function(name):
 
 
 class StartupShutdownTests(unittest.TestCase):
-    def run_maintenance(self, phase=None, client=False, **settings):
+    def run_maintenance(self, phase=None, client=False, mounts=True, online=True, **settings):
         monitor = Mock()
         monitor.abortRequested.return_value = False
 
@@ -50,7 +50,7 @@ class StartupShutdownTests(unittest.TestCase):
         from lib import persistent_scheduler
 
         namespace = {
-            "utils": SimpleNamespace(is_online=lambda: True, is_client=lambda: client,
+            "utils": SimpleNamespace(is_online=lambda: online, is_client=lambda: client,
                                      load_catalog_github=publish),
             "core_catalog": catalog,
             "quiesce": SimpleNamespace(ROOT=None, has_kodi_jobs=lambda _: False),
@@ -58,7 +58,7 @@ class StartupShutdownTests(unittest.TestCase):
                 Player=lambda: SimpleNamespace(isPlaying=lambda: False),
                 getCondVisibility=lambda _: False, executeJSONRPC=Mock()),
             "rclone_two_mount_kodi_idle": SimpleNamespace(is_playback_idle=lambda _: True),
-            "_mounts_ready": lambda: True,
+            "_mounts_ready": lambda: mounts,
             "_load_library_prefs": lambda: {
                 **dict(clean_enabled=True, update_enabled=True, update_on_start=True,
                        clean_period_hours=12, update_period_hours=6), **settings,
@@ -125,6 +125,56 @@ class StartupShutdownTests(unittest.TestCase):
         scan.assert_called_once()
         catalog.generate_catalog.assert_not_called()
         publish.assert_not_called()
+
+    def test_client_sync_and_local_library_without_onedrive(self):
+        catalog, publish, clean, scan, verify = self.run_maintenance(client=True, mounts=False)
+        catalog.sync_catalog_https.assert_called_once()
+        clean.assert_called_once()
+        scan.assert_called_once()
+        publish.assert_not_called()
+
+    def test_master_remote_work_requires_multimedia_mounts(self):
+        catalog, publish, clean, scan, _ = self.run_maintenance(mounts=False)
+        clean.assert_not_called()
+        scan.assert_not_called()
+        publish.assert_not_called()
+
+    def test_client_cleanup_scoped_to_local_sources(self):
+        monitor = Mock()
+        monitor.abortRequested.return_value = False
+        catalog = SimpleNamespace(
+            MOVIES_DIR="/storage/videos", TV_DIR="/storage/tvshows",
+            verify_catalog_db_vs_fs=Mock(side_effect=[
+                {"total": {"extra": 1}, "extra_samples": ["videos/a.strm"]},
+                {"total": {"extra": 0}}]))
+        scoped = Mock(return_value="completed")
+        probe = Mock(side_effect=AssertionError("Remote access is not a dependency"))
+        namespace = {"_client_catalog_ready": lambda: True,
+                     "_library_available": lambda: True,
+                     "_task_is_in_cooldown": lambda _: False,
+                     "_clean_pending": False, "_clean_storage_failures": 0,
+                     "core_catalog": catalog, "clean_library_silent": scoped,
+                     "_check_clean_storage": probe, "_task_mark_success": Mock(),
+                     "log_utils": Mock()}
+        exec(compile(ast.Module(body=[_function("_run_library_clean")], type_ignores=[]),
+                     str(_SERVICE), "exec"), namespace)
+        self.assertTrue(namespace["_run_library_clean"](monitor, True))
+        scoped.assert_called_once_with(directory="/storage/videos")
+        probe.assert_not_called()
+
+    def test_client_scan_scoped_to_local_sources(self):
+        dispatch = Mock(return_value=True)
+        namespace = {"utils": SimpleNamespace(is_client=lambda: True),
+                     "_client_catalog_ready": lambda: True,
+                     "core_catalog": SimpleNamespace(MOVIES_DIR="/storage/videos",
+                                                     TV_DIR="/storage/tvshows")}
+        exec(compile(ast.Module(body=[_function("update_library_silent")], type_ignores=[]),
+                     str(_SERVICE), "exec"), namespace)
+        outer = namespace["update_library_silent"]
+        namespace["update_library_silent"] = dispatch
+        self.assertTrue(outer())
+        self.assertEqual([call.kwargs["directory"] for call in dispatch.call_args_list],
+                         ["/storage/videos", "/storage/tvshows"])
 
     def test_startup_preferences_disable_scan_without_disabling_catalog(self):
         for setting in ("update_enabled", "update_on_start"):

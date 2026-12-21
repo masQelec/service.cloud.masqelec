@@ -137,6 +137,9 @@ def tick(rpc_call, *, adapter_factory=None, txn_parent=None):
             if maintained not in ("ACTIVE_HEALTHY", "ACTIVE_REPAIRED"):
                 return maintained if maintained in _STATUSES else (
                     "BLOCKED_ACTIVE_MAINTENANCE")
+            if (not os.path.lexists(os.path.join(parent, rollout.CANDIDATE_ID))
+                    and rollout.runtime_layout_committed(rollout.STATE_PATH)):
+                return maintained
             if (getattr(constants, "RCLONE_TWO_MOUNT_LEGACY_RETIRE_ENABLED",
                         False) is not True):
                 return "ACTIVE_PENDING_CLEANUP"

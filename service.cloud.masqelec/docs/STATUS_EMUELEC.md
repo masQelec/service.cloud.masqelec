@@ -1147,3 +1147,10 @@ piloto R22.
   una credencial GitHub de la rama lab, sin acceso productivo.
   REMOTE_READ, BIOS, multifichero, Ports y homologación NG/NE del
   candidato quedan pendientes. No se accedió a MASTER.
+
+### 2.3.41 — mantenimiento por dependencia
+- 2.3.40 recuperó automáticamente slot 3 en MASTER NG; persistencia posterior al reinicio pendiente.
+- La supervisión slot 3 mantiene el fence del ejecutable compartido y Gaming v1, sin bloqueos de biblioteca/PVR ni salud de slots 1/2.
+- El CLIENT verifica y sincroniza STRM locales sin montar OneDrive; limpieza y escaneo limitados a sus raíces gestionadas.
+- La actualización de binarios conserva los gates completos; catálogo GamingCloud y PVR no dependen de la salud multimedia.
+- Contrato Gaming v1 sin cambios. Homologación física pendiente.

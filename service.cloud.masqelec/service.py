@@ -434,7 +434,7 @@ def _library_available():
         return False
 
 
-def clean_library_silent(timeout_start=5, timeout_total=30*30):
+def clean_library_silent(timeout_start=5, timeout_total=30*30, *, directory=None):
     mon = _LibraryCleanMonitor()
     if mon.abortRequested() or not _library_available():
         log_utils.state("clean", "Limpieza aplazada por reproducción u otra operación de biblioteca.",
@@ -444,7 +444,10 @@ def clean_library_silent(timeout_start=5, timeout_total=30*30):
     started = time.monotonic()
     pending = quiesce.kodi_job("clean")
     try:
-        if jsonrpc_utils.jsonrpc_call("VideoLibrary.Clean", {"showdialogs": False}) != "OK":
+        params = {"showdialogs": False}
+        if directory is not None:
+            params["directory"] = directory
+        if jsonrpc_utils.jsonrpc_call("VideoLibrary.Clean", params) != "OK":
             return "failed"
     except Exception:
         log_utils.exception("Falló la solicitud de limpieza.", level="DEBUG", module="LIBRARY")
@@ -502,10 +505,7 @@ def _check_clean_storage(sample, monitor):
 def _run_library_clean(monitor, client):
     global _clean_pending, _clean_storage_failures
 
-    if client and (
-        not _client_catalog_ready()
-        or not _mounts_ready()
-    ):
+    if client and not _client_catalog_ready():
         return False
 
     if monitor.abortRequested() or not _library_available():
@@ -515,7 +515,34 @@ def _run_library_clean(monitor, client):
     if _task_is_in_cooldown("clean"):
         return False
 
-    sample = [] if client or _clean_pending else _sample_master_library()
+    if client:
+        # Kodi's global Clean also covers unrelated sources. Only clean known local
+        # STRM directories, after verifying the local inventory and database delta.
+        try:
+            delta = core_catalog.verify_catalog_db_vs_fs(strict=True)
+            if not delta["total"]["extra"]:
+                _clean_pending = False
+                return True
+            scopes = [root for prefix, root in (("videos/", core_catalog.MOVIES_DIR),
+                                               ("tvshows/", core_catalog.TV_DIR))
+                      if any(path.startswith(prefix) for path in delta["extra_samples"])]
+            if not scopes:
+                return False
+            _clean_pending = True
+            for directory in scopes:
+                if monitor.abortRequested() or clean_library_silent(directory=directory) != "completed":
+                    return False
+            if core_catalog.verify_catalog_db_vs_fs(strict=True)["total"]["extra"]:
+                return False
+            _clean_pending = False
+            _task_mark_success("clean")
+            return True
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+            log_utils.state("clean", "Limpieza aplazada: catálogo local sin verificar.",
+                            "WARNING", module="LIBRARY")
+            return False
+
+    sample = [] if _clean_pending else _sample_master_library()
     missing = _check_clean_storage(sample, monitor)
     if missing is None:
         if not monitor.abortRequested():
@@ -531,14 +558,6 @@ def _run_library_clean(monitor, client):
                             "WARNING" if _clean_storage_failures >= 3 else "INFO", module="LIBRARY")
         return False
     _clean_storage_failures = 0
-    if client and not _clean_pending:
-        try:
-            delta = core_catalog.verify_catalog_db_vs_fs(strict=True)
-        except (OSError, RuntimeError, TypeError, ValueError):
-            log_utils.state("clean", "Limpieza aplazada: catálogo local sin verificar.",
-                            "WARNING", module="LIBRARY")
-            return False
-        missing = int(delta["total"]["extra"]) > 0
     if monitor.abortRequested():
         return False
 
@@ -562,12 +581,16 @@ def _run_library_clean(monitor, client):
     return False
 
 
-def update_library_silent(timeout_start=5, timeout_total=30*30):
-    if utils.is_client() and (
-        not _client_catalog_ready()
-        or not _mounts_ready()
-    ):
-        return False
+def update_library_silent(timeout_start=5, timeout_total=30*30, *, directory=None):
+    if utils.is_client():
+        if not _client_catalog_ready():
+            return False
+        roots = (core_catalog.MOVIES_DIR, core_catalog.TV_DIR)
+        if directory is None:
+            return all(update_library_silent(timeout_start, timeout_total, directory=root)
+                       for root in roots)
+        if directory not in roots:
+            return False
 
     if not _library_available():
         return False
@@ -577,6 +600,8 @@ def update_library_silent(timeout_start=5, timeout_total=30*30):
         "method": "VideoLibrary.Scan",
         "params": {"showdialogs": True}
     }
+    if directory is not None:
+        payload["params"]["directory"] = directory
 
     pending = quiesce.kodi_job("scan")
     try:
@@ -807,33 +832,40 @@ def _rclone_v2_autostart_worker():
 
 
 def _rclone_runtime_worker(monitor):
-    from lib import firmware_activity, gaming_mixed, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
+    from lib import firmware_activity, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
     from lib import tvheadend_activity
     from lib.pvr_http import _tvh_api_get_json
 
     runtime = rclone_runtime_update
 
+    def normal():
+        return (not monitor.abortRequested()
+                and not quiesce.closed(quiesce.ROOT)
+                and cloud_daemon.operating_mode(quiesce.ROOT, _schedule.boot) == "NORMAL")
+
     def kodi_idle():
-        return (
-            not monitor.abortRequested()
-            and not quiesce.closed(quiesce.ROOT)
-            and not quiesce.has_kodi_jobs(quiesce.ROOT)
-            and cloud_daemon.operating_mode(quiesce.ROOT, _schedule.boot) == "NORMAL"
-            and _catalog_apply_idle()
-        )
+        return (normal() and not quiesce.has_kodi_jobs(quiesce.ROOT)
+                and _catalog_apply_idle())
 
     def idle():
-        return (
-            kodi_idle()
-            and tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed is True
-            and kodi_idle()
-        )
+        return (kodi_idle()
+                and tvheadend_activity.check_activity(xbmc.executeJSONRPC, _tvh_api_get_json).allowed is True
+                and kodi_idle())
+
+    def result(task, status):
+        log_utils.state(task, f"Mantenimiento rclone NG [{status}]",
+                        "WARNING" if status.startswith("BLOCKED") else "INFO", module="RCLONE")
+        if status.startswith(("DEFERRED", "BLOCKED")):
+            return persistent_scheduler.Deferred(status.lower())
+        return True
 
     def cycle():
+        # Only the shared runtime transaction can affect all three mounts and TV recordings.
         status = "DEFERRED_MAINTENANCE"
-
         def operate():
             nonlocal status
+            # A new CLIENT may need the reader profile to enable the runtime itself.
+            # Preserve the initial provisioning path before waiting for an active binary.
             role = device_utils.get_device_role()
             if (role == "CLIENT" and rclone_two_mount_rollout.mode(True) == "active"
                     and runtime.state(runtime.ROOT) in (None, "active")
@@ -843,10 +875,6 @@ def _rclone_runtime_worker(monitor):
                 gaming_slot3_sync.enable_client(
                     gaming_slot3_runtime.fingerprint, gaming_slot3_runtime.media_configs())
             status = runtime.tick(idle, stop_gaming=gaming_slot3_runtime.stop)
-            if status == "ACTIVE":
-                with quiesce.phase("gaming-slot3", "CRITICAL_BLOCKER"):
-                    status = gaming_slot3_runtime.tick(role, idle, storage_retry.link_available)
-
         try:
             with firmware_activity.maintenance_exclusion(_LIBRARY_LOCK, _PVR_LOCK) as admission:
                 if admission.allowed:
@@ -856,27 +884,43 @@ def _rclone_runtime_worker(monitor):
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
             gaming_slot3_sync.close()
             status = "BLOCKED_RUNTIME_MAINTENANCE"
-        log_utils.state("rclone-runtime", f"Mantenimiento rclone NG [{status}]",
-                        "WARNING" if status.startswith("BLOCKED") else "INFO", module="RCLONE")
-        if status.startswith(("DEFERRED", "BLOCKED")):
-            return persistent_scheduler.Deferred(status.lower())
-        return True
+        return result("rclone-runtime", status)
+
+    def slot_cycle():
+        # Keep the existing common writer fence for the shared executable. Do not
+        # acquire PVR/library locks or gate slot 3 on multimedia migration journals.
+        if not runtime.slot3_ready():
+            return persistent_scheduler.Deferred("gaming_runtime_unavailable")
+        try:
+            with rclone_two_mount_writer_fence.hold():
+                if not normal() or not runtime.slot3_ready():
+                    return persistent_scheduler.Deferred("gaming_runtime_unavailable")
+                role = device_utils.get_device_role()
+                if role not in ("MASTER", "CLIENT"):
+                    return persistent_scheduler.Deferred("gaming_role_unavailable")
+                with quiesce.phase("gaming-slot3", "CRITICAL_BLOCKER"):
+                    if (role == "CLIENT"
+                            and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "disable", b"NG\n")
+                            and not runtime.read_flag(gaming_slot3_runtime.PROFILE / "enable", b"NG\n")):
+                        gaming_slot3_sync.enable_client(
+                            gaming_slot3_runtime.fingerprint, gaming_slot3_runtime.media_configs())
+                    status = gaming_slot3_runtime.tick(role, normal, storage_retry.link_available)
+        except BlockingIOError:
+            status = "DEFERRED_WRITER_BUSY"
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError):
+            gaming_slot3_sync.close()
+            status = "BLOCKED_GAMING_MAINTENANCE"
+        return result("gaming-slot3", status)
 
     if _schedule is not None and runtime.qualified_ng():
         if _schedule.path is None:
             log_utils.state("rclone-runtime", "Mantenimiento rclone NG [BLOCKED_SCHEDULER]",
                             "WARNING", module="RCLONE")
             return
-        _plan("rclone_runtime", 300, runtime.CANDIDATE, cycle, cooldown=0, independent=True,
-              once_per_boot=True)
-        role = device_utils.get_device_role()
-        if role in ("MASTER", "CLIENT"):
-            try:
-                gaming_mixed.refresh(_schedule, stopping=monitor.abortRequested,
-                                     link_available=storage_retry.link_available, role=role)
-            except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
-                log_utils.state("gaming-mixed-catalog", f"Catálogo mixto aplazado [{type(error).__name__}]",
-                                "WARNING", module="CLOUD")
+        _plan("rclone_runtime", 300, (runtime.CANDIDATE, "domain-v1"), cycle,
+              cooldown=0, independent=True)
+        _plan("gaming_slot3", 300, (runtime.CANDIDATE, "domain-v1"), slot_cycle,
+              cooldown=0, independent=True)
 
 
 def _rclone_v2_oauth_worker():
@@ -1095,18 +1139,10 @@ def _legacy_recovery_worker(monitor):
 
 
 def _catalog_online_idle():
-
+    # The CLIENT downloads and applies STRM locally from GitHub, not OneDrive.
     try:
-
-        return (
-            utils.is_online()
-            and _catalog_apply_idle()
-            and _mounts_ready()
-            and _catalog_apply_idle()
-        )
-
+        return utils.is_online() and _catalog_apply_idle()
     except Exception:
-
         return False
 
 
@@ -1214,8 +1250,12 @@ def _plan(name, interval, config, action, **policy):
 
 
 def _library_accessible(monitor, task):
-    if monitor.abortRequested() or not utils.is_online() or not _mounts_ready():
-        log_utils.state(task, "Mantenimiento aplazado: red o almacenamiento no disponible.",
+    if monitor.abortRequested():
+        return False
+    if utils.is_client():
+        return _client_catalog_ready()
+    if not utils.is_online() or not _mounts_ready():
+        log_utils.state(task, "Mantenimiento aplazado: red o almacenamiento multimedia no disponible.",
                         "WARNING", module="LIBRARY")
         return False
     return True
@@ -1227,8 +1267,8 @@ def _scheduled_client_sync(monitor, prefs):
     period = min((value for value in (clean, update) if value > 0), default=0)
 
     def sync():
-        if not _library_accessible(monitor, "catalog-sync"):
-            return persistent_scheduler.Deferred("storage_or_link_unavailable")
+        if monitor.abortRequested() or not _catalog_online_idle():
+            return persistent_scheduler.Deferred("catalog_link_or_activity")
         verified = []
         _sync_client_catalog(verified.append)
         if not verified:
@@ -1275,8 +1315,7 @@ def _scheduled_library(monitor, *, startup=False):
                     or _task_is_in_cooldown("update")):
                 return persistent_scheduler.Deferred("library_unavailable")
             if client:
-                if (not _client_catalog_ready() or not _mounts_ready()
-                        or monitor.abortRequested()):
+                if not _client_catalog_ready() or monitor.abortRequested():
                     return False
                 delta = core_catalog.verify_catalog_db_vs_fs(strict=True)["total"]
                 queued = _schedule is not None and _schedule.checkpoint(
@@ -1319,7 +1358,12 @@ def _startup_maintenance_wrapper(monitor, *, startup=True):
             synced = _scheduled_client_sync(monitor, _load_library_prefs())
         finally:
             _LIBRARY_LOCK.release()
-        if synced not in ("SUCCESS", "NOT_DUE") or monitor.abortRequested():
+        if monitor.abortRequested():
+            return
+        if synced not in ("SUCCESS", "NOT_DUE"):
+            # Browse/scan the last valid local catalog; never clean on a failed sync.
+            if _client_catalog_ready():
+                _scheduled_library(monitor, startup=startup)
             return
     clean = _scheduled_clean(monitor)
     if not monitor.abortRequested() and (clean in ("SUCCESS", "NOT_DUE") or not startup):
@@ -1401,8 +1445,17 @@ def _observe_schedule():
         _storage_startup.require_recovery()
     cloud_daemon.record_gaming_return(_schedule, quiesce.ROOT)
     if _schedule.path is not None:
-        from lib import gaming_navigation
+        from lib import gaming_navigation, gaming_mixed
 
+        # Catalog synchronization is independent of the platform-specific runtime.
+        try:
+            role = device_utils.get_device_role()
+            if role in ("MASTER", "CLIENT") and not quiesce.closed(quiesce.ROOT):
+                gaming_mixed.refresh(_schedule, stopping=xbmc.Monitor().abortRequested,
+                                     link_available=storage_retry.link_available, role=role)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
+            log_utils.state("gaming-mixed-catalog", f"Catálogo mixto aplazado [{type(error).__name__}]",
+                            "WARNING", module="CLOUD")
         try:
             gaming_navigation.tick(_schedule, device_utils.get_device_role(), log_utils.PROFILE_PATH,
                                    observation["route"] == "AVAILABLE", xbmc.Monitor().abortRequested)
@@ -1577,8 +1630,11 @@ def _run_service(monitor, role, alerts, workers):
         pvr_periodic.start()
 
     if not monitor.abortRequested():
-        quiesce.run(lambda: _catalog_bootstrap_worker(monitor), monitor.abortRequested,
-                    worker="catalog_bootstrap")
+        bootstrap_worker = StoppableWorker(
+            "catalog_bootstrap_once", lambda: _catalog_bootstrap_worker(monitor),
+            monitor, run_once=True)
+        workers.append(bootstrap_worker)
+        bootstrap_worker.start()
 
     if not monitor.abortRequested():
         quiesce.run(lambda: _legacy_recovery_worker(monitor), monitor.abortRequested,
@@ -1599,8 +1655,14 @@ def _run_service(monitor, role, alerts, workers):
         quiesce.run(lambda: _serialized_storage_worker(
             _rclone_v2_autostart_worker, recovery=True), monitor.abortRequested)
 
-    while pvr_startup.is_alive() and not monitor.abortRequested():
-        monitor.waitForAbort(0.25)
+    # PVR runs independently. Give mount supervision its first opportunity before
+    # launching the library maintenance; do not wait for IPTV/EPG completion.
+    if not monitor.abortRequested():
+        runtime_worker = StoppableWorker(
+            "periodic_rclone_runtime", lambda: _rclone_runtime_worker(monitor),
+            monitor, interval=CHECK_TICK_SECS)
+        workers.append(runtime_worker)
+        runtime_worker.start()
 
     oneshot_sequence = [
         ("fix_settings_once",   _fix_settings_wrapper),
@@ -1692,12 +1754,6 @@ def _run_service(monitor, role, alerts, workers):
             interval=CHECK_TICK_SECS
         ),
         StoppableWorker(
-            "periodic_rclone_runtime",
-            lambda: _rclone_runtime_worker(monitor),
-            monitor,
-            interval=CHECK_TICK_SECS
-        ),
-        StoppableWorker(
             "periodic_rclone_v2_oauth",
             lambda: _serialized_storage_worker(
                 _rclone_v2_oauth_worker
@@ -1746,7 +1802,7 @@ def _run_service(monitor, role, alerts, workers):
 
 
     if not monitor.abortRequested():
-        log(f"Trabajadores periódicos iniciados: {sum(w.is_alive() for w in workers_periodic + [pvr_periodic])}.", module="CLOUD")
+        log(f"Trabajadores periódicos iniciados: {sum(w.is_alive() for w in workers_periodic + [pvr_periodic, runtime_worker])}.", module="CLOUD")
 
         # Capturar el primer resultado sin retrasar
         # indefinidamente el informe de arranque.
