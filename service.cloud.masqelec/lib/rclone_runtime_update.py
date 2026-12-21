@@ -199,17 +199,131 @@ def active(unit):
     return result.stdout in (b"active\n", b"activating\n", b"deactivating\n")
 
 
+def _media_processes_match(expected):
+    for unit in rollout.NEW_SERVICES:
+        pid = systemctl("show", "-p", "MainPID", "--value", unit, output=True).strip()
+        if not pid.isdigit() or int(pid) <= 1 or Path(f"/proc/{int(pid)}/exe").resolve() != expected:
+            return False
+    return True
+
+
 def media_healthy(expected=None):
     if not health.check_two_fuse_four_bind(view.read_mountinfo()):
         return False
     if not all(active(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES):
         return False
-    if expected is not None:
-        for unit in rollout.NEW_SERVICES:
-            pid = systemctl("show", "-p", "MainPID", "--value", unit, output=True).strip()
-            if not pid.isdigit() or int(pid) <= 1 or Path(f"/proc/{int(pid)}/exe").resolve() != expected:
-                return False
-    return True
+    return expected is None or _media_processes_match(expected)
+
+
+def _media_mount_rows(text):
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "strict")
+    paths = (*plan.FUSE_ROOTS, *(row[3] for row in plan.BIND_MAP))
+    rows = {path: [] for path in paths}
+    for line in text.splitlines():
+        left = line.partition(" - ")[0].split()
+        if len(left) < 6:
+            raise ValueError("Invalid mount inventory")
+        if left[4] in rows:
+            rows[left[4]].append(line)
+    return rows
+
+
+def _deleted_bind_plan(text):
+    """Only one exact layer per expected target, on the same read-only FUSE."""
+    rows = _media_mount_rows(text)
+    if any(len(value) != 1 for value in rows.values()):
+        return ()
+    entries = health.mount_entries(text)
+    for index, root in enumerate(plan.FUSE_ROOTS):
+        entry = entries[root]
+        if (entry["fstype"] != "fuse.rclone" or entry["fsroot"] != "/"
+                or entry["source"] != plan.ACCOUNT_REMOTES[index] + ":"
+                or "ro" not in rows[root][0].split()[5].split(",")):
+            return ()
+    if len({entries[root]["device"] for root in plan.FUSE_ROOTS}) != 2:
+        return ()
+    deleted = []
+    for unit, index, folder, target in plan.BIND_MAP:
+        parent = entries[plan.FUSE_ROOTS[index]]
+        child = entries[target]
+        if (any(child[field] != parent[field] for field in ("device", "fstype", "source"))
+                or "ro" not in rows[target][0].split()[5].split(",")):
+            return ()
+        if child["fsroot"] == "/" + folder + "//deleted":
+            deleted.append((unit, index, folder, target))
+        elif child["fsroot"] != "/" + folder:
+            return ()
+    return tuple(deleted)
+
+
+def _managed_bind(unit, index, folder, target):
+    path = Path("/storage/.config/system.d") / unit
+    fragment = systemctl("show", "-p", "FragmentPath", "--value", unit, output=True).strip()
+    if (fragment != os.fsencode(path)
+            or systemctl("show", "-p", "DropInPaths", "--value", unit, output=True).strip()):
+        return False
+    trusted(path)
+    return path.read_bytes() == plan._bind_unit(unit, index, folder, target)
+
+
+def _repair_deleted_binds(expected, idle):
+    """Called under the existing runtime writer fence and maintenance locks."""
+    from . import fuse_probe
+    initial = view.read_mountinfo()
+    work = _deleted_bind_plan(initial)
+    if not work:
+        return None
+    roots = {root: _media_mount_rows(initial)[root] for root in plan.FUSE_ROOTS}
+
+    def roots_unchanged(text):
+        rows = _media_mount_rows(text)
+        return all(rows[root] == roots[root] for root in plan.FUSE_ROOTS)
+
+    def running(unit):
+        return systemctl("show", "-p", "ActiveState", "--value", unit, output=True).strip() == b"active"
+
+    if (not all(running(unit) for unit in rollout.NEW_SERVICES + rollout.BIND_SERVICES)
+            or not _media_processes_match(expected)
+            or not all(_managed_bind(*item) for item in work)):
+        return "BLOCKED_MEDIA_BIND_REPAIR"
+    if not idle():
+        return "DEFERRED_ACTIVITY"
+    source_dirs = [plan.FUSE_ROOTS[index] + "/" + folder
+                   for _, index, folder, _ in work]
+    # The existing isolated probe uses the common FUSE slot, bounded caller
+    # time and cooperative admission; False means every source was readable.
+    if fuse_probe.run({"action": "clean", "roots": source_dirs, "sample": []}, 10) is not False:
+        return "DEFERRED_MEDIA_BIND_SOURCE"
+    for item in work:
+        unit, _, _, target = item
+        current = view.read_mountinfo()
+        if (not roots_unchanged(current) or item not in _deleted_bind_plan(current)
+                or not running(unit) or not _managed_bind(*item)):
+            return "BLOCKED_MEDIA_BIND_REPAIR"
+        if not idle():
+            return "DEFERRED_ACTIVITY"
+        # Finish this one local bind transaction before yielding admission.
+        with quiesce.phase("rclone-bind-repair", "CRITICAL_BLOCKER"):
+            systemctl("stop", unit)
+            after_stop = view.read_mountinfo()
+            if (not roots_unchanged(after_stop) or _media_mount_rows(after_stop)[target]
+                    or not _managed_bind(*item)):
+                return "BLOCKED_MEDIA_BIND_REPAIR"
+            systemctl("start", unit)
+            after_start = view.read_mountinfo()
+            rows = _media_mount_rows(after_start)
+            entries = health.mount_entries(after_start)
+            parent = entries.get(plan.FUSE_ROOTS[item[1]], {})
+            child = entries.get(target, {})
+            if (not roots_unchanged(after_start) or len(rows[target]) != 1
+                    or child.get("fsroot") != "/" + item[2]
+                    or any(child.get(field) != parent.get(field)
+                           for field in ("device", "fstype", "source"))
+                    or "ro" not in rows[target][0].split()[5].split(",")
+                    or not running(unit)):
+                return "BLOCKED_MEDIA_BIND_REPAIR"
+    return "RECOVERED_MEDIA_BINDS" if media_healthy(expected) else "BLOCKED_MEDIA_BIND_REPAIR"
 
 
 def stop_media():
@@ -318,8 +432,13 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
         if not media_healthy(generation / "rclone"):
             if not idle():
                 return "DEFERRED_ACTIVITY"
-            # Only recover a completely absent layout. Partial or foreign
-            # mounts must never be replaced by this recovery path.
+            # One special partial layout is safe to reconcile: verified
+            # deleted bind inodes on an unchanged, active read-only FUSE.
+            repaired = _repair_deleted_binds(generation / "rclone", idle)
+            if repaired is not None:
+                return repaired
+            # For every other topology only recover a completely absent layout.
+            # Foreign or ambiguous partial mounts must not be replaced.
             targets = (*plan.FUSE_ROOTS, *(row[3] for row in plan.BIND_MAP))
             if any(target in health.mount_entries(view.read_mountinfo()) for target in targets):
                 return "DEFERRED_MEDIA_TOPOLOGY"

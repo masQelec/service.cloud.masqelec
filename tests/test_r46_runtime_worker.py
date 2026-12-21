@@ -243,7 +243,7 @@ class RuntimeWorkerTest(unittest.TestCase):
     def test_memory_scheduler_blocks(self):
         self.schedule = persistent_scheduler.Schedule(None, self.boot, "test", "2.3.37")
         self.assertIsNone(self.run_worker())
-        self.assertIn("[BLOCKED_SCHEDULER]", self.logs[-1][1])
+        self.assertIn("planificador persistente", self.logs[-1][1])
         self.assertEqual(self.after_gate, [])
 
     def test_writer_fence_contention_blocks(self):
@@ -266,7 +266,7 @@ class RuntimeWorkerTest(unittest.TestCase):
         self.apply_patch(runtime, "media_healthy", lambda expected: expected == generation / "rclone")
         runtime.install_entry(self.root / "rclone", content=runtime.launcher(generation))
         self.assertEqual(self.run_worker()["status"], "success")
-        self.assertIn("[GAMING_DISABLED]", self.logs[-1][1])
+        self.assertIn("GamingCloud desactivado", self.logs[-1][1])
         with self.schedule.edit() as state:
             self.assertEqual(state["tasks"]["gaming_slot3"]["status"], "success")
         self.assertEqual(self.after_gate, [])

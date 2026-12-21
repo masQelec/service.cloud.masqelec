@@ -4,6 +4,8 @@ import re
 import unicodedata
 from typing import NamedTuple
 
+from lib import status_messages
+
 MODULES = frozenset((
     "CLOUD", "SYSTEM", "NETWORK", "FIRMWARE", "ADDONS", "PVR", "RCLONE",
     "CATALOG", "LIBRARY", "BACKUP", "RECOVERY", "REPORT", "TELEGRAM",
@@ -116,8 +118,13 @@ def record(message, level="INFO", module="CLOUD"):
     text = str(message).strip()
     while _LEGACY_TAG.match(text):
         text = _LEGACY_TAG.sub("", text, count=1)
+    text = sanitize(text, 1600, pvr_storage=module == "PVR")
+    if level != "DEBUG" and module != "NETWORK":
+        text = status_messages.humanize_message(text)
+    limit = 1600 if level == "DEBUG" else 280
+    text = text if len(text) <= limit else text[:limit - 1] + "…"
     return Record(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                  level, module, sanitize(text, 1600 if level == "DEBUG" else 280, pvr_storage=module == "PVR"))
+                  level, module, text)
 
 
 def parse(line):

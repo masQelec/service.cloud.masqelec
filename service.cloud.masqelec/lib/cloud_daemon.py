@@ -161,7 +161,7 @@ class Daemon:
         if self.catalog_job is not None and self.catalog_job.done():
             error = self.catalog_job.exception()
             if error is not None:
-                self.log(f"cloud-backend catalog worker failed ({type(error).__name__})")
+                self.log("Cloud: no se pudo completar la comprobación del catálogo.")
             self.catalog_job = None
         if status["mode"] == "NORMAL" and self.catalog is not None and self.catalog_job is None:
             action = self.catalog.tick
@@ -172,7 +172,11 @@ class Daemon:
                     action, self.schedule, offline=status["offline"] is True)
         summary = (status["mode"], status["offline"], self.observation["presence"])
         if summary != self.last:
-            self.log(f"cloud-backend mode={summary[0]} offline={summary[1]} mounts={summary[2]}")
+            from lib import status_messages
+            mode = status_messages.describe(summary[0])
+            mounts = status_messages.describe(summary[2])
+            network = "sin conexión" if summary[1] else "con conexión"
+            self.log(f"Cloud: {mode}; {network}; montajes {mounts}.")
             self.last = summary
 
     def respond(self, connection):
@@ -198,7 +202,7 @@ class Daemon:
                 self.catalog = self.catalog_factory(lambda: self.stopping)
             pool = ThreadPoolExecutor(max_workers=1) if self.catalog is not None else nullcontext()
             with pool as self.catalog_pool, listener(self.root) as server:
-                self.log(f"cloud-backend start={self.schedule.start}")
+                self.log("Cloud: servicio de mantenimiento iniciado.")
                 due = 0
                 while not self.stopping:
                     now = time.monotonic()
@@ -215,7 +219,7 @@ class Daemon:
                             self.respond(connection)
                         except (ConnectionError, TimeoutError):
                             pass
-                self.log(f"cloud-backend stop ticks={self.ticks}")
+                self.log(f"Cloud: servicio de mantenimiento detenido tras {self.ticks} ciclos.")
 
 
 def status(root=quiesce.ROOT):

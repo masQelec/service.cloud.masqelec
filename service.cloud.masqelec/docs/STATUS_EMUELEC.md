@@ -1154,3 +1154,8 @@ piloto R22.
 - El CLIENT verifica y sincroniza STRM locales sin montar OneDrive; limpieza y escaneo limitados a sus raíces gestionadas.
 - La actualización de binarios conserva los gates completos; catálogo GamingCloud y PVR no dependen de la salud multimedia.
 - Contrato Gaming v1 sin cambios. Homologación física pendiente.
+
+### 2.3.42 — presentación y mantenimiento multimedia
+- 2.3.41: 81 pruebas dirigidas; arranque físico MASTER NG en 3,5 s y GamingCloud RO activo. Se observaron dos binds multimedia de cuenta 1 con fsroot //deleted, mismo FUSE y sin reinicios.
+- Se comprueban las carpetas originales mediante la sonda FUSE existente antes de reparar únicamente enlaces invalidados, bajo los mismos bloqueos y sin desmontaje forzado.
+- Estados internos, contratos y schemas sin cambios; presentación de registros en español. Homologación de 2.3.42 pendiente en hardware.

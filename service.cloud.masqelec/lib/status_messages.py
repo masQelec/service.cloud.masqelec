@@ -166,11 +166,9 @@ GENERAL = {
 
 
 def describe(status):
-    if isinstance(status, str) and status in GENERAL:
-        return GENERAL[status]
-    if isinstance(status, str) and _CODE.fullmatch(status):
-        return f"Comprobación pendiente de diagnóstico ({status})."
-    return _UNKNOWN
+    if not isinstance(status, str):
+        return _UNKNOWN
+    return _known_status(status) or _fallback_status(status)
 
 
 def exception_code(error):
@@ -404,3 +402,100 @@ GENERAL.update({
     "DEFERRED_PLAYLIST_REFETCH_PENDING": "Hay una actualización IPTV pendiente.",
     "DEFERRED_PLAYLIST_REFETCH_REVIEW": "Actualización IPTV pendiente de revisión; sin repetir escaneos.",
 })
+
+
+# Results of the shared rclone runtime and optional GamingCloud account.
+GENERAL.update({
+    "ACTIVE": "Runtime de rclone activo y montajes comprobados.",
+    "UNQUALIFIED": "Esta actualización de rclone no corresponde a la plataforma.",
+    "DEFERRED_MEDIA_LAYOUT": "Mantenimiento aplazado: el sistema de montajes multimedia aún no está preparado.",
+    "DEFERRED_MEDIA_TOPOLOGY": "Los montajes multimedia requieren revisión. Mantenimiento aplazado.",
+    "DEFERRED_MEDIA_ACTIVITY": "Mantenimiento aplazado mientras hay servicios multimedia en ejecución.",
+    "DEFERRED_MEDIA_WRITER": "Mantenimiento aplazado mientras se actualiza una cuenta multimedia.",
+    "DEFERRED_MEDIA_BIND_SOURCE": "No se pudo acceder a las carpetas originales. Se conservan los montajes existentes.",
+    "BLOCKED_MEDIA_BIND_REPAIR": "No se pudo completar la recuperación segura de los enlaces multimedia.",
+    "RECOVERED_MEDIA_BINDS": "Enlaces multimedia recuperados y verificados.",
+    "RECOVERED_ACTIVE": "Montajes recuperados y verificados.",
+    "BLOCKED_ROLLBACK_UNAVAILABLE": "Falta una copia verificada para restaurar el runtime de rclone.",
+    "BLOCKED_RUNTIME_MAINTENANCE": "No se pudo completar el mantenimiento de rclone.",
+    "DEFERRED_WRITER_BUSY": "Almacenamiento ocupado. Se reintentará automáticamente.",
+    "BLOCKED_WRITER_FENCE": "No se pudo garantizar una operación exclusiva sobre el almacenamiento.",
+    "BLOCKED_STORAGE_RECOVERY": "Recuperación de almacenamiento pendiente.",
+    "BLOCKED_CLIENT_RECOVERY": "Recuperación de las credenciales del cliente pendiente.",
+    "BLOCKED_LEGACY_RECOVERY": "Recuperación de los montajes anteriores pendiente.",
+    "BLOCKED_SCHEDULER": "No está disponible el planificador persistente.",
+    "GAMING_DISABLED": "GamingCloud desactivado.",
+    "GAMING_VIEW_RO": "GamingCloud montado en solo lectura.",
+    "BLOCKED_GAMING_TOPOLOGY": "Los montajes de GamingCloud requieren revisión.",
+    "BLOCKED_GAMING_TARGET": "La ubicación de GamingCloud no está disponible para un montaje seguro.",
+    "BLOCKED_GAMING_MAINTENANCE": "No se pudo completar el mantenimiento de GamingCloud.",
+    "DEFERRED_GAMING_NETWORK": "GamingCloud pendiente de conexión a la red.",
+    "DEFERRED_GAMING_WRITER": "GamingCloud aplazado por otra operación sobre su cuenta.",
+    "DEFERRED_GAMING_DELIVERY": "A la espera del perfil lector de GamingCloud.",
+    "DEFERRED_GAMING_AUTH": "A la espera de verificar la autenticación de GamingCloud.",
+    "RECOVERED_GAMING_AUTH": "Autenticación de GamingCloud recuperada.",
+    "GAMING_RUNTIME_UNAVAILABLE": "GamingCloud pendiente de disponibilidad del runtime de rclone.",
+    "GAMING_ROLE_UNAVAILABLE": "No se pudo verificar el rol del dispositivo para GamingCloud.",
+    "CLOUD_RESOURCE_UNVERIFIED": "El juego aún no está verificado para su ejecución.",
+    "NAVIGATION_UNVERIFIED": "El catálogo de navegación todavía no está verificado.",
+    "MOUNT_UNAVAILABLE": "El montaje necesario no está disponible.",
+    "HTTP_429": "El servidor ha limitado temporalmente las consultas.",
+    "HTTP_503": "El servidor no está disponible temporalmente.",
+    "HTTPS_DEADLINE": "La conexión HTTPS superó el tiempo de espera.",
+    "DNS_UNAVAILABLE": "No se pudo resolver el nombre del servidor.",
+    "HTTPS_UNAVAILABLE": "No se pudo conectar al servidor por HTTPS.",
+    "HTTPS_REJECTED": "El servidor rechazó la conexión HTTPS.",
+    "NORMAL": "modo normal",
+    "DRAINING": "preparando el modo de juego",
+    "GAMING": "modo de juego exclusivo",
+    "PRESENT": "disponibles",
+    "PARTIAL": "incompletos",
+    "ABSENT": "ausentes",
+    "UNKNOWN": "sin verificar",
+})
+
+def _known_status(code):
+    # Closed, authored translations only. Never return arbitrary status text.
+    if not isinstance(code, str):
+        return None
+    return GENERAL.get(code.upper()) or MOUNTS.get(code.upper()) or (
+        MASTER.get(code.lower()) or (None, None))[1]
+
+_STATUS_WORD = re.compile(r"(?<![\w])(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?:blocked|deferred|failed|recovered|gaming)_[a-z0-9_]+)(?![\w])", re.ASCII)
+_STATUS_SLOT = re.compile(r"\[([A-Z][A-Z0-9_]{2,79})\]")
+
+def _is_status(code):
+    upper = code.upper()
+    return _known_status(code) is not None or upper.startswith((
+        "BLOCKED_", "DEFERRED_", "FAILED_", "RECOVERED_", "CANCELLED_",
+        "GAMING_", "NAVIGATION_", "CLOUD_RESOURCE_", "FIRMWARE_", "WAITING_",
+        "ROLLBACK_", "RELEASE_", "MOUNT_", "OAUTH_", "CATALOG_", "SIGNATURE_",
+        "AUTH_", "TOKEN_", "NETWORK_", "STORAGE_", "INVALID_", "NOT_",
+        "NO_", "ERROR_", "UNAVAILABLE_", "PVR_", "IPTV_", "XMLTV_",
+    ))
+
+def _fallback_status(code):
+    upper = code.upper()
+    if upper.startswith("DEFERRED_"):
+        return "Operación aplazada; se volverá a comprobar."
+    if upper.startswith("BLOCKED_"):
+        return "Operación pendiente de una comprobación de seguridad."
+    if upper.startswith(("FAILED_", "ROLLBACK_FAILED")):
+        return "La operación no se pudo completar."
+    if upper.startswith("WAITING_"):
+        return "A la espera de completar una comprobación."
+    return _UNKNOWN
+
+def humanize_message(message):
+    """Human text at the presentation boundary, never in control messages."""
+    text = str(message)
+    if " " not in text and _is_status(text):
+        return describe(text)
+    def slot(match):
+        code = match.group(1)
+        return describe(code) if _is_status(code) else match.group()
+    def word(match):
+        code = match.group()
+        return describe(code) if _is_status(code) else code
+    text = _STATUS_SLOT.sub(slot, text)
+    return _STATUS_WORD.sub(word, text)

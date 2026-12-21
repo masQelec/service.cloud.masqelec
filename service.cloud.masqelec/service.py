@@ -833,7 +833,7 @@ def _rclone_v2_autostart_worker():
 
 def _rclone_runtime_worker(monitor):
     from lib import firmware_activity, gaming_slot3_runtime, gaming_slot3_sync, rclone_runtime_update
-    from lib import tvheadend_activity
+    from lib import status_messages, tvheadend_activity
     from lib.pvr_http import _tvh_api_get_json
 
     runtime = rclone_runtime_update
@@ -853,8 +853,10 @@ def _rclone_runtime_worker(monitor):
                 and kodi_idle())
 
     def result(task, status):
-        log_utils.state(task, f"Mantenimiento rclone NG [{status}]",
-                        "WARNING" if status.startswith("BLOCKED") else "INFO", module="RCLONE")
+        topic = "GamingCloud" if task == "gaming-slot3" else "Mantenimiento de rclone"
+        level = ("WARNING" if status.startswith("BLOCKED") or status in
+                 ("DEFERRED_MEDIA_TOPOLOGY", "DEFERRED_MEDIA_BIND_SOURCE") else "INFO")
+        log_utils.state(task, f"{topic}. {status_messages.describe(status)}", level, module="RCLONE")
         if status.startswith(("DEFERRED", "BLOCKED")):
             return persistent_scheduler.Deferred(status.lower())
         return True
@@ -914,7 +916,7 @@ def _rclone_runtime_worker(monitor):
 
     if _schedule is not None and runtime.qualified_ng():
         if _schedule.path is None:
-            log_utils.state("rclone-runtime", "Mantenimiento rclone NG [BLOCKED_SCHEDULER]",
+            log_utils.state("rclone-runtime", status_messages.describe("BLOCKED_SCHEDULER"),
                             "WARNING", module="RCLONE")
             return
         _plan("rclone_runtime", 300, (runtime.CANDIDATE, "domain-v1"), cycle,
@@ -1454,13 +1456,13 @@ def _observe_schedule():
                 gaming_mixed.refresh(_schedule, stopping=xbmc.Monitor().abortRequested,
                                      link_available=storage_retry.link_available, role=role)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
-            log_utils.state("gaming-mixed-catalog", f"Catálogo mixto aplazado [{type(error).__name__}]",
+            log_utils.state("gaming-mixed-catalog", "Catálogo mixto aplazado. No se pudo completar la sincronización.",
                             "WARNING", module="CLOUD")
         try:
             gaming_navigation.tick(_schedule, device_utils.get_device_role(), log_utils.PROFILE_PATH,
                                    observation["route"] == "AVAILABLE", xbmc.Monitor().abortRequested)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError) as error:
-            log_utils.state("gaming-navigation", f"Catálogo GamingCloud aplazado [{type(error).__name__}]",
+            log_utils.state("gaming-navigation", "Catálogo GamingCloud aplazado. No se pudo completar la comprobación.",
                             "WARNING", module="CLOUD")
 
 

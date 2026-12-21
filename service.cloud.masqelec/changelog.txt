@@ -1,3 +1,7 @@
+2.3.42
+- Presentación unificada en español de estados de mantenimiento.
+- Recuperación selectiva de enlaces multimedia con inodos borrados, sin reiniciar FUSE.
+
 2.3.41
 - Separa los bloqueos del runtime compartido y el slot GamingCloud.
 - CLIENT sincroniza STRM sin OneDrive y limita escaneo/limpieza a fuentes locales.

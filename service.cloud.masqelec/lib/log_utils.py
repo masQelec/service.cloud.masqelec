@@ -235,7 +235,7 @@ def resolved(module, incident):
 def notify(message, icon=xbmcgui.NOTIFICATION_INFO, time_ms=4000,
            also_log=True, level="INFO", *, module="CLOUD"):
     try:
-        xbmcgui.Dialog().notification(ADDON_NAME, message, icon, time_ms)
+        xbmcgui.Dialog().notification(ADDON_NAME, status_messages.humanize_message(message), icon, time_ms)
     finally:
         if also_log:
             write_log(message, level, module=module)
