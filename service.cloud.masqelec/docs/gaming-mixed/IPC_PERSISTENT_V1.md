@@ -60,3 +60,87 @@ tests, 14 existing scheduler tests passed. Existing daemon suite: 7 pass,
 5 failures, same failing cases reproduced on the unchanged Cloud 2.3.42 daemon
 in this executor (AF_UNIX filesystem socket bind EPERM / socket unavailable). No claim of physical socket or NG/NE validation. Systemd remains
 opt-in; no version bump, installation, release or change to branch 21.
+
+## 2.3.43 supervisor agreement — role, exact capability, independent lanes
+
+The updated EmuELEC design uses its existing privileged Python supervisor as
+the persistent Unix client. No extra interpreter/process is necessary per
+request; no C++ client or extra backend is required. GamingCloud 2.3.42
+fallback is not required by EmuELEC. Cloud retains its existing CLI for
+diagnostics and LOCAL/USB admission before a session only.
+
+Example exact transport capability response after packaging 2.3.43
+(current development code reports 2.3.42 from addon.xml):
+
+```json
+{"transport":"cloud-gaming-ipc/1","id":"1","response":{"result":"OK","cloud_version":"2.3.43","protocols":{"transport/1":["capabilities","role"],"gaming/1":["capabilities","status","prepare_gaming","confirm_gaming","cancel","release","reconcile"],"gaming-mixed/1":["capabilities","open","view","image","prepare","status","handoff","attach","cancel","release","reconcile"],"gaming-navigation/1":["editorial-capabilities","view","image","resolve"]},"limits":{"request_bytes":16384,"legacy_request_bytes":8192,"control_response_bytes":65536,"bulk_response_bytes":33554432,"idle_seconds":60,"max_connections":4,"frame_seconds":2,"write_seconds":30,"control_workers":1,"bulk_workers":1},"features":["independent-bulk-control","authenticated-navigation-cache","prepare-resolves-direct"]}}
+```
+
+Role request after negotiating on that connection:
+```json
+{"transport":"cloud-gaming-ipc/1","id":"2","protocol":"transport/1","request":{"operation":"role"}}
+```
+Success: {"transport":"cloud-gaming-ipc/1","id":"2","response":{"result":"OK","role":"MASTER"}}
+CLIENT is the other successful value. Unverified identity:
+{"transport":"cloud-gaming-ipc/1","id":"2","response":{"result":"BLOCKED","role":"UNKNOWN","reason":"ROLE_UNVERIFIED"}}
+Uses existing standalone role detection via gaming_editorial.role(), never
+imports Kodi and does not infer a role from the absence of identity.
+
+Keep separate persistent connections to the same endpoint, each negotiating
+capabilities: control and bulk (open/view/image). Independent semaphores
+bound one long control and one bulk dispatch; light status/cancel/capability
+requests do not wait for them. The authenticated snapshot lock is shared
+for initial validation/invalidation only; image bytes/transfer do not hold
+it. A cold generation can still require validation before either operation.
+No additional service. Connection idle expiry after 60s is normal; reconnect
+and negotiate when safe, without replay of unanswered mutations.
+
+Native protocol errors are returned unchanged in response. Envelope errors:
+* NEGOTIATION_REQUIRED, PROTOCOL_UNAVAILABLE, BUSY_NOT_DISPATCHED: controller
+  has not been called.
+* DISPATCH_UNCERTAIN, RESPONSE_LIMIT: operation may have completed; no replay.
+* INVALID_FRAME (id null): malformed complete envelope; server closes.
+  Invalid lengths/incomplete frames, unauthorized peer, timeout or lost
+  connection can close without response.
+Error envelope: {"transport":"cloud-gaming-ipc/1","id":"1","error":{"code":"BUSY_NOT_DISPATCHED"}}.
+A transport id is not a reservation or idempotency key.
+
+Recovery: keep original boot/session/reservation in supervisor journal. Reconnect,
+negotiate and query gaming/1 status for session and gaming-mixed/1 status
+for reservation. PREPARING/CANCELLING: poll or explicit cancel by reservation;
+PREPARED: continue to handoff only after status/identity verified; OFFERED
+without received source: do not infer path or replay handoff; restore Kodi and
+reconcile if no game process exists. RUNNING: retain reservation, check game
+instance and use release after actual exit; reconcile after safe Kodi restore
+if necessary. RELEASED/CANCELLED terminal: retire journal; EXPIRED/IO_FAILED:
+recover/cancel/reconcile as native controller allows. UNKNOWN/BOOT_MISMATCH
+is not evidence of success; stop launch and reconcile before new reservation.
+Original admission and game-exit proof remains authoritative.
+
+For a signed navigation selection (gc-id), Direct.prepare under the existing
+mixed-work/admission locks verifies the pinned generation, library, platform,
+eligible format, resolver, relative path, gc-id, selected stat/revision and
+mount receipt. PREPARE now looks up the row and resolver with one document
+read. With prepare-resolves-direct and mixed capability REMOTE_READ, the
+supervisor may omit the prior read-only Navigation resolve request. It must
+already have the selected generation/library/system/game and pin via open;
+handoff still verifies the actual mounted resource and game state, attach
+after actual launch, release after exit. No grouping/atomicity or support for
+complex formats is promised.
+
+LOCAL/USB: Internet outage is not IPC outage. Use normal gaming/1 admission
+via socket if available, independently of cloud mounts. If Cloud is installed
+but IPC unavailable before starting a new session, existing gaming/1 CLI
+may be used solely for emergency LOCAL/USB admission using the same controller
+and proof, not for launching CLOUD or replaying an uncertain mutation.
+No alternate transport during active/uncertain reservation. If the admission
+controller itself is unavailable or rejects the session, keep Kodi available
+and offer recovery instead of bypassing proof. This exceptional CLI path is
+not GamingCloud compatibility with 2.3.42; normal 2.3.43 path uses socket only.
+
+The existing native scheduler also receives the catalogue workers, reusing
+gaming_editorial.role() and existing gaming_mixed.refresh/gaming_navigation.tick.
+When enabled via --gaming-ipc, periodic catalog work runs in NORMAL with route
+available, on 300-second cadence and after network/Gaming return. No separate
+scraper, role implementation or daemon. Installation and autonomous storage
+recovery are separate remaining work; no version bump at this commit.

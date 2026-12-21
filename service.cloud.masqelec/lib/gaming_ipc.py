@@ -27,7 +27,7 @@ FRAME_TIMEOUT = 2
 WRITE_TIMEOUT = 30
 
 OPS = {
-    "transport/1": ("capabilities",),
+    "transport/1": ("capabilities", "role"),
     "gaming/1": ("capabilities", "status", "prepare_gaming", "confirm_gaming",
                  "cancel", "release", "reconcile"),
     "gaming-mixed/1": ("capabilities", "open", "view", "image", "prepare",
@@ -36,7 +36,7 @@ OPS = {
 }
 BULK = {("gaming-mixed/1", op) for op in ("open", "view", "image")} | {
     ("gaming-navigation/1", op) for op in ("view", "image")}
-LIGHT = {"capabilities", "status", "cancel", "editorial-capabilities"}
+LIGHT = {"capabilities", "status", "cancel", "editorial-capabilities", "role"}
 
 class FrameError(ValueError):
     pass
@@ -119,7 +119,7 @@ def validate(obj):
         raise FrameError("Unknown operation")
     if len(encode(req)) > MAX_LEGACY:
         raise FrameError("Legacy request limit")
-    if protocol == "transport/1" and req != {"operation": "capabilities"}:
+    if protocol == "transport/1" and set(req) != {"operation"}:
         raise FrameError("Invalid capability request")
     return obj["id"], protocol, req
 
@@ -150,13 +150,15 @@ class Metrics:
 
 
 class Dispatcher:
-    def __init__(self, handlers, version):
+    def __init__(self, handlers, version, *, role_reader=None):
         self.handlers = handlers
         self.version = version
         self.metrics = Metrics()
         self.cache = None
-        # A long prepare/view cannot consume all available request workers.
+        self.role_reader = role_reader
+        # Independently bounded lanes: image/view work must not hold launch control.
         self.heavy = threading.BoundedSemaphore(1)
+        self.bulk = threading.BoundedSemaphore(1)
 
     def snapshot(self):
         result = {"operations": self.metrics.snapshot()}
@@ -166,15 +168,25 @@ class Dispatcher:
 
     def capabilities(self):
         return {"result": "OK", "cloud_version": self.version,
-                "protocols": {p: list(OPS[p]) for p in self.handlers},
+                "protocols": {"transport/1": list(OPS["transport/1"]),
+                              **{p: list(OPS[p]) for p in self.handlers}},
                 "limits": {"request_bytes": MAX_REQUEST, "legacy_request_bytes": MAX_LEGACY,
                            "control_response_bytes": MAX_CONTROL, "bulk_response_bytes": MAX_BULK,
-                           "idle_seconds": IDLE_TIMEOUT},
-                "features": ["authenticated-navigation-cache"] if self.cache is not None else []}
+                           "idle_seconds": IDLE_TIMEOUT, "max_connections": MAX_CONNECTIONS,
+                           "frame_seconds": FRAME_TIMEOUT, "write_seconds": WRITE_TIMEOUT,
+                           "control_workers": 1, "bulk_workers": 1},
+                "features": ["independent-bulk-control"] + (
+                    ["authenticated-navigation-cache", "prepare-resolves-direct"]
+                    if self.cache is not None else [])}
 
     def dispatch(self, protocol, req):
         if protocol == "transport/1":
-            return self.capabilities()
+            if req["operation"] == "capabilities":
+                return self.capabilities()
+            role = self.role_reader() if self.role_reader is not None else "UNKNOWN"
+            if role in ("MASTER", "CLIENT"):
+                return {"result": "OK", "role": role}
+            return {"result": "BLOCKED", "role": "UNKNOWN", "reason": "ROLE_UNVERIFIED"}
         if self.cache is None:
             return self.handlers[protocol](req)
         from .gaming_snapshot_cache import using
@@ -184,12 +196,13 @@ class Dispatcher:
     def handle(self, obj, negotiated):
         rid, protocol, req = validate(obj)
         op = req["operation"]
-        if not negotiated and protocol != "transport/1":
+        if not negotiated and (protocol, op) != ("transport/1", "capabilities"):
             return error(rid, "NEGOTIATION_REQUIRED"), False
         if protocol != "transport/1" and protocol not in self.handlers:
             return error(rid, "PROTOCOL_UNAVAILABLE"), negotiated
-        heavy = op not in LIGHT
-        if heavy and not self.heavy.acquire(blocking=False):
+        lane = (self.bulk if (protocol, op) in BULK else
+                self.heavy if op not in LIGHT else None)
+        if lane is not None and not lane.acquire(blocking=False):
             return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
         start = time.monotonic_ns()
         try:
@@ -200,8 +213,8 @@ class Dispatcher:
             return error(rid, "DISPATCH_UNCERTAIN"), negotiated
         finally:
             self.metrics.record(protocol, op, time.monotonic_ns() - start)
-            if heavy:
-                self.heavy.release()
+            if lane is not None:
+                lane.release()
 
 
 def connection(sock, dispatcher, stopping, *, authenticate=authorized):
@@ -235,13 +248,13 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
 
 
 def native_dispatcher(version):
-    from . import gaming, gaming_mixed, gaming_navigation
+    from . import gaming, gaming_mixed, gaming_navigation, gaming_editorial
     from .gaming_snapshot_cache import SnapshotCache
     dispatcher = Dispatcher({
         "gaming/1": gaming.handle_request,
         "gaming-mixed/1": gaming_mixed.handle_request,
         "gaming-navigation/1": gaming_navigation.handle_request,
-    }, version)
+    }, version, role_reader=gaming_editorial.role)
     dispatcher.cache = SnapshotCache()
     return dispatcher
 

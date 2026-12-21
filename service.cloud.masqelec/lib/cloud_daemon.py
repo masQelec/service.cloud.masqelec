@@ -126,6 +126,7 @@ class Daemon:
         self.catalog = None
         self.catalog_pool = None
         self.catalog_job = None
+        self.catalog_due = 0
         self.ipc_factory = ipc_factory
         self.ipc = None
 
@@ -167,7 +168,12 @@ class Daemon:
             if error is not None:
                 self.log("Cloud: no se pudo completar la comprobación del catálogo.")
             self.catalog_job = None
-        if status["mode"] == "NORMAL" and self.catalog is not None and self.catalog_job is None:
+        if status["mode"] != "NORMAL" or self.observation.get("route") != "AVAILABLE":
+            self.catalog_due = 0
+        if (status["mode"] == "NORMAL" and self.observation.get("route") == "AVAILABLE"
+                and self.catalog is not None and self.catalog_job is None
+                and time.monotonic() >= self.catalog_due):
+            self.catalog_due = time.monotonic() + 300
             action = self.catalog.tick
             if self.catalog_pool is None:
                 action(self.schedule, offline=status["offline"] is True)
@@ -259,8 +265,11 @@ def main():
         return
     version = ET.parse(Path(__file__).resolve().parents[1] / "addon.xml").getroot().attrib["version"]
     def catalog_factory(stopping):
-        from .gaming_catalog_runtime import configured
-        return configured(args.runtime, args.profile, args.gaming_catalog_config, stopping)
+        if args.gaming_catalog_config:
+            from .gaming_catalog_runtime import configured
+            return configured(args.runtime, args.profile, args.gaming_catalog_config, stopping)
+        from .backend_catalog import CatalogMaintenance
+        return CatalogMaintenance(args.profile, stopping)
 
     if args.gaming_ipc and (args.runtime != quiesce.ROOT or args.profile != Path(
             "/storage/.kodi/userdata/addon_data/service.cloud.masqelec")):
@@ -271,7 +280,7 @@ def main():
         return gaming_ipc.serve(args.runtime, version)
 
     worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version,
-                    catalog_factory=catalog_factory if args.gaming_catalog_config else None,
+                    catalog_factory=catalog_factory if (args.gaming_catalog_config or args.gaming_ipc) else None,
                     ipc_factory=ipc_factory if args.gaming_ipc else None)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(worker, "stopping", True))

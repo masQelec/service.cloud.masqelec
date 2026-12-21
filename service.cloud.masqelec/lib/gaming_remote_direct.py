@@ -1,5 +1,6 @@
 """Direct read-only ROM admission; no payload copy or content hash."""
 import os
+import re
 from base64 import b64encode
 import stat
 from pathlib import Path
@@ -77,8 +78,11 @@ class Direct(mixed.Mixed):
                 return {"sha256": sha, "type": item["type"], "data": b64encode(raw).decode("ascii")}
         raise mixed.Denied("IMAGE_UNAVAILABLE")
 
-    def row(self, request):
-        doc = document()
+    def row(self, request, doc=None):
+        doc = document() if doc is None else doc
+        if (not nav.fullmatch(nav.PLATFORM, request["system"])
+                or not re.fullmatch(r"gc-[a-f0-9]{32}", request["game"])):
+            raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
         row = doc["index"]["games"].get(request["game"])
         if (request["library"] != nav.LIBRARY or request["generation"] != doc["manifest"]["generation"]
                 or not row or row["platform"] != request["system"] or not eligible(row)):
@@ -86,13 +90,11 @@ class Direct(mixed.Mixed):
         return row
 
     def resource(self, request):
-        row = self.row(request)
+        doc = document()
+        row = self.row(request, doc)
         if self.online(self.root)["route"] == "UNAVAILABLE":
             raise mixed.Denied("OFFLINE")
         before = self.receipts()
-        doc = document()
-        if doc["manifest"]["generation"] != request["generation"]:
-            raise mixed.Denied("NAVIGATION_CHANGED")
         path = doc.get("resolver", {}).get("paths", {}).get(request["game"])
         if not path or nav.game_id(path) != request["game"]:
             raise mixed.Denied("RESOLUTION_INDEX_UNAVAILABLE")
@@ -172,7 +174,8 @@ class Direct(mixed.Mixed):
             source, identity, receipt = self.resource(request)
             with q._lock("admission", mixed.EXCLUSIVE, self.root):
                 self.interface(session)
-                self.pin(session)
+                if self.pin(session)["generation"] != request["generation"]:
+                    raise mixed.Denied("NAVIGATION_CHANGED")
                 self.check_cancel(rid)
                 state.update(state="PREPARED", strategy="REMOTE_READ", source=source,
                              identity=identity, receipt=receipt, bytes=identity[2],
@@ -208,3 +211,4 @@ class Direct(mixed.Mixed):
             with q._lock("admission", mixed.EXCLUSIVE, self.root):
                 self.interface(session)
                 return self._control(op, session, rid, observed, offer={"source": state["source"]})
+

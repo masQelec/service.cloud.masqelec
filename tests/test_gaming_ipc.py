@@ -133,6 +133,47 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(sum(call.args[0]["operation"] == "prepare_gaming"
                              for call in self.handler.call_args_list), 1)
 
+    def test_role_requires_handshake_and_reports_unknown(self):
+        client = self.pair()
+        self.assertEqual(self.exchange(client, request(op="role"))["error"]["code"],
+                         "NEGOTIATION_REQUIRED")
+        self.exchange(client, request())
+        self.dispatcher.role_reader = lambda: "MASTER"
+        self.assertEqual(self.exchange(client, request(op="role"))["response"],
+                         {"result": "OK", "role": "MASTER"})
+        self.dispatcher.role_reader = lambda: "CLIENT"
+        self.assertEqual(self.exchange(client, request(op="role"))["response"],
+                         {"result": "OK", "role": "CLIENT"})
+        self.dispatcher.role_reader = lambda: "UNKNOWN"
+        self.assertEqual(self.exchange(client, request(op="role"))["response"],
+                         {"result": "BLOCKED", "role": "UNKNOWN", "reason": "ROLE_UNVERIFIED"})
+
+    def test_bulk_image_does_not_block_control(self):
+        self.dispatcher.handlers["gaming-navigation/1"] = self.handler
+        entered = threading.Event()
+        finish = threading.Event()
+        self.addCleanup(finish.set)
+
+        def handle(req):
+            if req["operation"] == "image":
+                entered.set()
+                finish.wait(2)
+            return {"result": "OK"}
+
+        self.handler.side_effect = handle
+        image = self.pair()
+        control = self.pair()
+        self.exchange(image, request())
+        self.exchange(control, request())
+        ipc.send(image, ipc.encode(request("gaming-navigation/1", "image")))
+        self.assertTrue(entered.wait(2))
+        self.assertEqual(self.exchange(control, request("gaming/1", "prepare_gaming"))["response"],
+                         {"result": "OK"})
+        finish.set()
+        length, = struct.unpack("!I", ipc._read_exact(image, 4, time.monotonic()+2))
+        self.assertEqual(ipc.decode(ipc._read_exact(image,length,time.monotonic()+2))["response"],
+                         {"result": "OK"})
+
     def test_metrics_no_payload(self):
         client = self.pair()
         self.exchange(client, request())
