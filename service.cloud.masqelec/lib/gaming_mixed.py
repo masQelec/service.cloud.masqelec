@@ -707,14 +707,8 @@ def command(request, mixed):
     return mixed.control(op, session, request["reservation"])
 
 
-def main():
+def handle_request(request):
     try:
-        if os.geteuid() != 0:
-            raise Denied("UNAUTHORIZED")
-        raw = sys.stdin.buffer.read(8193)
-        if len(raw) > 8192:
-            raise ValueError("Invalid request size")
-        request = catalog.decode(raw)
         validate(request)
         boot = gaming.BOOT.read_text().strip()
         result = command(request, configured(boot))
@@ -724,8 +718,24 @@ def main():
         result = {"result": "BLOCKED", "reason": "BUSY"}
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
         result = {"result": "BLOCKED", "reason": "CONTROLLER_UNVERIFIED"}
-    print(json.dumps({"version": VERSION, **result}))
+    return {"version": VERSION, **result}
+
+
+def main():
+    try:
+        if os.geteuid() != 0:
+            raise Denied("UNAUTHORIZED")
+        raw = sys.stdin.buffer.read(8193)
+        if len(raw) > 8192:
+            raise ValueError("Invalid request size")
+        result = handle_request(catalog.decode(raw))
+    except Denied as error:
+        result = {"version": VERSION, "result": "BLOCKED", "reason": str(error)}
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        result = {"version": VERSION, "result": "BLOCKED", "reason": "CONTROLLER_UNVERIFIED"}
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
     main()
+

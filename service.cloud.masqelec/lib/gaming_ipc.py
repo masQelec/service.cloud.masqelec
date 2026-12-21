@@ -1,0 +1,326 @@
+"""Framed local transport for the existing Gaming controllers.
+
+The daemon owns the listener. No subprocess, network or implicit retry is
+performed by this transport. Domain locks and durable reservation state remain
+owned by the original controllers.
+"""
+from collections import defaultdict, deque
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import threading
+import time
+
+NAME = "gaming-ipc-v1.sock"
+VERSION = "cloud-gaming-ipc/1"
+MAX_REQUEST = 16 * 1024
+MAX_LEGACY = 8192
+MAX_BULK = 32 * 1024 * 1024
+MAX_CONTROL = 64 * 1024
+MAX_CONNECTIONS = 4
+IDLE_TIMEOUT = 60
+FRAME_TIMEOUT = 2
+WRITE_TIMEOUT = 30
+
+OPS = {
+    "transport/1": ("capabilities",),
+    "gaming/1": ("capabilities", "status", "prepare_gaming", "confirm_gaming",
+                 "cancel", "release", "reconcile"),
+    "gaming-mixed/1": ("capabilities", "open", "view", "image", "prepare",
+                       "status", "handoff", "attach", "cancel", "release", "reconcile"),
+    "gaming-navigation/1": ("editorial-capabilities", "view", "image", "resolve"),
+}
+BULK = {("gaming-mixed/1", op) for op in ("open", "view", "image")} | {
+    ("gaming-navigation/1", op) for op in ("view", "image")}
+LIGHT = {"capabilities", "status", "cancel", "editorial-capabilities"}
+
+class FrameError(ValueError):
+    pass
+
+
+def _pairs(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise FrameError("Duplicate JSON fields")
+    return fields
+
+
+def _nonfinite(_):
+    raise FrameError("Nonfinite JSON")
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def decode(raw):
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+                      parse_constant=_nonfinite)
+
+
+def _read_exact(sock, size, deadline):
+    out = bytearray()
+    while len(out) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        sock.settimeout(remaining)
+        part = sock.recv(size - len(out))
+        if not part:
+            raise EOFError
+        out.extend(part)
+    return bytes(out)
+
+
+def receive(sock):
+    # Idle connection budget is separate from the deadline for a started frame.
+    first = _read_exact(sock, 1, time.monotonic() + IDLE_TIMEOUT)
+    deadline = time.monotonic() + FRAME_TIMEOUT
+    size, = struct.unpack("!I", first + _read_exact(sock, 3, deadline))
+    if not 0 < size <= MAX_REQUEST:
+        raise FrameError("Invalid frame length")
+    return _read_exact(sock, size, deadline)
+
+
+def send(sock, raw):
+    deadline = time.monotonic() + WRITE_TIMEOUT
+    sock.settimeout(WRITE_TIMEOUT)
+    sock.sendall(struct.pack("!I", len(raw)))
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    sock.settimeout(remaining)
+    sock.sendall(raw)
+
+
+def authorized(sock):
+    _, uid, _ = struct.unpack("iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    return uid == 0
+
+
+def error(rid, code):
+    return {"transport": VERSION, "id": rid, "error": {"code": code}}
+
+
+def validate(obj):
+    if (not isinstance(obj, dict) or set(obj) != {"transport", "id", "protocol", "request"}
+            or obj["transport"] != VERSION or not isinstance(obj["id"], str)
+            or not 1 <= len(obj["id"]) <= 64
+            or not isinstance(obj["protocol"], str) or obj["protocol"] not in OPS
+            or not isinstance(obj["request"], dict)):
+        raise FrameError("Invalid envelope")
+    protocol, req = obj["protocol"], obj["request"]
+    if not isinstance(req.get("operation"), str) or req["operation"] not in OPS[protocol]:
+        raise FrameError("Unknown operation")
+    if len(encode(req)) > MAX_LEGACY:
+        raise FrameError("Legacy request limit")
+    if protocol == "transport/1" and req != {"operation": "capabilities"}:
+        raise FrameError("Invalid capability request")
+    return obj["id"], protocol, req
+
+
+class Metrics:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.samples = defaultdict(lambda: deque(maxlen=256))
+        self.counts = defaultdict(int)
+
+    def record(self, protocol, op, duration_ns):
+        with self.lock:
+            self.samples[(protocol, op)].append(duration_ns)
+            self.counts[(protocol, op)] += 1
+
+    def snapshot(self):
+        with self.lock:
+            out = {}
+            for (protocol, op), window in self.samples.items():
+                values = sorted(window)
+                out[protocol + ":" + op] = {
+                    "count": self.counts[(protocol, op)],
+                    "samples": len(values),
+                    "p50_ms": values[(len(values)-1)*50//100] / 1e6,
+                    "p95_ms": values[(len(values)-1)*95//100] / 1e6,
+                }
+            return out
+
+
+class Dispatcher:
+    def __init__(self, handlers, version):
+        self.handlers = handlers
+        self.version = version
+        self.metrics = Metrics()
+        self.cache = None
+        # A long prepare/view cannot consume all available request workers.
+        self.heavy = threading.BoundedSemaphore(1)
+
+    def snapshot(self):
+        result = {"operations": self.metrics.snapshot()}
+        if self.cache is not None:
+            result["navigation_cache"] = self.cache.snapshot()
+        return result
+
+    def capabilities(self):
+        return {"result": "OK", "cloud_version": self.version,
+                "protocols": {p: list(OPS[p]) for p in self.handlers},
+                "limits": {"request_bytes": MAX_REQUEST, "legacy_request_bytes": MAX_LEGACY,
+                           "control_response_bytes": MAX_CONTROL, "bulk_response_bytes": MAX_BULK,
+                           "idle_seconds": IDLE_TIMEOUT},
+                "features": ["authenticated-navigation-cache"] if self.cache is not None else []}
+
+    def dispatch(self, protocol, req):
+        if protocol == "transport/1":
+            return self.capabilities()
+        if self.cache is None:
+            return self.handlers[protocol](req)
+        from .gaming_snapshot_cache import using
+        with using(self.cache):
+            return self.handlers[protocol](req)
+
+    def handle(self, obj, negotiated):
+        rid, protocol, req = validate(obj)
+        op = req["operation"]
+        if not negotiated and protocol != "transport/1":
+            return error(rid, "NEGOTIATION_REQUIRED"), False
+        if protocol != "transport/1" and protocol not in self.handlers:
+            return error(rid, "PROTOCOL_UNAVAILABLE"), negotiated
+        heavy = op not in LIGHT
+        if heavy and not self.heavy.acquire(blocking=False):
+            return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
+        start = time.monotonic_ns()
+        try:
+            response = self.dispatch(protocol, req)
+            return {"transport": VERSION, "id": rid, "response": response}, True
+        except Exception:
+            # Unknown outcome: an unexpected handler error may follow mutation.
+            return error(rid, "DISPATCH_UNCERTAIN"), negotiated
+        finally:
+            self.metrics.record(protocol, op, time.monotonic_ns() - start)
+            if heavy:
+                self.heavy.release()
+
+
+def connection(sock, dispatcher, stopping, *, authenticate=authorized):
+    try:
+        if not authenticate(sock):
+            return
+    except OSError:
+        return
+    negotiated = False
+    while not stopping():
+        try:
+            raw = receive(sock)
+        except (EOFError, OSError, FrameError):
+            return
+        try:
+            obj = decode(raw)
+            response, negotiated = dispatcher.handle(obj, negotiated)
+            limit = MAX_BULK if (obj["protocol"], obj["request"]["operation"]) in BULK else MAX_CONTROL
+            encoded = encode(response)
+            if len(encoded) > limit:
+                encoded = encode(error(obj["id"], "RESPONSE_LIMIT"))
+            send(sock, encoded)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            try:
+                send(sock, encode(error(None, "INVALID_FRAME")))
+            except OSError:
+                pass
+            return
+        except OSError:
+            return
+
+
+def native_dispatcher(version):
+    from . import gaming, gaming_mixed, gaming_navigation
+    from .gaming_snapshot_cache import SnapshotCache
+    dispatcher = Dispatcher({
+        "gaming/1": gaming.handle_request,
+        "gaming-mixed/1": gaming_mixed.handle_request,
+        "gaming-navigation/1": gaming_navigation.handle_request,
+    }, version)
+    dispatcher.cache = SnapshotCache()
+    return dispatcher
+
+
+@contextmanager
+def serve(root, version, log=print):
+    """Serve under the daemon's existing exclusive backend lease."""
+    if os.geteuid() != 0:
+        raise PermissionError("Gaming IPC requires root")
+    root = Path(root)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError("Unsafe Gaming IPC directory")
+    path = root / NAME
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0:
+            raise PermissionError("Unsafe Gaming IPC socket")
+        path.unlink()
+
+    dispatcher = native_dispatcher(version)
+    stop = threading.Event()
+    lock = threading.Lock()
+    clients = {}
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+    def worker(client):
+        try:
+            with client:
+                connection(client, dispatcher, stop.is_set)
+        finally:
+            with lock:
+                clients.pop(client, None)
+
+    def accept():
+        while not stop.is_set():
+            try:
+                client, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with lock:
+                if stop.is_set() or len(clients) >= MAX_CONNECTIONS:
+                    client.close()
+                    continue
+                thread = threading.Thread(target=worker, args=(client,), name="gaming-ipc-client")
+                clients[client] = thread
+                thread.start()
+
+    bound = False
+    thread = None
+    try:
+        server.bind(str(path))
+        bound = True
+        path.chmod(0o600)
+        server.listen(MAX_CONNECTIONS)
+        server.settimeout(0.25)
+        thread = threading.Thread(target=accept, name="gaming-ipc-listener")
+        thread.start()
+        yield dispatcher
+    finally:
+        stop.set()
+        server.close()
+        if thread is not None:
+            thread.join()
+        with lock:
+            pending = list(clients.items())
+        for client, _ in pending:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        # Do not release the daemon ownership lock during an in-flight mutation.
+        for _, worker_thread in pending:
+            worker_thread.join()
+        if bound:
+            path.unlink(missing_ok=True)
+        log("Cloud: Gaming IPC metrics " + json.dumps(dispatcher.snapshot(), sort_keys=True))

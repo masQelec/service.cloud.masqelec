@@ -403,7 +403,16 @@ class Store:
         _private_dir(self.directory)
         self.path = self.directory / "view.json"
 
+    def cache_paths(self):
+        return (self.path, self.directory / "revision-floor.json",
+                PROFILE / DIRECTORY / "navigation-public.pem")
+
     def read(self):
+        from . import gaming_snapshot_cache
+        cache = gaming_snapshot_cache.active()
+        return cache.read(self) if cache is not None else self._read_uncached()
+
+    def _read_uncached(self):
         try:
             with self.path.open("rb") as stream:
                 raw = stream.read(2 * LIMIT + 8193)
@@ -777,13 +786,11 @@ def resolve(session, boot, system, identity, generation):
             "system": system, "game": identity}
 
 
-def main():
-    if os.geteuid() != 0:
-        return 2
+def _handle_args(args):
     try:
-        if sys.argv[1:] == ["editorial-capabilities"]:
+        if args == ["editorial-capabilities"]:
             result = editorial_v2.capabilities()
-        elif sys.argv[1:] == ["view"]:
+        elif args == ["view"]:
             store = Store(PROFILE).read()
             storage = "OFFLINE"
             if storage_retry.link_available():
@@ -794,27 +801,49 @@ def main():
                     storage = "MOUNT_UNAVAILABLE"
             result = ({"result": "OK", "storage": storage,
                        "view": {key: store[key] for key in ("manifest", "index")}} if store else {"result": "UNAVAILABLE"})
-        elif len(sys.argv) == 3 and sys.argv[1] == "image" and fullmatch(c.SHA, sys.argv[2]):
+        elif len(args) == 2 and args[0] == "image" and fullmatch(c.SHA, args[1]):
             from base64 import b64encode
 
             store = Store(PROFILE)
             document = store.read()
             image = next((image for row in document["index"]["games"].values()
-                          for image in row["images"].values() if image["sha256"] == sys.argv[2]), None)
+                          for image in row["images"].values() if image["sha256"] == args[1]), None)
             if image is None:
                 raise ValueError("Gaming navigation image is unavailable")
             with (store.image_root() / ("image-" + image["sha256"])).open("rb") as stream:
                 data = c.check_media(stream.read(c.MEDIA_LIMIT + 1), image)
             result = {"result": "OK", "type": image["type"], "data": b64encode(data).decode("ascii")}
-        elif len(sys.argv) == 7 and sys.argv[1] == "resolve":
-            result = resolve(*sys.argv[2:])
+        elif len(args) == 6 and args[0] == "resolve":
+            result = resolve(*args[1:])
         else:
             raise ValueError("Unsupported navigation operation")
     except (OSError, ValueError, KeyError, RuntimeError, TypeError):
         result = {"result": "BLOCKED", "reason": "NAVIGATION_UNVERIFIED"}
-    print(json.dumps({"version": VERSION, **result}, ensure_ascii=False))
+    return {"version": VERSION, **result}
+
+
+
+def handle_request(request):
+    if not isinstance(request, dict):
+        return {"version": VERSION, "result": "BLOCKED", "reason": "NAVIGATION_UNVERIFIED"}
+    op = request.get("operation")
+    if op in ("view", "editorial-capabilities") and set(request) == {"operation"}:
+        return _handle_args([op])
+    if op == "image" and set(request) == {"operation", "sha256"}:
+        return _handle_args([op, request["sha256"]])
+    fields = ("session", "boot", "system", "game", "generation")
+    if op == "resolve" and set(request) == {"operation", *fields}:
+        return _handle_args([op, *(request[name] for name in fields)])
+    return {"version": VERSION, "result": "BLOCKED", "reason": "NAVIGATION_UNVERIFIED"}
+
+
+def main():
+    if os.geteuid() != 0:
+        return 2
+    print(json.dumps(_handle_args(sys.argv[1:]), ensure_ascii=False))
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

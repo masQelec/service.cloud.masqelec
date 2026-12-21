@@ -303,6 +303,18 @@ def _unique_fields(pairs):
     return fields
 
 
+def handle_request(request):
+    try:
+        from . import gaming_local_pilot
+
+        pilot = gaming_local_pilot.configured(BOOT.read_text().strip())
+        return command(request, pilot=pilot)
+    except (ValueError, TypeError):
+        return {"version": 1, "mode": None, "result": "ERROR", "reason": "INVALID_REQUEST_OR_STATE"}
+    except (OSError, RuntimeError, KeyError, subprocess.SubprocessError):
+        return {"version": 1, "mode": None, "result": "ERROR", "reason": "CONTROLLER_UNAVAILABLE"}
+
+
 def main():
     if os.geteuid() != 0:
         print(json.dumps({"version": 1, "mode": None, "result": "ERROR", "reason": "UNAUTHORIZED"}))
@@ -311,18 +323,13 @@ def main():
         payload = sys.stdin.buffer.read(8193)
         if len(payload) > 8192:
             raise ValueError
-        request = json.loads(payload, object_pairs_hook=_unique_fields)
-        from . import gaming_local_pilot
-
-        pilot = gaming_local_pilot.configured(BOOT.read_text().strip())
-        result = command(request, pilot=pilot)
+        result = handle_request(json.loads(payload, object_pairs_hook=_unique_fields))
     except (ValueError, TypeError):
         result = {"version": 1, "mode": None, "result": "ERROR", "reason": "INVALID_REQUEST_OR_STATE"}
-    except (OSError, RuntimeError, KeyError):
-        result = {"version": 1, "mode": None, "result": "ERROR", "reason": "CONTROLLER_UNAVAILABLE"}
     print(json.dumps(result))
     return 2 if result["result"] == "ERROR" else 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

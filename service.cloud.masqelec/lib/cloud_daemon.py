@@ -108,7 +108,7 @@ def listener(root):
 
 class Daemon:
     def __init__(self, path, root, boot, version, *, observe=storage_observation.read,
-                 log=lambda message: print(message, flush=True), recovery_factory=None, catalog_factory=None):
+                 log=lambda message: print(message, flush=True), recovery_factory=None, catalog_factory=None, ipc_factory=None):
         self.root = root
         self.boot = boot
         self.observe = observe
@@ -126,6 +126,8 @@ class Daemon:
         self.catalog = None
         self.catalog_pool = None
         self.catalog_job = None
+        self.ipc_factory = ipc_factory
+        self.ipc = None
 
     def snapshot(self):
         offline = None
@@ -133,9 +135,11 @@ class Daemon:
             offline = True
         elif self.observation.get("internet") == "REACHABLE_TO_CONFIG_ORIGIN":
             offline = False
-        return {"version": 1, "mode": operating_mode(self.root, self.boot),
-                "offline": offline,
-                "storage": self.observation, "ticks": self.ticks}
+        result = {"version": 1, "mode": operating_mode(self.root, self.boot),
+                  "offline": offline, "storage": self.observation, "ticks": self.ticks}
+        if self.ipc is not None:
+            result["gaming_ipc_metrics"] = self.ipc.snapshot()
+        return result
 
     def tick(self):
         self.observation = self.observe(self.root)
@@ -201,7 +205,8 @@ class Daemon:
             if self.catalog_factory is not None:
                 self.catalog = self.catalog_factory(lambda: self.stopping)
             pool = ThreadPoolExecutor(max_workers=1) if self.catalog is not None else nullcontext()
-            with pool as self.catalog_pool, listener(self.root) as server:
+            ipc = self.ipc_factory() if self.ipc_factory is not None else nullcontext()
+            with pool as self.catalog_pool, ipc as self.ipc, listener(self.root) as server:
                 self.log("Cloud: servicio de mantenimiento iniciado.")
                 due = 0
                 while not self.stopping:
@@ -245,6 +250,7 @@ def main():
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--runtime", default=quiesce.ROOT, type=Path)
     parser.add_argument("--gaming-catalog-config", type=Path)
+    parser.add_argument("--gaming-ipc", action="store_true")
     parser.add_argument("--select", choices=(backend_owner.ADDON, backend_owner.DAEMON))
     args = parser.parse_args()
     path = backend_owner.schedule_path(args.profile)
@@ -256,8 +262,17 @@ def main():
         from .gaming_catalog_runtime import configured
         return configured(args.runtime, args.profile, args.gaming_catalog_config, stopping)
 
+    if args.gaming_ipc and (args.runtime != quiesce.ROOT or args.profile != Path(
+            "/storage/.kodi/userdata/addon_data/service.cloud.masqelec")):
+        parser.error("Gaming IPC requires the canonical Cloud runtime and profile")
+
+    def ipc_factory():
+        from . import gaming_ipc
+        return gaming_ipc.serve(args.runtime, version)
+
     worker = Daemon(path, args.runtime, gaming.BOOT.read_text().strip(), version,
-                    catalog_factory=catalog_factory if args.gaming_catalog_config else None)
+                    catalog_factory=catalog_factory if args.gaming_catalog_config else None,
+                    ipc_factory=ipc_factory if args.gaming_ipc else None)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(worker, "stopping", True))
     worker.serve()
@@ -265,3 +280,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
