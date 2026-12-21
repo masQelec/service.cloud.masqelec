@@ -35,8 +35,16 @@ def ensure_active(adapter, *, authorized=False):
             if rollout.mode(True, state_path=adapter.state_path) != "active":
                 return "BLOCKED_NOT_ACTIVE"
             target = os.path.join(adapter.txn_parent, rollout.CANDIDATE_ID)
-            if journal.phase(target) != "active":
-                return "BLOCKED_JOURNAL_NOT_ACTIVE"
+            try:
+                phase = journal.phase(target)
+            except FileNotFoundError:
+                if (os.path.lexists(target)
+                        or not rollout.runtime_layout_committed(
+                            adapter.state_path)):
+                    return "BLOCKED_JOURNAL_NOT_ACTIVE"
+            else:
+                if phase != "active":
+                    return "BLOCKED_JOURNAL_NOT_ACTIVE"
             _safe_artifacts(adapter)
             # Never start v2 if any legacy service still runs.
             if any(adapter._active(unit) for unit in rollout.LEGACY_SERVICES):

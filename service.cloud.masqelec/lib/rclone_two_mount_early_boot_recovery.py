@@ -50,6 +50,9 @@ def interrupted_state(parent, state_path):
         marker = os.path.lexists(state_path)
         if not present and not marker:
             return "NO_PENDING"
+        if not present and marker:
+            if rollout.runtime_layout_committed(state_path):
+                return "ACTIVE_NO_RECOVERY"
         if not present or not marker:
             return "BLOCKED_INCONSISTENT_STATE"
         phase = journal.phase(txn)

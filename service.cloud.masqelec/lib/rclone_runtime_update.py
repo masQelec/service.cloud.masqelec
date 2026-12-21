@@ -267,6 +267,11 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
                 if not media_healthy(generation / "rclone"):
                     return "DEFERRED_MEDIA_TOPOLOGY"
                 marker = Path(rollout.STATE_PATH)
+                if (os.path.lexists(marker)
+                        and rollout.mode(True) != "active"):
+                    return "DEFERRED_MEDIA_LAYOUT"
+                journal._replace_private(root / "enable", b"NG\n")
+                journal._replace_private(root / "state", b"active\n")
                 if not os.path.lexists(marker):
                     journal._replace_private(marker, json.dumps({
                         "schema": rollout.SCHEMA, "layout": rollout.LAYOUT,
@@ -274,8 +279,6 @@ def tick(idle, *, root=ROOT, binary=BINARY, stop_gaming=lambda: None):
                     }).encode())
                 if rollout.mode(True) != "active":
                     return "DEFERRED_MEDIA_LAYOUT"
-                journal._replace_private(root / "enable", b"NG\n")
-                journal._replace_private(root / "state", b"active\n")
             return "RECOVERED_ACTIVE"
     if phase == "restored" or (phase is None and (rollback or not enabled)):
         return "DISABLED"

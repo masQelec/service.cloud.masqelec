@@ -140,7 +140,10 @@ def recovery_required(*, parent=TXN_PARENT, state_path=rollout.STATE_PATH,
         present = os.path.lexists(target)
         marker = os.path.lexists(state_path)
         if not present:
-            return marker
+            return marker and not (
+                feature_allowed is True
+                and rollout.runtime_layout_committed(state_path)
+            )
         # Normalization is independently journaled.
         # Its marker remains until the verified journal is archived.
         if os.path.lexists(

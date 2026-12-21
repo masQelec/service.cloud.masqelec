@@ -1,3 +1,7 @@
+2.3.40
+- Reconoce el runtime multimedia v2 acreditado sin exigir el journal histórico de migración.
+- Conserva la recuperación de transacciones interrumpidas.
+
 2.3.38
 - Añade un catálogo de navegación independiente, generado desde el inventario GamingCloud y disponible offline.
 - Integra sincronización incremental y conserva la última generación válida. C12 mantiene la autoridad de admisión.

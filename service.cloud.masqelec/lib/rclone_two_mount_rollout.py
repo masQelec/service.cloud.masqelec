@@ -7,6 +7,7 @@ estado, no se ejecuta systemctl ni se descarga contenido de red aquí.
 """
 import json
 import os
+import stat
 
 STATE_PATH = "/storage/.config/masqelec/rclone-mount-mode.json"
 SCHEMA = 1
@@ -76,6 +77,37 @@ def mode(feature_allowed=False, state_path=STATE_PATH):
     if state == "prepared" and not feature_allowed:
         return "legacy"
     return state
+
+
+def runtime_layout_committed(state_path):
+    """Recognize the independent persistent NG runtime receipt.
+
+    This proves the committed multimedia layout, not current mount health.
+    A present migration journal always retains priority.
+    """
+    if os.fspath(state_path) != STATE_PATH:
+        return False
+
+    try:
+        info = os.lstat(state_path)
+        if (not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022
+                or mode(True, state_path=state_path) != "active"):
+            return False
+
+        from lib import rclone_runtime_update as runtime
+
+        runtime.trusted(runtime.ROOT, directory=True, private=True)
+
+        return (
+            runtime.read_flag(runtime.ROOT / "enable", b"NG\n")
+            and runtime.state(runtime.ROOT) in (
+                "active", "switching", "restoring", "restored"
+            )
+        )
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def managed_legacy_services(device_mode):
