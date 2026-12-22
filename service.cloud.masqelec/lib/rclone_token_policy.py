@@ -59,7 +59,7 @@ def onedrive_ids(config):
 
 
 def validate_gaming_account(raw, media_ids=()):
-    """Account 3 is a standalone Personal OneDrive, never a virtual remote."""
+    """Account 3 is a standalone Personal or Business OneDrive, never a virtual remote."""
     config = sections(raw)
     wrapper = config.pop(GAMING_CRYPT_REMOTE, None)
     if set(config) != {GAMING_REMOTE} or (wrapper is not None and wrapper != GAMING_CRYPT_LAYOUT):
@@ -67,7 +67,7 @@ def validate_gaming_account(raw, media_ids=()):
     options = config[GAMING_REMOTE]
     ids = onedrive_ids(config)
     if (len(ids) != 1 or ids.intersection(media_ids)
-            or options.get("drive_type", "").strip().lower() != "personal"
+            or options.get("drive_type", "").strip().lower() not in {"personal", "business"}
             or GAMING_REMOTE not in oauth_tokens(raw)):
         raise ValueError("Identidad Gaming incompatible")
     return options["drive_id"]
@@ -86,7 +86,7 @@ def validate_master_layout(raw, *, allow_gaming=False):
         raise ValueError("Configuración crypt Gaming incompatible")
     if gaming:
         options = media.pop(GAMING_REMOTE)
-        if options.get("drive_type", "").strip().lower() != "personal":
+        if options.get("drive_type", "").strip().lower() not in {"personal", "business"}:
             raise ValueError("Proveedor Gaming incompatible")
     if len(tokens) != (5 if gaming else 4) or set(tokens) != declared:
         raise ValueError("Inventario MASTER OAuth incompleto o incompatible")

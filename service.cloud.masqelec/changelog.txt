@@ -1,3 +1,9 @@
+2.3.43 RC6
+- GamingCloud: support Personal and Business OneDrive accounts.
+- Preserve isolated Slot 3 identity and read-only mounts.
+- Preserve multimedia OAuth recovery restrictions.
+- Add GamingCloud Business regression tests.
+
 2.3.43
 - RC5: admisión explícita de plataformas, extensión negociada direct-content/1 y dependencias privadas firmadas; conserva RC4 y el transporte IPC.
 - RC4: resolución de metadatos GamingCloud con descriptores O_PATH, caché de directorios Slot 3 de cinco minutos y métricas FUSE detalladas.

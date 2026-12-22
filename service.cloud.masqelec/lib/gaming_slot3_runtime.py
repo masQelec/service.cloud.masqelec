@@ -74,7 +74,7 @@ def fingerprint(raw, media):
     reader, crypt = config[READER], config[CRYPT]
     if (set(reader) - {"type", "token", "drive_id", "drive_type", "root_folder_id",
                        "client_id", "access_scopes"}
-            or reader.get("type") != "onedrive" or reader.get("drive_type") != "personal"
+            or reader.get("type") != "onedrive" or reader.get("drive_type") not in {"personal", "business"}
             or set(policy.oauth_tokens(raw)) != {READER}):
         raise ValueError("Invalid Gaming OAuth reader")
     keys = {key: value for key, value in crypt.items() if key in gaming_storage.CRYPT_KEYS}
