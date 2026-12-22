@@ -609,7 +609,7 @@ def validate(request):
         raise ValueError("Invalid protocol")
     op = request.get("operation")
     extended = "extensions" in request
-    if extended and (op not in ("capabilities", "open", "view") or request["extensions"] != [content.CAPABILITY]):
+    if extended and (op not in ("capabilities", "open", "view") or request["extensions"] not in ([content.CAPABILITY], ["direct-content/1"])):
         raise ValueError("Invalid Gaming extensions")
     keys = request.keys() - {"extensions"}
     if op == "capabilities" and keys == {"version", "operation"}:
@@ -683,7 +683,13 @@ def command(request, mixed):
     validate(request)
     op = request["operation"]
     if op == "capabilities" and mixed is not None and mixed.source is None:
-        return {"result": "OK", "gaming": 1, "capabilities": [VERSION], "preparation": ["REMOTE_READ"]}
+        response = {"result": "OK", "gaming": 1, "capabilities": [VERSION], "preparation": ["REMOTE_READ"]}
+        if request.get("extensions") == ["direct-content/1"]:
+            from . import gaming_direct_policy as policy
+            response.update(extensions=[policy.CAPABILITY], limits={
+                "resources": policy.MAX_FILES, "technical_bytes": policy.MAX_TECHNICAL,
+                "descriptor_bytes": policy.MAX_DESCRIPTOR})
+        return response
     if op == "capabilities":
         response = {"result": "OK", "gaming": 1, "capabilities": [VERSION] if mixed else [],
                     "preparation": ["LOCAL_PREPARATION"] if mixed else []}
@@ -699,7 +705,14 @@ def command(request, mixed):
         raise Denied("BOOT_MISMATCH")
     session = request["session"]
     if op in ("open", "view"):
-        return {"result": "OK", **mixed.view(session, create=op == "open", extended=bool(request.get("extensions")))}
+        extended = request.get("extensions", [])
+        if extended == ["direct-content/1"]:
+            if mixed.source is not None:
+                raise Denied("EXTENSION_UNSUPPORTED")
+            extended = "direct-content/1"
+        else:
+            extended = bool(extended)
+        return {"result": "OK", **mixed.view(session, create=op == "open", extended=extended)}
     if op == "image":
         return {"result": "OK", **mixed.image(session, request["system"], request["game"], request["sha256"])}
     if op == "prepare":

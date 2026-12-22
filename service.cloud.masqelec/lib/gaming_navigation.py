@@ -780,7 +780,21 @@ def resolve(session, boot, system, identity, generation):
         mixed.interface(session)
         pin = mixed.pin(session)
     from .gaming_remote_direct import eligible
-    if pin["generation"] != generation or not eligible(row):
+    if pin["generation"] != generation:
+        return {"result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED"}
+    # Resolution remains optional; use the same pinned content authorization
+    # as PREPARE without returning private paths or opening any payload.
+    from . import gaming_direct_policy as policy
+    try:
+        if pin.get("extended") == policy.CAPABILITY:
+            entry = mixed.selected_entry({"game": identity}, view, pin)
+            allowed = entry is not None or eligible(row)
+        else:
+            rules = mixed.policy()
+            allowed = eligible(row) and not (rules and identity in rules["body"]["games"])
+    except (OSError, ValueError, KeyError, TypeError):
+        allowed = False
+    if not allowed:
         return {"result": "BLOCKED", "reason": "CLOUD_RESOURCE_UNVERIFIED"}
     return {"result": "OK", "library": LIBRARY, "generation": generation,
             "system": system, "game": identity}

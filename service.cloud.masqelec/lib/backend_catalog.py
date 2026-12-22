@@ -33,3 +33,9 @@ class CatalogMaintenance:
                                    storage_retry.link_available(), stopping)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
             self.log("Cloud: navegación Gaming aplazada: " + type(error).__name__)
+        if not stopping():
+            from . import gaming_direct_policy
+            try:
+                gaming_direct_policy.sync(schedule, self.profile, stopping)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
+                self.log("Cloud: dependencias Gaming aplazadas: " + type(error).__name__)

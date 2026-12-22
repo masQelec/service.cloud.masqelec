@@ -27,6 +27,7 @@ class PrepareDirectTests(unittest.TestCase):
                     "resolver": {"paths": {self.gid: self.path}}, "binding": {}}
         self.worker = object.__new__(direct.Direct)
         self.worker.root = self.root
+        self.worker.profile = self.root
         self.worker.boot = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
         self.worker.mount = self.root / "emulators"
         self.worker.online = Mock(return_value={"route":"AVAILABLE"})

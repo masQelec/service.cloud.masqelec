@@ -365,3 +365,7 @@ start; never restart an active mount just to change cache options.
 RC3 remains the physically verified baseline. Compare cold/warm launch
 latencies on MASTER NG, including a different title and an idle interval;
 RC4 speed and NG FUSE behavior are not certified by local tests.
+
+## RC5: contenido directo con dependencias
+
+La extensión negociada y el contrato privado se documentan en [DIRECT_CONTENT_V1.md](DIRECT_CONTENT_V1.md).
