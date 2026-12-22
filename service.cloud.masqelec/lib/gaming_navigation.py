@@ -409,12 +409,13 @@ class Store:
                 PROFILE / DIRECTORY / "navigation-public.pem")
 
     def read(self):
-        if os.path.lexists(self.directory / "view-pending.json"):
-            self.recover_activation()
+        # Serialize recovery and snapshot authentication with activation.
+        with self.media_pins().lock():
+            self._recover_activation_locked()
 
-        from . import gaming_snapshot_cache
-        cache = gaming_snapshot_cache.active()
-        return cache.read(self) if cache is not None else self._read_uncached()
+            from . import gaming_snapshot_cache
+            cache = gaming_snapshot_cache.active()
+            return cache.read(self) if cache is not None else self._read_uncached()
 
     def _read_uncached(self):
         try:
@@ -456,6 +457,7 @@ class Store:
         from .rclone_two_mount_journal import _sync
 
         with self.media_pins().lock():
+            self._recover_activation_locked()
             self.check_floor(m)
             authenticate_binding(m, resolver, binding)
 
@@ -482,56 +484,58 @@ class Store:
             _sync(self.directory)
 
     def recover_activation(self):
-        from .gaming_storage import read_private
+        with self.media_pins().lock():
+            return self._recover_activation_locked()
+
+    def _recover_activation_locked(self):
         from .rclone_two_mount_journal import _sync
 
-        with self.media_pins().lock():
-            pending = self.directory / "view-pending.json"
+        pending = self.directory / "view-pending.json"
 
-            try:
-                raw = gaming_media_store.read_private_document(
-                    pending, 2 * LIMIT + 8192,
-                )
-            except FileNotFoundError:
-                return False
-
-            if len(raw) > 2 * LIMIT + 8192:
-                raise ValueError("Oversized pending Gaming view")
-
-            view = c.decode(raw)
-
-            if set(view) != {
-                "manifest", "index", "resolver", "binding",
-            }:
-                raise ValueError("Invalid pending Gaming view")
-
-            m = manifest(c.encode(view["manifest"]))
-
-            validate_index(c.checked_bytes(
-                c.encode(view["index"]),
-                m["bytes"],
-                m["generation"],
-                LIMIT,
-            ))
-
-            validate_resolver(m, view["index"], view["resolver"])
-
-            authenticate_binding(
-                m, view["resolver"], view["binding"],
+        try:
+            raw = gaming_media_store.read_private_document(
+                pending, 2 * LIMIT + 8192,
             )
+        except FileNotFoundError:
+            return False
 
-            floor = self.revision_floor()
+        if len(raw) > 2 * LIMIT + 8192:
+            raise ValueError("Oversized pending Gaming view")
 
-            if floor != m:
-                # The floor was not committed. Keep the active view.
-                pending.unlink()
-                _sync(self.directory)
-                return False
+        view = c.decode(raw)
 
-            os.replace(pending, self.path)
+        if set(view) != {
+            "manifest", "index", "resolver", "binding",
+        }:
+            raise ValueError("Invalid pending Gaming view")
+
+        m = manifest(c.encode(view["manifest"]))
+
+        validate_index(c.checked_bytes(
+            c.encode(view["index"]),
+            m["bytes"],
+            m["generation"],
+            LIMIT,
+        ))
+
+        validate_resolver(m, view["index"], view["resolver"])
+
+        authenticate_binding(
+            m, view["resolver"], view["binding"],
+        )
+
+        floor = self.revision_floor()
+
+        if floor != m:
+            # The floor was not committed. Keep the active view.
+            pending.unlink()
             _sync(self.directory)
+            return False
 
-            return True
+        os.replace(pending, self.path)
+        _sync(self.directory)
+
+        return True
 
     def image_root(self):
         return gaming_media_store.directory(
@@ -602,7 +606,14 @@ class Store:
                     if "resolver" in before:
                         self.images(before["index"], transport)
                         guard()
-                        _replace_private(self.directory / "revision-floor.json", c.encode(m))
+                        with self.media_pins().lock():
+                            self._recover_activation_locked()
+                            self.check_floor(m)
+                            if self.revision_floor() != m:
+                                _replace_private(
+                                    self.directory / "revision-floor.json",
+                                    c.encode(m),
+                                )
                         return "UNCHANGED"
             indexed = complete(transport, m)
             if before and before["index"]["games"] and not indexed["games"]:

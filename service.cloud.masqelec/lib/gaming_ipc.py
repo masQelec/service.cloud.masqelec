@@ -169,6 +169,33 @@ class Dispatcher:
         self.heavy = threading.BoundedSemaphore(1)
         self.bulk = threading.BoundedSemaphore(1)
 
+        self.reload_lock = threading.Lock()
+        self.reload_closed = False
+        self.active_requests = 0
+
+    def begin_reload(self):
+        """Close admission only after all admitted frames finish."""
+        with self.reload_lock:
+            if self.reload_closed or self.active_requests:
+                return False
+            self.reload_closed = True
+            return True
+
+    def cancel_reload(self):
+        with self.reload_lock:
+            self.reload_closed = False
+
+    def enter_request(self):
+        with self.reload_lock:
+            if self.reload_closed:
+                return False
+            self.active_requests += 1
+            return True
+
+    def leave_request(self):
+        with self.reload_lock:
+            self.active_requests -= 1
+
     def snapshot(self):
         result = {"operations": self.metrics.snapshot()}
         if self.cache is not None:
@@ -205,6 +232,17 @@ class Dispatcher:
             return self.handlers[protocol](req)
 
     def handle(self, obj, negotiated, *, peer=None):
+        rid, _, _ = validate(obj)
+
+        if not self.enter_request():
+            return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
+
+        try:
+            return self._handle(obj, negotiated, peer=peer)
+        finally:
+            self.leave_request()
+
+    def _handle(self, obj, negotiated, *, peer=None):
         rid, protocol, req = validate(obj)
         op = req["operation"]
         if not negotiated and (protocol, op) != ("transport/1", "capabilities"):
@@ -250,17 +288,32 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
             return
         try:
             obj = decode(raw)
-            if isinstance(obj, dict) and obj.get("protocol") == "gaming-media-ro/1":
-                response, negotiated = dispatcher.handle(
-                    obj, negotiated, peer=peer_credentials(sock),
+            rid, protocol, req = validate(obj)
+
+            if not dispatcher.enter_request():
+                send(sock, encode(error(rid, "BUSY_NOT_DISPATCHED")))
+                return
+
+            try:
+                peer = (
+                    peer_credentials(sock)
+                    if protocol == "gaming-media-ro/1"
+                    else None
                 )
-            else:
-                response, negotiated = dispatcher.handle(obj, negotiated)
-            limit = MAX_BULK if (obj["protocol"], obj["request"]["operation"]) in BULK else MAX_CONTROL
-            encoded = encode(response)
-            if len(encoded) > limit:
-                encoded = encode(error(obj["id"], "RESPONSE_LIMIT"))
-            send(sock, encoded)
+                response, negotiated = dispatcher._handle(
+                    obj, negotiated, peer=peer,
+                )
+                limit = (
+                    MAX_BULK
+                    if (protocol, req["operation"]) in BULK
+                    else MAX_CONTROL
+                )
+                encoded = encode(response)
+                if len(encoded) > limit:
+                    encoded = encode(error(rid, "RESPONSE_LIMIT"))
+                send(sock, encoded)
+            finally:
+                dispatcher.leave_request()
         except (ValueError, KeyError, TypeError, RecursionError):
             try:
                 send(sock, encode(error(None, "INVALID_FRAME")))

@@ -188,28 +188,21 @@ class Pins:
 
 
     def reconcile(self):
-        """Remove only pins whose supervisor is provably gone."""
+        """Retire only pins from a previous system boot.
+
+        Supervisor death does not prove that frontend consumers
+        have stopped. Retain all current-boot pins until explicit
+        authorized release or reboot.
+        """
         with self.lock():
             state = self.load()
             current_boot = BOOT.read_text().strip()
-            retired = []
 
-            for session, pin in state.items():
-                if pin["boot_id"] != current_boot:
-                    retired.append(session)
-                    continue
-
-                try:
-                    current_start = process_start(pin["pid"])
-                except (FileNotFoundError, ProcessLookupError):
-                    retired.append(session)
-                    continue
-                except (OSError, ValueError, IndexError):
-                    # Ambiguous observation: retain protection.
-                    continue
-
-                if current_start != pin["starttime"]:
-                    retired.append(session)
+            retired = [
+                session
+                for session, pin in state.items()
+                if pin["boot_id"] != current_boot
+            ]
 
             for session in retired:
                 del state[session]
@@ -218,6 +211,7 @@ class Pins:
                 self.save(state)
 
             return len(retired)
+
 
 
 def handle_request(request, *, peer=None):

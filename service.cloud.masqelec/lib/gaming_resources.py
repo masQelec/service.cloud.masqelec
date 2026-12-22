@@ -9,8 +9,12 @@ IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,48}")
 
 def relative_path(path):
     if (not isinstance(path, str) or not path or len(path) > 1024
-            or any(ord(char) < 32 or ord(char) == 127 or char in "\\:%?#" for char in path)):
+            or any(ord(char) < 32 or ord(char) == 127 or char in "\\:?#" for char in path)):
         raise ValueError("Invalid Gaming resource path")
+    # Literal percent signs are valid filesystem names.
+    # Reject encoded octets to prevent ambiguous path decoding.
+    if re.search(r"%[0-9A-Fa-f]{2}", path):
+        raise ValueError("Encoded Gaming resource path")
     components = path.split("/")
     if (components[0] not in ROOTS or len(components) < (3 if components[0] == "roms" else 2)
             or any(part in ("", ".", "..") for part in components)):

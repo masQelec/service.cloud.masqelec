@@ -1,6 +1,6 @@
 """C05-B headless worker. The v1 controller owns gaming and recovery."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, ExitStack
 import os
 from pathlib import Path
 import signal
@@ -138,6 +138,43 @@ class Daemon:
         self.metrics_previous = None
         self.clock_verified = False
 
+        self.revision_detector = None
+        self.reload_due = 0
+        self.reload_requested = False
+
+    def check_backend_revision(self, shutdown_guard=None):
+        if self.revision_detector is None or self.stopping:
+            return False
+
+        if operating_mode(self.root, self.boot) != "NORMAL":
+            return False
+
+        now = time.monotonic()
+
+        if now < self.reload_due:
+            return False
+
+        self.reload_due = now + 60
+
+        if not self.revision_detector.changed():
+            return False
+
+        from . import backend_reload
+
+        with ExitStack() as pending:
+            ready = pending.enter_context(
+                backend_reload.admission(self)
+            )
+            if not ready:
+                return False
+
+            if shutdown_guard is not None:
+                shutdown_guard.enter_context(pending.pop_all())
+
+            self.reload_requested = True
+            return True
+
+
     def snapshot(self):
         offline = None
         if self.observation.get("route") == "UNAVAILABLE":
@@ -273,12 +310,19 @@ class Daemon:
                 finally:
                     if self.slot is not None:
                         self.slot.close()
-            with pool as self.catalog_pool, slot_lifecycle() as self.slot_pool, ipc as self.ipc, listener(self.root) as server:
+            with ExitStack() as shutdown_guard, pool as self.catalog_pool, slot_lifecycle() as self.slot_pool, ipc as self.ipc, listener(self.root) as server:
                 self.log("Cloud: servicio de mantenimiento iniciado.")
                 due = 0
                 while not self.stopping:
                     now = time.monotonic()
                     if now >= due:
+                        if self.check_backend_revision(shutdown_guard):
+                            self.stopping = True
+                            self.log(
+                                "Cloud: actualización estable; "
+                                "recarga controlada del backend."
+                            )
+                            break
                         self.tick()
                         if operating_mode(self.root, self.boot) == "NORMAL" and not backend_owner.activating(self.root):
                             self.report_runtime_metrics()
@@ -365,11 +409,16 @@ def main():
                     catalog_factory=catalog_factory if (args.gaming_catalog_config or args.gaming_ipc) else None,
                     ipc_factory=ipc_factory if args.gaming_ipc else None,
                     slot_factory=slot_factory if args.gaming_ipc else None, log=backend_log)
+    if args.gaming_ipc and args.start_if_selected:
+        from . import backend_revision
+        worker.revision_detector = backend_revision.Revision()
+
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: setattr(worker, "stopping", True))
     worker.serve()
+    return 75 if worker.reload_requested else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
 
