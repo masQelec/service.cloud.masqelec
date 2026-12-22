@@ -8,24 +8,52 @@ class CatalogMaintenance:
         self.stopping = stopping
         self.log = log
 
-    def tick(self, schedule, *, offline):
-        if offline or self.stopping() or quiesce.closed():
+    def recover_media_pins(self):
+        from . import gaming_navigation
+
+        directory = self.profile / gaming_navigation.DIRECTORY
+
+        if not directory.exists():
             return
 
-        from . import gaming_editorial, gaming_mixed, gaming_navigation, storage_retry
+        try:
+            store = gaming_navigation.Store(self.profile)
+
+            if (store.directory / "view-pending.json").exists():
+                store.recover_activation()
+
+            retired = store.media_pins().reconcile()
+
+            if retired:
+                self.log(
+                    "Cloud: pins editoriales recuperados: "
+                    + str(retired)
+                )
+
+        except BlockingIOError:
+            return
+
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError) as error:
+            self.log(
+                "Cloud: recuperación editorial aplazada: "
+                + type(error).__name__
+            )
+
+    def tick(self, schedule, *, offline):
+        if not self.stopping():
+            self.recover_media_pins()
+        if offline or self.stopping() or quiesce.closed(quiesce.ROOT):
+            return
+
+        from . import gaming_editorial, gaming_navigation, storage_retry
 
         role = gaming_editorial.role()
         if role not in ("MASTER", "CLIENT"):
             return
 
         def stopping():
-            return self.stopping() or quiesce.closed()
+            return self.stopping() or quiesce.closed(quiesce.ROOT)
 
-        try:
-            gaming_mixed.refresh(schedule, stopping=stopping,
-                                 link_available=storage_retry.link_available, role=role)
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
-            self.log("Cloud: catálogo mixto aplazado: " + type(error).__name__)
         if stopping():
             return
         try:

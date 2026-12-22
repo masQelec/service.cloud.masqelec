@@ -1,3 +1,17 @@
+Cloud masQelec 2.3.43 RC7
+- Correct autonomous Gaming catalogue scheduling.
+- Retire legacy editorial refresh from the normal scheduler.
+- Persistent content-addressed editorial media storage.
+- Remove accumulated artificial media disk quotas.
+- Add bounded private Gaming document reads.
+- Add transactional catalogue activation and recovery.
+- Add persistent media integrity receipts.
+- Add gaming-media-ro/1 native IPC pin and release.
+- Recover abandoned media pins without network access.
+- Preserve existing Gaming IPC contracts.
+- Automatic media garbage collection remains disabled.
+- Two pre-existing legacy C13 failures documented.
+
 2.3.43 RC6
 - GamingCloud: support Personal and Business OneDrive accounts.
 - Preserve isolated Slot 3 identity and read-only mounts.

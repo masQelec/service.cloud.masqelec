@@ -13,6 +13,7 @@ import time
 
 from . import gaming_catalog as c, gaming_github as github, gaming_local_pilot as r48
 from . import gaming_editorial as editorial_v2
+from . import gaming_media_store, gaming_media_pins
 from . import gaming_mixed, persistent_scheduler, quiesce as q, storage_retry
 from .gaming_resources import ROOTS, relative_path
 from .rclone_two_mount_journal import _private_dir, _replace_private, locked
@@ -408,6 +409,9 @@ class Store:
                 PROFILE / DIRECTORY / "navigation-public.pem")
 
     def read(self):
+        if os.path.lexists(self.directory / "view-pending.json"):
+            self.recover_activation()
+
         from . import gaming_snapshot_cache
         cache = gaming_snapshot_cache.active()
         return cache.read(self) if cache is not None else self._read_uncached()
@@ -445,45 +449,142 @@ class Store:
                       (m["revision"] == floor["revision"] and m != floor)):
             raise ValueError("Gaming navigation rollback or revision conflict")
 
+    def media_pins(self):
+        return gaming_media_pins.Pins(self.directory)
+
     def activate(self, m, indexed, resolver, binding):
-        self.check_floor(m)
-        authenticate_binding(m, resolver, binding)
-        # Persist the floor first: interrupted activation can retry this revision.
-        _replace_private(self.directory / "revision-floor.json", c.encode(m))
-        _replace_private(self.path, c.encode({"manifest": m, "index": indexed,
-                                             "resolver": resolver, "binding": binding}))
+        from .rclone_two_mount_journal import _sync
+
+        with self.media_pins().lock():
+            self.check_floor(m)
+            authenticate_binding(m, resolver, binding)
+
+            pending = self.directory / "view-pending.json"
+
+            payload = c.encode({
+                "manifest": m,
+                "index": indexed,
+                "resolver": resolver,
+                "binding": binding,
+            })
+
+            # Allocate and persist the complete candidate first.
+            _replace_private(pending, payload)
+
+            # The revision floor must remain monotonic.
+            _replace_private(
+                self.directory / "revision-floor.json",
+                c.encode(m),
+            )
+
+            # Commit without writing another full catalogue.
+            os.replace(pending, self.path)
+            _sync(self.directory)
+
+    def recover_activation(self):
+        from .gaming_storage import read_private
+        from .rclone_two_mount_journal import _sync
+
+        with self.media_pins().lock():
+            pending = self.directory / "view-pending.json"
+
+            try:
+                raw = gaming_media_store.read_private_document(
+                    pending, 2 * LIMIT + 8192,
+                )
+            except FileNotFoundError:
+                return False
+
+            if len(raw) > 2 * LIMIT + 8192:
+                raise ValueError("Oversized pending Gaming view")
+
+            view = c.decode(raw)
+
+            if set(view) != {
+                "manifest", "index", "resolver", "binding",
+            }:
+                raise ValueError("Invalid pending Gaming view")
+
+            m = manifest(c.encode(view["manifest"]))
+
+            validate_index(c.checked_bytes(
+                c.encode(view["index"]),
+                m["bytes"],
+                m["generation"],
+                LIMIT,
+            ))
+
+            validate_resolver(m, view["index"], view["resolver"])
+
+            authenticate_binding(
+                m, view["resolver"], view["binding"],
+            )
+
+            floor = self.revision_floor()
+
+            if floor != m:
+                # The floor was not committed. Keep the active view.
+                pending.unlink()
+                _sync(self.directory)
+                return False
+
+            os.replace(pending, self.path)
+            _sync(self.directory)
+
+            return True
 
     def image_root(self):
-        authorities = r48.PROFILE / "gaming-catalog-v2"
-        if authorities.exists():
-            _private_dir(r48.PROFILE)
-            _private_dir(authorities)
-            return authorities
-        path = self.directory / "images"
-        path.mkdir(mode=0o700, exist_ok=True)
-        _private_dir(path)
-        return path
+        return gaming_media_store.directory(
+            self.directory / "images"
+        )
+
+    def media_receipt_path(self, data):
+        generation = c.digest(c.encode(data))
+        return self.directory / ("media-receipt-" + generation + ".json")
+
+    def media_ready(self, data):
+        from .gaming_storage import read_private
+
+        try:
+            receipt = c.decode(
+                gaming_media_store.read_private_document(
+                    self.media_receipt_path(data), 2 * LIMIT,
+                )
+            )
+
+            return gaming_media_store.verify_generation(
+                self.image_root(), data, receipt,
+            )
+
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
 
     def images(self, data, transport):
-        items = {}
-        for row in data["games"].values():
-            for image in row["images"].values():
-                previous = items.setdefault(image["sha256"], image)
-                if previous != image:
-                    raise ValueError("Conflicting Gaming image descriptors")
-        if sum(item["bytes"] for item in items.values()) > c.MEDIA_GENERATION_LIMIT:
-            raise ValueError("Gaming navigation exceeds its image budget")
-        if not items:
-            return
+        items = gaming_media_store.descriptors(data)
         objects = self.image_root()
+
+        if self.media_ready(data):
+            return
+
+        receipt = {}
+
         for digest, image in items.items():
-            path = objects / ("image-" + digest)
-            try:
-                with path.open("rb") as stream:
-                    c.check_media(stream.read(c.MEDIA_LIMIT + 1), image)
-            except (FileNotFoundError, ValueError):
-                data = c.check_media(c.fetch(transport, c.media_path(image), c.MEDIA_LIMIT), image)
-                _replace_private(path, data)
+            path = gaming_media_store.ensure(
+                objects,
+                image,
+                lambda image=image: c.fetch(
+                    transport, c.media_path(image), c.MEDIA_LIMIT,
+                ),
+            )
+
+            receipt[digest] = gaming_media_store.identity(
+                path, image,
+            )
+
+        _replace_private(
+            self.media_receipt_path(data),
+            c.encode(receipt),
+        )
 
     def sync(self, transport, guard=lambda: None):
         with locked(str(self.directory / "update")):
@@ -599,8 +700,7 @@ class Store:
                 except (ValueError, OSError, KeyError, TypeError):
                     local = None
                 if local and local["manifest"] == old and "binding" in local:
-                    if batch is not None:
-                        self.images(data, transport)
+                    self.images(data, transport)
                     return finish("UNCHANGED", old)
                 self.images(data, transport)
                 guard()
@@ -634,16 +734,13 @@ class Store:
             transport.put_immutable(object_path(m), raw)
             if complete(transport, m) != data:
                 raise ValueError("Gaming navigation publisher readback differs")
-            if editorial_mode:
-                self.images(data, transport)  # validate image budget/bytes before publishing editorial
+            self.images(data, transport)
             guard()
             if batch is not None:
                 authorize_editorial()
                 batch.check()
             if not transport.compare_and_swap(MANIFEST, previous, c.encode(m)):
                 raise Deferred("gaming_navigation_publisher_conflict")
-            if not editorial_mode:
-                self.images(data, transport)
             guard()
             self.activate(m, data, resolver, binding)
             (self.directory / "removal").unlink(missing_ok=True)
@@ -702,14 +799,8 @@ def tick(schedule, role, profile, online, stopping):
                     if not remote.publish_authorized:
                         return persistent_scheduler.Deferred("gaming_navigation_publisher_unconfigured")
                     receipt = direct_receipts()
-                    metadata, asset = editorial(signed_source(schedule.boot))
-                    try:
-                        local_metadata, asset = editorial_handoff(Path(profile) / "gaming-runtime-v1" / "inbox")
-                        metadata.update(local_metadata)
-                    except (OSError, ValueError, KeyError, TypeError):
-                        pass
                     versions = {}
-                    data = index(walk_slot(Path(r48.view.VIEW), guard, versions=versions), metadata,
+                    data = index(walk_slot(Path(r48.view.VIEW), guard, versions=versions),
                                  versions=versions, resolver=True)
                     guard()
                     if receipt != direct_receipts():
@@ -731,7 +822,7 @@ def tick(schedule, role, profile, online, stopping):
                         if not editorial_v2.authorized(store.directory) or direct_receipts() != receipt:
                             raise Deferred("gaming_editorial_authorization_changed")
 
-                    status = store.publish(remote, data, guard, preserve_metadata=not metadata, asset=asset,
+                    status = store.publish(remote, data, guard, preserve_metadata=True,
                                            editorial_mode=editorial_mode, batch=batch,
                                            authorize_editorial=authorize_editorial)
                     if editorial_error or status == "EDITORIAL_BATCH_PENDING":

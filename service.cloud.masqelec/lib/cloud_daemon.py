@@ -189,7 +189,10 @@ class Daemon:
         if self.catalog_job is not None and self.catalog_job.done():
             error = self.catalog_job.exception()
             if error is not None:
-                self.log("Cloud: no se pudo completar la comprobación del catálogo.")
+                self.log(
+                    "Cloud: no se pudo completar la comprobación del catálogo: "
+                    + type(error).__name__
+                )
             self.catalog_job = None
         if status["mode"] != "NORMAL" or self.observation.get("route") != "AVAILABLE":
             self.catalog_due = 0

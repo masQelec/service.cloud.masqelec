@@ -30,7 +30,6 @@ DOMAIN = b"masqelec-cloud-catalog-draft2\n"
 MANIFEST_LIMIT = firmware_signature.MAX_MANIFEST_BYTES - len(DOMAIN)
 PACKAGE_LIMIT = 16 * 1024 * 1024
 MEDIA_LIMIT = 8 * 1024 * 1024
-MEDIA_GENERATION_LIMIT = 128 * 1024 * 1024
 SHA = re.compile(r"[a-f0-9]{64}")
 
 
@@ -251,8 +250,6 @@ def catalogs_and_media(contract, manifest, packages, previous_catalogs=None):
                 if path in media and media[path] != descriptor:
                     raise ValueError("Gaming media metadata inconsistent")
                 media[path] = descriptor
-    if sum(descriptor["bytes"] for descriptor in media.values()) > MEDIA_GENERATION_LIMIT:
-        raise ValueError("Gaming generation exceeds the static media budget")
     return catalogs, media
 
 

@@ -33,9 +33,11 @@ OPS = {
     "gaming-mixed/1": ("capabilities", "open", "view", "image", "prepare",
                        "status", "handoff", "attach", "cancel", "release", "reconcile"),
     "gaming-navigation/1": ("editorial-capabilities", "view", "image", "resolve"),
+    "gaming-media-ro/1": ("pin", "release"),
 }
 BULK = {("gaming-mixed/1", op) for op in ("open", "view", "image")} | {
-    ("gaming-navigation/1", op) for op in ("view", "image")}
+    ("gaming-navigation/1", op) for op in ("view", "image")} | {
+    ("gaming-media-ro/1", "pin")}
 LIGHT = {"capabilities", "status", "cancel", "editorial-capabilities", "role"}
 
 class FrameError(ValueError):
@@ -98,8 +100,15 @@ def send(sock, raw):
     sock.sendall(raw)
 
 
+def peer_credentials(sock):
+    return struct.unpack(
+        "iII",
+        sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
+    )
+
+
 def authorized(sock):
-    _, uid, _ = struct.unpack("iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    _, uid, _ = peer_credentials(sock)
     return uid == 0
 
 
@@ -179,7 +188,7 @@ class Dispatcher:
                     ["authenticated-navigation-cache", "prepare-resolves-direct"]
                     if self.cache is not None else [])}
 
-    def dispatch(self, protocol, req):
+    def dispatch(self, protocol, req, *, peer=None):
         if protocol == "transport/1":
             if req["operation"] == "capabilities":
                 return self.capabilities()
@@ -187,13 +196,15 @@ class Dispatcher:
             if role in ("MASTER", "CLIENT"):
                 return {"result": "OK", "role": role}
             return {"result": "BLOCKED", "role": "UNKNOWN", "reason": "ROLE_UNVERIFIED"}
+        if protocol == "gaming-media-ro/1":
+            return self.handlers[protocol](req, peer=peer)
         if self.cache is None:
             return self.handlers[protocol](req)
         from .gaming_snapshot_cache import using
         with using(self.cache):
             return self.handlers[protocol](req)
 
-    def handle(self, obj, negotiated):
+    def handle(self, obj, negotiated, *, peer=None):
         rid, protocol, req = validate(obj)
         op = req["operation"]
         if not negotiated and (protocol, op) != ("transport/1", "capabilities"):
@@ -211,6 +222,8 @@ class Dispatcher:
                 with gaming_timing.using(lambda name, elapsed:
                         self.metrics.record("prepare-stage", name, elapsed)):
                     response = self.dispatch(protocol, req)
+            elif protocol == "gaming-media-ro/1":
+                response = self.dispatch(protocol, req, peer=peer)
             else:
                 response = self.dispatch(protocol, req)
             return {"transport": VERSION, "id": rid, "response": response}, True
@@ -237,7 +250,12 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
             return
         try:
             obj = decode(raw)
-            response, negotiated = dispatcher.handle(obj, negotiated)
+            if isinstance(obj, dict) and obj.get("protocol") == "gaming-media-ro/1":
+                response, negotiated = dispatcher.handle(
+                    obj, negotiated, peer=peer_credentials(sock),
+                )
+            else:
+                response, negotiated = dispatcher.handle(obj, negotiated)
             limit = MAX_BULK if (obj["protocol"], obj["request"]["operation"]) in BULK else MAX_CONTROL
             encoded = encode(response)
             if len(encoded) > limit:
@@ -255,11 +273,13 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
 
 def native_dispatcher(version):
     from . import gaming, gaming_mixed, gaming_navigation, gaming_editorial
+    from . import gaming_media_pins
     from .gaming_snapshot_cache import SnapshotCache
     dispatcher = Dispatcher({
         "gaming/1": gaming.handle_request,
         "gaming-mixed/1": gaming_mixed.handle_request,
         "gaming-navigation/1": gaming_navigation.handle_request,
+        "gaming-media-ro/1": gaming_media_pins.handle_request,
     }, version, role_reader=gaming_editorial.role)
     dispatcher.cache = SnapshotCache()
     return dispatcher

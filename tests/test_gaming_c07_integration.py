@@ -245,14 +245,44 @@ class DistributionTests(unittest.TestCase):
                 request("GET", "https://example.invalid/", {}, None, 1024)
             self.assertEqual(1, open_.call_count)
 
-    def test_static_media_budget_counts_unique_objects(self):
-        manifest = {"systems": {"gba": {"state": "active", "package": "x"}}}
+    def test_media_deduplicated_without_accumulated_quota(self):
+        manifest = {
+            "systems": {
+                "gba": {"state": "active", "package": "x"}
+            }
+        }
+
         contract = Mock()
-        image = {"bytes": 1, "sha256": SHA}
-        contract.platform.return_value = {"games": {
-            "a": {"media": {"cover": image}}, "b": {"media": {"cover": image}}}}
-        with patch("lib.gaming_catalog.MEDIA_GENERATION_LIMIT", 1):
-            self.assertEqual(1, len(catalogs_and_media(contract, manifest, lambda _: b"x")[1]))
-            contract.platform.return_value["games"]["b"]["media"]["cover"] = {"bytes": 1, "sha256": "a" * 64}
-            with self.assertRaisesRegex(ValueError, "budget"):
-                catalogs_and_media(contract, manifest, lambda _: b"x")
+        image = {"bytes": 8 * 1024 * 1024, "sha256": SHA}
+
+        contract.platform.return_value = {
+            "games": {
+                "a": {"media": {"cover": image}},
+                "b": {"media": {"cover": image}},
+            }
+        }
+
+        _, media = catalogs_and_media(
+            contract, manifest, lambda _: b"x"
+        )
+
+        self.assertEqual(1, len(media))
+
+        for number in range(32):
+            contract.platform.return_value["games"][str(number)] = {
+                "media": {
+                    "cover": {
+                        "bytes": 8 * 1024 * 1024,
+                        "sha256": format(number, "064x"),
+                    }
+                }
+            }
+
+        _, media = catalogs_and_media(
+            contract, manifest, lambda _: b"x"
+        )
+
+        self.assertGreater(
+            sum(item["bytes"] for item in media.values()),
+            128 * 1024 * 1024,
+        )

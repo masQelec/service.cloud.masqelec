@@ -150,7 +150,7 @@ class Batch:
                     prior = declared.setdefault(image["sha256"], image)
                     if prior != image:
                         raise BatchRejected("gaming_editorial_conflicting_images")
-        if sum(item["bytes"] for item in declared.values()) > c.MEDIA_GENERATION_LIMIT:
+        if sum(item["bytes"] for item in declared.values()) > 64 * 1024 * 1024:
             raise BatchRejected("gaming_editorial_image_budget")
         for identity, entry in entries.items():
             guard()
@@ -181,7 +181,9 @@ class Batch:
                     digest = image["sha256"]
                     if digest not in accepted and digest not in pending:
                         raw = read_local(self.inbox, "generations/" + self.digest + "/" + c.media_path(image), c.MEDIA_LIMIT)
-                        pending[digest] = c.check_media(raw, image)
+                        c.check_media(raw, image)
+                        pending[digest] = image
+                        del raw
             except (FileNotFoundError, ValueError):
                 states[identity] = "INVALID"
                 continue
@@ -191,7 +193,15 @@ class Batch:
                     guard()
                     authorize()
                     self.check()
-                    transport.put_immutable(c.media_path(image), pending[digest])
+                    raw = read_local(
+                        self.inbox,
+                        "generations/" + self.digest + "/" + c.media_path(image),
+                        c.MEDIA_LIMIT,
+                    )
+                    transport.put_immutable(
+                        c.media_path(image), c.check_media(raw, image)
+                    )
+                    del raw
                     accepted[digest] = image
             updated = {**current, **patch, "images": {**current["images"], **images}}
             states[identity] = "UNCHANGED" if updated == current else "APPLIED"
