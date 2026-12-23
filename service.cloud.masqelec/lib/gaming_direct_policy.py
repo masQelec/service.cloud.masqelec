@@ -27,6 +27,7 @@ SINGLE = {
     "gamegear": {"gg"}, "psx": {"chd"},
     "sega32x": {"32x", "bin"}, "n64": {"n64", "z64", "v64"},
     "nds": {"nds"}, "psp": {"iso", "cso"},
+    "pcengine": {"pce"},
 }
 DISC = {"dreamcast": {"chd", "gdi", "cue"}, "segacd": {"chd", "cue"},
         "megacd": {"chd", "cue"}, "psx": {"chd", "cue", "gdi", "iso", "pbp"},
@@ -45,7 +46,7 @@ def suffix(path):
 
 def requires_policy(row):
     system, fmt = row["platform"], row["format"]
-    return (system in ARCADE | BIOS_REQUIRED | DEFERRED
+    return (system in ARCADE | BIOS_REQUIRED | DEFERRED | {"pcengine"}
             or fmt in {"cue", "gdi", "fds", "m3u"})
 
 
@@ -98,9 +99,15 @@ def validate_entry(gid, entry):
         raise ValueError("Invalid content identity or BIOS budget")
     kinds = {item["kind"] for item in files[1:]}
     if system in ARCADE:
-        allowed = {"mame": {"mame2003-plus"}, "mame2003": {"mame2003-plus"},
-                   "mame2003plus": {"mame2003-plus"}, "mame2010": {"mame2010"},
-                   "fbneo": {"fbneo"}, "fba": {"fbneo"}, "neogeo": {"fbneo"}}
+        allowed = {
+            "mame": {"fbneo", "mame2003-plus", "mame2010"},
+            "mame2003": {"mame2003-plus"},
+            "mame2003plus": {"mame2003-plus"},
+            "mame2010": {"mame2010"},
+            "fbneo": {"fbneo"},
+            "fba": {"fbneo"},
+            "neogeo": {"fbneo", "mame2010"},
+        }
         if (romset not in allowed.get(system, {"fbneo"} if system == "arcade" else set())
                 or fmt != "zip" or not kinds <= {"parent", "arcade_bios", "chd", "bios"}):
             raise ValueError("Unsupported arcade ROMset")
@@ -112,6 +119,9 @@ def validate_entry(gid, entry):
             if item["kind"] == "chd" and (p.suffix.lower() != ".chd" or
                     not p.is_relative_to(PurePosixPath(primary).parent)):
                 raise ValueError("Invalid arcade CHD dependency")
+    elif system == "pcengine":
+        if romset != "mednafen-pce-fast" or fmt != "pce" or kinds:
+            raise ValueError("Invalid PC Engine HuCard content")
     elif romset is not None:
         raise ValueError("Unexpected ROMset")
     elif fmt in DISC.get(system, ()):

@@ -199,6 +199,121 @@ class DirectPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.build_body(self.mount,[self.spec("mame2010",rom,[(bios,"bios")],"mame2010")],1)
 
+    def test_rc11_arcade_per_game_romset(self):
+        for system, romsets in (
+            ("mame", ("fbneo", "mame2003-plus", "mame2010")),
+            ("neogeo", ("fbneo", "mame2010")),
+        ):
+            rom = self.file(f"roms/{system}/game.zip")
+            for romset in romsets:
+                with self.subTest(system=system, romset=romset):
+                    body = p.build_body(
+                        self.mount,
+                        [self.spec(system, rom, romset=romset)],
+                        1,
+                    )
+                    entry = body["games"][nav.game_id(rom)]
+                    self.assertEqual(entry["romset"], romset)
+
+    def test_rc11_arcade_unsigned_stays_blocked(self):
+        for system in ("mame", "neogeo"):
+            self.assertFalse(direct.eligible({
+                "platform": system, "format": "zip"
+            }))
+
+    def test_rc11_invalid_romsets_stay_blocked(self):
+        for system, romset in (
+            ("neogeo", "mame2003-plus"),
+            ("mame2010", "fbneo"),
+            ("fbneo", "mame2010"),
+            ("mame", "arbitrary-core"),
+        ):
+            rom = self.file(f"roms/{system}/game.zip")
+            with self.subTest(system=system, romset=romset):
+                with self.assertRaises(ValueError):
+                    p.build_body(
+                        self.mount,
+                        [self.spec(system, rom, romset=romset)],
+                        1,
+                    )
+
+    def test_rc11_pcengine_hucard(self):
+        rom = self.file("roms/pcengine/game.pce")
+
+        self.assertFalse(direct.eligible({
+            "platform": "pcengine", "format": "pce"
+        }))
+
+        body = p.build_body(
+            self.mount,
+            [self.spec(
+                "pcengine", rom,
+                romset="mednafen-pce-fast",
+            )],
+            1,
+        )
+
+        entry = body["games"][nav.game_id(rom)]
+        self.assertEqual(entry["romset"], "mednafen-pce-fast")
+        self.assertEqual(len(entry["files"]), 1)
+
+        for romset in (None, "fbneo", "arbitrary-core"):
+            with self.subTest(romset=romset):
+                with self.assertRaises(ValueError):
+                    p.build_body(
+                        self.mount,
+                        [self.spec("pcengine", rom, romset=romset)],
+                        1,
+                    )
+
+        for extension in ("zip", "chd", "cue"):
+            invalid = self.file(
+                f"roms/pcengine/game.{extension}"
+            )
+            with self.assertRaises(ValueError):
+                p.build_body(
+                    self.mount,
+                    [self.spec(
+                        "pcengine", invalid,
+                        romset="mednafen-pce-fast",
+                    )],
+                    1,
+                )
+
+        self.assertFalse(direct.eligible({
+            "platform": "pcenginecd", "format": "chd"
+        }))
+
+    def test_rc11_neogeo_bios_not_a_game(self):
+        paths = [
+            "roms/mame/neogeo.zip",
+            "roms/neogeo/NEOGEO.ZIP",
+            "roms/neogeo/mslug.zip",
+            "roms/pcengine/game.pce",
+            "bios/neogeo.zip",
+        ]
+
+        actual = {row[0] for row in nav.choices(paths)}
+
+        self.assertEqual(actual, {
+            "roms/neogeo/mslug.zip",
+            "roms/pcengine/game.pce",
+        })
+
+    def test_rc11_arcade_dependency_boundary(self):
+        rom = self.file("roms/mame/game.zip")
+        dep = self.file("roms/neogeo/parent.zip")
+        with self.assertRaises(ValueError):
+            p.build_body(
+                self.mount,
+                [self.spec(
+                    "mame", rom,
+                    [(dep, "parent")],
+                    "fbneo",
+                )],
+                1,
+            )
+
     def test_capability_negotiation(self):
         self.worker.source = None
         request = {"version":mixed.VERSION,"operation":"capabilities"}

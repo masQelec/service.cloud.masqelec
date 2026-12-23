@@ -126,6 +126,7 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
     The caller supplies scoped credentials privately. The factory has no
     knowledge of Kodi, production tokens or a OneDrive profile.
     """
+    from .gaming_github_backoff import PublicationBackoff
     import urllib.error
     import urllib.request
 
@@ -134,6 +135,8 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
             return None
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+    backoff = PublicationBackoff() if publish_token else None
 
     def request(method, url, headers, body, limit):
         from .gaming_github_batch import API as GIT_API
@@ -147,7 +150,7 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
             git_data = (
                 method == "GET" and (
                     endpoint == "ref/heads/lab/gaming-catalog-v2"
-                    or re.fullmatch(r"(?:commits|trees)/[a-f0-9]{40}", endpoint)
+                    or re.fullmatch(r"(?:commits|trees|blobs)/[a-f0-9]{40}", endpoint)
                 )
                 or method == "POST" and endpoint in ("blobs", "trees", "commits")
                 or method == "PATCH" and endpoint == "refs/heads/lab/gaming-catalog-v2"
@@ -158,6 +161,9 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
 
         if method != "GET" and not publish_token:
             raise PermissionError("Missing scoped Gaming publisher credential")
+
+        if backoff is not None:
+            backoff.check()
 
         token = publish_token if method != "GET" else read_token or publish_token
         request_headers = {**headers, "User-Agent": "masQelec-Gaming-LAB"}
@@ -172,7 +178,14 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
             status = error.code
             retry = error.headers.get("Retry-After", "")
             remaining = error.headers.get("X-RateLimit-Remaining", "")
+            reset = error.headers.get("X-RateLimit-Reset", "")
             error.close()
+
+            if backoff is not None:
+                backoff.observe(
+                    status, retry, remaining, reset
+                )
+
             retry = retry if retry.isdecimal() else "unknown"
             remaining = remaining if remaining.isdecimal() else "unknown"
             print(
@@ -195,5 +208,17 @@ LAB_BRANCH = "lab/gaming-catalog-v2"
 
 def lab_transport(*, read_token=None, publish_token=None):
     """Use the existing incremental catalog flow against an isolated channel."""
-    return GamingGitHub(branch=LAB_BRANCH, publish_authorized=bool(publish_token),
-                        request=https_contents_request(read_token=read_token, publish_token=publish_token))
+    client = GamingGitHub(
+        branch=LAB_BRANCH,
+        publish_authorized=bool(publish_token),
+        request=https_contents_request(
+            read_token=read_token,
+            publish_token=publish_token,
+        ),
+    )
+
+    if publish_token:
+        from .gaming_github_recovery import BlobRecovery
+        client.blob_recovery = BlobRecovery()
+
+    return client

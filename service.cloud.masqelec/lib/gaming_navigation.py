@@ -127,6 +127,13 @@ def choices(paths):
         suffix = file.suffix.lstrip(".").lower()
         if parts[0] == "roms" and PLATFORM.fullmatch(parts[1]):
             platform = parts[1]
+            # Neo Geo system BIOS is a dependency, not a game.
+            if (platform in {
+                    "arcade", "mame", "mame2000", "mame2003",
+                    "mame2003plus", "mame2010", "fbneo",
+                    "fba", "neogeo"}
+                    and file.name.casefold() == "neogeo.zip"):
+                continue
             if suffix not in ROM_EXTENSIONS and not (suffix == "bin" and platform in CART_BIN
                     and not {str(file.with_suffix(ext)) for ext in (".cue", ".gdi", ".m3u")} & seen):
                 continue

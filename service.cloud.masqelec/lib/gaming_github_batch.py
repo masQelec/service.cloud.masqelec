@@ -6,6 +6,7 @@ import re
 from urllib.parse import quote
 
 from . import gaming_catalog as c
+from .gaming_github_recovery import BlobRecovery
 
 API = "https://api.github.com/repos/masQelec/cloud.masqelec/git/"
 META = "application/vnd.github+json"
@@ -43,6 +44,49 @@ class GroupedMedia:
         self.transport = transport
         self.guard = guard
         self.log = log
+        self.pending_receipts = {}
+        self.recovery = getattr(
+            transport, "blob_recovery", None
+        )
+
+    def remember_receipt(self, raw, expected):
+        if self.recovery is not None:
+            self.pending_receipts[
+                hashlib.sha256(raw).hexdigest()
+            ] = expected
+
+    def retire_receipts(self):
+        if self.recovery is None:
+            return
+
+        self.guard()
+
+        for digest, expected in self.pending_receipts.items():
+            self.guard()
+            self.recovery.retire(digest, expected)
+
+        self.pending_receipts.clear()
+
+    def ensure_blob(self, raw):
+        expected = git_blob_sha(raw)
+
+        if self.recovery is not None:
+            return self.recovery.ensure(
+                self, raw, expected
+            )
+
+        result = self.call(
+            "POST", "blobs", (201,),
+            {
+                "content": base64.b64encode(raw).decode("ascii"),
+                "encoding": "base64",
+            },
+        )
+
+        if result.get("sha") != expected:
+            raise ValueError("Git blob integrity mismatch")
+
+        return expected
 
     def call(self, method, path, expected, payload=None):
         self.guard()
@@ -66,6 +110,7 @@ class GroupedMedia:
             raise OSError(
                 "Gaming Git Data API: "
                 + method + " HTTP " + str(status)
+                + " endpoint=" + path
             )
 
         if type(raw) is not bytes or len(raw) > RESPONSE_LIMIT:
@@ -193,6 +238,7 @@ class GroupedMedia:
 
             raw = c.check_media(loader(descriptor), descriptor)
             expected_sha = git_blob_sha(raw)
+            self.remember_receipt(raw, expected_sha)
 
             prior = prefixes[prefix].get(digest)
 
@@ -208,15 +254,7 @@ class GroupedMedia:
 
                 existing += 1
             else:
-                result = self.call(
-                    "POST", "blobs", (201,),
-                    {
-                        "content": base64.b64encode(raw).decode("ascii"),
-                        "encoding": "base64",
-                    },
-                )
-
-                if result.get("sha") != expected_sha:
+                if self.ensure_blob(raw) != expected_sha:
                     raise ValueError("Git blob integrity mismatch")
 
                 changes.append({
@@ -246,6 +284,7 @@ class GroupedMedia:
             raise BlockingIOError("Gaming publication branch changed")
 
         if not changes:
+            self.retire_receipts()
             self.log("[EDITORIAL] Todas las imágenes ya existen")
 
             return {
@@ -328,6 +367,8 @@ class GroupedMedia:
         if updated["object"]["sha"] != commit_sha:
             raise ValueError("Grouped Git reference verification failed")
 
+        self.retire_receipts()
+
         self.log(
             "[EDITORIAL] Commit agrupado publicado: "
             + commit_sha
@@ -387,6 +428,7 @@ class GroupedNavigation(GroupedMedia):
                 raise ValueError("Invalid navigation object size")
 
             expected = git_blob_sha(raw)
+            self.remember_receipt(raw, expected)
             name = path.rsplit("/", 1)[-1]
             prior = existing.get(name)
 
@@ -400,15 +442,7 @@ class GroupedNavigation(GroupedMedia):
 
                 continue
 
-            result = self.call(
-                "POST", "blobs", (201,),
-                {
-                    "content": base64.b64encode(raw).decode("ascii"),
-                    "encoding": "base64",
-                },
-            )
-
-            if result.get("sha") != expected:
+            if self.ensure_blob(raw) != expected:
                 raise ValueError("Navigation blob integrity mismatch")
 
             changes.append({
@@ -424,6 +458,7 @@ class GroupedNavigation(GroupedMedia):
             raise BlockingIOError("Navigation branch changed")
 
         if not changes:
+            self.retire_receipts()
             self.log("[EDITORIAL] Navigation objects already present")
             return 0
 
@@ -482,6 +517,8 @@ class GroupedNavigation(GroupedMedia):
 
         if updated["object"]["sha"] != commit_sha:
             raise ValueError("Navigation reference verification failed")
+
+        self.retire_receipts()
 
         self.log(
             "[EDITORIAL] Navigation commit published: "
