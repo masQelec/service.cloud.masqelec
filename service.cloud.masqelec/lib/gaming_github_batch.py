@@ -339,3 +339,154 @@ class GroupedMedia:
             "uploaded": uploaded,
             "commits": 1,
         }
+
+
+NAVIGATION_OBJECT = re.compile(
+    r"gaming/navigation/v1/"
+    r"(?:(?:index|resolver)-[a-f0-9]{64}"
+    r"|binding-[1-9][0-9]{0,15}-[a-f0-9]{64})"
+    r"\.json"
+)
+
+
+class GroupedNavigation(GroupedMedia):
+    """Publish immutable navigation objects in one Git commit."""
+
+    def navigation_directory(self, root):
+        current = root
+
+        for name in ("gaming", "navigation", "v1"):
+            entry = self.tree(current).get(name)
+
+            if entry is None:
+                return {}
+
+            if entry.get("type") != "tree":
+                raise ValueError("Navigation directory conflict")
+
+            current = checked_sha(entry["sha"])
+
+        return self.tree(current)
+
+    def publish(self, objects):
+        if not objects:
+            return 0
+
+        head = self.head()
+        root = self.commit_tree(head)
+        existing = self.navigation_directory(root)
+        changes = []
+
+        for path, raw in sorted(objects.items()):
+            self.guard()
+
+            if not NAVIGATION_OBJECT.fullmatch(path):
+                raise ValueError("Invalid navigation object path")
+
+            if type(raw) is not bytes or not 0 < len(raw) <= 8 * 1024**2:
+                raise ValueError("Invalid navigation object size")
+
+            expected = git_blob_sha(raw)
+            name = path.rsplit("/", 1)[-1]
+            prior = existing.get(name)
+
+            if prior is not None:
+                if (
+                    prior.get("type") != "blob"
+                    or prior.get("mode") != "100644"
+                    or prior.get("sha") != expected
+                ):
+                    raise ValueError("Immutable navigation object conflict")
+
+                continue
+
+            result = self.call(
+                "POST", "blobs", (201,),
+                {
+                    "content": base64.b64encode(raw).decode("ascii"),
+                    "encoding": "base64",
+                },
+            )
+
+            if result.get("sha") != expected:
+                raise ValueError("Navigation blob integrity mismatch")
+
+            changes.append({
+                "path": path,
+                "mode": "100644",
+                "type": "blob",
+                "sha": expected,
+            })
+
+        self.guard()
+
+        if self.head() != head:
+            raise BlockingIOError("Navigation branch changed")
+
+        if not changes:
+            self.log("[EDITORIAL] Navigation objects already present")
+            return 0
+
+        result = self.call(
+            "POST", "trees", (201,),
+            {"base_tree": root, "tree": changes},
+        )
+
+        tree_sha = checked_sha(result["sha"])
+
+        if result.get("truncated") is True:
+            raise ValueError("Incomplete navigation tree")
+
+        generated = self.navigation_directory(tree_sha)
+
+        for item in changes:
+            name = item["path"].rsplit("/", 1)[-1]
+            entry = generated.get(name)
+
+            if (
+                entry is None
+                or entry.get("type") != "blob"
+                or entry.get("mode") != "100644"
+                or entry.get("sha") != item["sha"]
+            ):
+                raise ValueError("Navigation tree verification failed")
+
+        commit = self.call(
+            "POST", "commits", (201,),
+            {
+                "message": "Gaming: publish immutable navigation objects",
+                "tree": tree_sha,
+                "parents": [head],
+            },
+        )
+
+        commit_sha = checked_sha(commit["sha"])
+
+        if (
+            commit["tree"]["sha"] != tree_sha
+            or [item["sha"] for item in commit["parents"]] != [head]
+        ):
+            raise ValueError("Unexpected navigation commit")
+
+        self.guard()
+
+        if self.head() != head:
+            raise BlockingIOError("Navigation branch changed")
+
+        updated = self.call(
+            "PATCH",
+            "refs/heads/" + quote(self.transport.branch, safe="/"),
+            (200,),
+            {"sha": commit_sha, "force": False},
+        )
+
+        if updated["object"]["sha"] != commit_sha:
+            raise ValueError("Navigation reference verification failed")
+
+        self.log(
+            "[EDITORIAL] Navigation commit published: "
+            + commit_sha
+            + " objects=" + str(len(changes))
+        )
+
+        return len(changes)

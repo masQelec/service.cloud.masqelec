@@ -47,7 +47,7 @@ class GamingGitHub:
             headers["Content-Type"] = "application/json"
         status, response = self.request(method, url, headers, data, limit)
         if type(response) is not bytes or len(response) > limit:
-            raise OSError("Invalid GitHub response size")
+            raise OSError(f"Gaming GitHub response exceeds {limit} bytes: {method} {path}")
         return status, response
 
     def read(self, path, maximum):
@@ -55,7 +55,7 @@ class GamingGitHub:
         if status == 404:
             return None
         if status != 200:
-            raise OSError("Gaming GitHub read failed")
+            raise OSError(f"Gaming GitHub GET HTTP {status}: {path}")
         return data
 
     def _put(self, path, data, sha=None):
@@ -79,11 +79,15 @@ class GamingGitHub:
             return
         if status in (409, 422) and self.read(path, len(data)) == data:
             return
-        raise OSError("Cannot publish immutable Gaming object")
+        raise OSError(f"Gaming GitHub PUT HTTP {status}: {path}")
 
     def put_media_grouped(self, descriptors, loader, guard=lambda: None):
         from .gaming_github_batch import GroupedMedia
         return GroupedMedia(self, guard).publish(descriptors, loader)
+
+    def put_navigation_grouped(self, objects, guard=lambda: None):
+        from .gaming_github_batch import GroupedNavigation
+        return GroupedNavigation(self, guard).publish(objects)
 
     def compare_and_swap(self, path, expected, data):
         if not self.publish_authorized:
@@ -112,7 +116,7 @@ class GamingGitHub:
         if status in (409, 422):
             return False
         if status not in (200, 201):
-            raise OSError("Cannot commit Gaming manifest")
+            raise OSError(f"Gaming manifest PUT HTTP {status}")
         return True
 
 
@@ -161,14 +165,27 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
             request_headers["Authorization"] = "Bearer " + token
         message = urllib.request.Request(url, data=body, headers=request_headers, method=method)
         try:
-            with opener.open(message, timeout=timeout) as response:
+            operation_timeout = max(timeout, 90) if method != "GET" else timeout
+            with opener.open(message, timeout=operation_timeout) as response:
                 return response.status, response.read(limit + 1)
         except urllib.error.HTTPError as error:
             status = error.code
+            retry = error.headers.get("Retry-After", "")
+            remaining = error.headers.get("X-RateLimit-Remaining", "")
             error.close()
+            retry = retry if retry.isdecimal() else "unknown"
+            remaining = remaining if remaining.isdecimal() else "unknown"
+            print(
+                f"[GITHUB] {method} HTTP {status}; "
+                f"retry_after={retry}; remaining={remaining}",
+                flush=True,
+            )
             return status, b""
-        except (OSError, ValueError):
-            raise OSError("Gaming Contents request unavailable") from None
+        except (OSError, ValueError) as error:
+            raise OSError(
+                f"Gaming GitHub {method} transport failure: "
+                + type(error).__name__
+            ) from None
 
     return request
 

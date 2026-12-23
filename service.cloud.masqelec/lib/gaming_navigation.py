@@ -563,7 +563,7 @@ class Store:
         except (OSError, ValueError, TypeError, KeyError):
             return False
 
-    def images(self, data, transport):
+    def images(self, data, transport, *, batch=None, guard=lambda: None):
         items = gaming_media_store.descriptors(data)
         objects = self.image_root()
 
@@ -571,23 +571,54 @@ class Store:
             return
 
         receipt = {}
+        local_count = 0
+        remote_count = 0
+
+        def fetch_image(image):
+            nonlocal local_count, remote_count
+
+            guard()
+
+            if batch is not None:
+                try:
+                    raw = batch.verified_image(image)
+                except FileNotFoundError:
+                    pass
+                else:
+                    local_count += 1
+                    return raw
+
+            raw = c.fetch(
+                transport, c.media_path(image), c.MEDIA_LIMIT,
+            )
+            remote_count += 1
+            return raw
 
         for digest, image in items.items():
+            guard()
+
             path = gaming_media_store.ensure(
                 objects,
                 image,
-                lambda image=image: c.fetch(
-                    transport, c.media_path(image), c.MEDIA_LIMIT,
-                ),
+                fetch_image,
             )
 
             receipt[digest] = gaming_media_store.identity(
                 path, image,
             )
 
+        guard()
+
         _replace_private(
             self.media_receipt_path(data),
             c.encode(receipt),
+        )
+
+        print(
+            "[EDITORIAL] Persistent media ready: "
+            f"objects={len(receipt)} "
+            f"local={local_count} remote={remote_count}",
+            flush=True,
         )
 
     def sync(self, transport, guard=lambda: None):
@@ -668,7 +699,13 @@ class Store:
                     checksum = image["sha256"]
                     if checksum not in accepted:
                         try:
-                            if known.get(checksum) != image:
+                            verified = (
+                                batch is not None
+                                and getattr(batch, "verified_media", {}).get(
+                                    checksum
+                                ) == image
+                            )
+                            if known.get(checksum) != image and not verified:
                                 existing = transport.read(path, c.MEDIA_LIMIT)
                                 if existing is None and asset is not None:
                                     result = c.check_media(asset(image), image)
@@ -711,9 +748,9 @@ class Store:
                 except (ValueError, OSError, KeyError, TypeError):
                     local = None
                 if local and local["manifest"] == old and "binding" in local:
-                    self.images(data, transport)
+                    self.images(data, transport, batch=batch, guard=guard)
                     return finish("UNCHANGED", old)
-                self.images(data, transport)
+                self.images(data, transport, batch=batch, guard=guard)
                 guard()
                 resolver = validate_resolver(old, data, resolver_object(old, paths))
                 binding = sign_binding(old, resolver, self.directory)
@@ -740,12 +777,29 @@ class Store:
             if batch is not None:
                 authorize_editorial()
                 batch.check()
-            transport.put_immutable(resolver_path(m), c.encode(resolver))
-            transport.put_immutable(binding_path(m), c.encode(binding))
-            transport.put_immutable(object_path(m), raw)
+            def publication_guard():
+                guard()
+                if batch is not None:
+                    authorize_editorial()
+                    batch.check()
+
+            print(
+                "[EDITORIAL] Navigation publication: "
+                f"revision={m['revision']} index_bytes={len(raw)}",
+                flush=True,
+            )
+
+            transport.put_navigation_grouped(
+                {
+                    resolver_path(m): c.encode(resolver),
+                    binding_path(m): c.encode(binding),
+                    object_path(m): raw,
+                },
+                publication_guard,
+            )
             if complete(transport, m) != data:
                 raise ValueError("Gaming navigation publisher readback differs")
-            self.images(data, transport)
+            self.images(data, transport, batch=batch, guard=guard)
             guard()
             if batch is not None:
                 authorize_editorial()
@@ -842,8 +896,17 @@ def tick(schedule, role, profile, online, stopping):
                     status = store.sync(remote, guard)
                 return status in ("UNCHANGED", "ACTIVATED", "PUBLISHED")
         except Deferred as error:
+            print(
+                "[GAMING NAVIGATION] Deferred: " + str(error),
+                flush=True,
+            )
             return persistent_scheduler.Deferred(str(error))
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+            print(
+                "[GAMING NAVIGATION] Failure: "
+                + type(error).__name__,
+                flush=True,
+            )
             return persistent_scheduler.Deferred("gaming_navigation_" + type(error).__name__.lower())
 
     if role == "MASTER":

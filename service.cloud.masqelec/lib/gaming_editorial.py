@@ -217,7 +217,25 @@ class Batch:
             )
 
         publication_guard()
+        self.verified_media = dict(accepted)
         return states
+
+    def verified_image(self, image):
+        if getattr(self, "verified_media", {}).get(
+            image["sha256"]
+        ) != image:
+            raise FileNotFoundError("Image not verified by editorial batch")
+
+        self.check()
+
+        return c.check_media(
+            read_local(
+                self.inbox,
+                "generations/" + self.digest + "/" + c.media_path(image),
+                c.MEDIA_LIMIT,
+            ),
+            image,
+        )
 
     def acknowledge(self, view, states):
         from . import gaming_navigation as nav

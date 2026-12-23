@@ -49,6 +49,13 @@ class GitHubSimulation:
         self.puts.append(path)
         self.files[path] = data
 
+    def put_navigation_grouped(self, objects, guard=lambda: None):
+        guard()
+        for path, raw in objects.items():
+            guard()
+            self.put_immutable(path, raw)
+        return len(objects)
+
     def put_media_grouped(self, descriptors, loader, guard=lambda: None):
         from lib import gaming_catalog as c
 
