@@ -141,7 +141,7 @@ class Batch:
         accepted = {}
         declared = {}
         entries = self.document["games"]
-        # Bound the distinct referenced images before any uploads.
+        # Validate distinct image descriptors before any uploads.
         for entry in entries.values():
             if not isinstance(entry, dict) or not isinstance(entry.get("images"), dict):
                 continue
@@ -150,8 +150,6 @@ class Batch:
                     prior = declared.setdefault(image["sha256"], image)
                     if prior != image:
                         raise BatchRejected("gaming_editorial_conflicting_images")
-        if sum(item["bytes"] for item in declared.values()) > 64 * 1024 * 1024:
-            raise BatchRejected("gaming_editorial_image_budget")
         for identity, entry in entries.items():
             guard()
             current = data["games"].get(identity)
@@ -187,26 +185,38 @@ class Batch:
             except (FileNotFoundError, ValueError):
                 states[identity] = "INVALID"
                 continue
-            for image in images.values():
-                digest = image["sha256"]
-                if digest not in accepted:
-                    guard()
-                    authorize()
-                    self.check()
-                    raw = read_local(
-                        self.inbox,
-                        "generations/" + self.digest + "/" + c.media_path(image),
-                        c.MEDIA_LIMIT,
-                    )
-                    transport.put_immutable(
-                        c.media_path(image), c.check_media(raw, image)
-                    )
-                    del raw
-                    accepted[digest] = image
+            # Keep descriptors only, never accumulated image payloads.
+            accepted.update(pending)
             updated = {**current, **patch, "images": {**current["images"], **images}}
             states[identity] = "UNCHANGED" if updated == current else "APPLIED"
             data["games"][identity] = updated
-        self.check()
+        def publication_guard():
+            guard()
+            authorize()
+            self.check()
+
+        def load_image(image):
+            publication_guard()
+            return c.check_media(
+                read_local(
+                    self.inbox,
+                    "generations/" + self.digest + "/" + c.media_path(image),
+                    c.MEDIA_LIMIT,
+                ),
+                image,
+            )
+
+        publication_guard()
+
+        if accepted:
+            # No fallback to individual image commits.
+            transport.put_media_grouped(
+                accepted,
+                load_image,
+                publication_guard,
+            )
+
+        publication_guard()
         return states
 
     def acknowledge(self, view, states):

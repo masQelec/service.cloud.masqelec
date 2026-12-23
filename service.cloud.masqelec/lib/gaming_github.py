@@ -81,6 +81,10 @@ class GamingGitHub:
             return
         raise OSError("Cannot publish immutable Gaming object")
 
+    def put_media_grouped(self, descriptors, loader, guard=lambda: None):
+        from .gaming_github_batch import GroupedMedia
+        return GroupedMedia(self, guard).publish(descriptors, loader)
+
     def compare_and_swap(self, path, expected, data):
         if not self.publish_authorized:
             raise PermissionError("Gaming publisher is disabled")
@@ -128,11 +132,30 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def request(method, url, headers, body, limit):
-        if method not in ("GET", "PUT") or not url.startswith(API):
-            raise ValueError("Unexpected Gaming Contents operation")
-        if method == "PUT" and not publish_token:
+        from .gaming_github_batch import API as GIT_API
+
+        contents = url.startswith(API) and method in ("GET", "PUT")
+        git_data = False
+
+        if url.startswith(GIT_API):
+            endpoint = url[len(GIT_API):]
+
+            git_data = (
+                method == "GET" and (
+                    endpoint == "ref/heads/lab/gaming-catalog-v2"
+                    or re.fullmatch(r"(?:commits|trees)/[a-f0-9]{40}", endpoint)
+                )
+                or method == "POST" and endpoint in ("blobs", "trees", "commits")
+                or method == "PATCH" and endpoint == "refs/heads/lab/gaming-catalog-v2"
+            )
+
+        if not contents and not git_data:
+            raise ValueError("Unexpected Gaming GitHub operation")
+
+        if method != "GET" and not publish_token:
             raise PermissionError("Missing scoped Gaming publisher credential")
-        token = publish_token if method == "PUT" else read_token or publish_token
+
+        token = publish_token if method != "GET" else read_token or publish_token
         request_headers = {**headers, "User-Agent": "masQelec-Gaming-LAB"}
         if token:
             request_headers["Authorization"] = "Bearer " + token

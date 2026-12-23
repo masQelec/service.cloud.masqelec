@@ -215,6 +215,11 @@ class NavigationTests(unittest.TestCase):
                                               ((image, good), (bad, good)))
         self.master.publish(self.remote, self.inventory([a, b, d]), editorial_mode=True, batch=batch)
         self.assertEqual(self.remote.puts.count(c.media_path(image)), 1)
+        self.assertEqual(self.remote.grouped_calls, 1)
+        self.assertEqual(
+            self.remote.grouped_commits,
+            [(c.media_path(image),)],
+        )
         self.assertNotIn(c.media_path(bad), self.remote.files)
         self.assertEqual(editorial.read_ack(inbox)["games"][nav.game_id(d)], "INVALID")
         self.assertEqual(self.master.read()["index"]["games"][nav.game_id(d)]["title"], "D")

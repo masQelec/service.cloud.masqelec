@@ -27,6 +27,8 @@ class GitHubSimulation:
         self.reads = []
         self.puts = []
         self.commits = []
+        self.grouped_commits = []
+        self.grouped_calls = 0
         self.fail_commit = False
         self.fail_path = None
 
@@ -46,6 +48,45 @@ class GitHubSimulation:
             return
         self.puts.append(path)
         self.files[path] = data
+
+    def put_media_grouped(self, descriptors, loader, guard=lambda: None):
+        from lib import gaming_catalog as c
+
+        self.grouped_calls += 1
+        pending = {}
+        existing = 0
+
+        for digest, descriptor in sorted(descriptors.items()):
+            guard()
+
+            if digest != descriptor["sha256"]:
+                raise ValueError("Invalid grouped descriptor")
+
+            path = c.media_path(descriptor)
+            raw = c.check_media(loader(descriptor), descriptor)
+
+            if path == self.fail_path:
+                raise OSError("offline during grouped publication")
+
+            if path in self.files:
+                if self.files[path] != raw:
+                    raise ValueError("immutable conflict")
+                existing += 1
+            else:
+                pending[path] = raw
+
+        guard()
+
+        if pending:
+            self.files.update(pending)
+            self.puts.extend(pending)
+            self.grouped_commits.append(tuple(sorted(pending)))
+
+        return {
+            "existing": existing,
+            "uploaded": len(pending),
+            "commits": int(bool(pending)),
+        }
 
     def compare_and_swap(self, path, previous, current):
         if self.fail_commit:
