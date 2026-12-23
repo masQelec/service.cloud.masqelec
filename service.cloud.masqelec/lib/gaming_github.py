@@ -83,11 +83,21 @@ class GamingGitHub:
 
     def put_media_grouped(self, descriptors, loader, guard=lambda: None):
         from .gaming_github_batch import GroupedMedia
-        return GroupedMedia(self, guard).publish(descriptors, loader)
+        if getattr(self, "blob_recovery", None) is None:
+            from .gaming_github_recovery import BlobRecovery
+            self.blob_recovery = BlobRecovery(probe_existing=True)
+        return GroupedMedia(
+            self, guard, log=lambda message: print(message, flush=True)
+        ).publish(descriptors, loader)
 
     def put_navigation_grouped(self, objects, guard=lambda: None):
         from .gaming_github_batch import GroupedNavigation
-        return GroupedNavigation(self, guard).publish(objects)
+        if getattr(self, "blob_recovery", None) is None:
+            from .gaming_github_recovery import BlobRecovery
+            self.blob_recovery = BlobRecovery(probe_existing=True)
+        return GroupedNavigation(
+            self, guard, log=lambda message: print(message, flush=True)
+        ).publish(objects)
 
     def compare_and_swap(self, path, expected, data):
         if not self.publish_authorized:
@@ -151,6 +161,7 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
                 method == "GET" and (
                     endpoint == "ref/heads/lab/gaming-catalog-v2"
                     or re.fullmatch(r"(?:commits|trees|blobs)/[a-f0-9]{40}", endpoint)
+                    or re.fullmatch(r"trees/[a-f0-9]{40}\?recursive=1", endpoint)
                 )
                 or method == "POST" and endpoint in ("blobs", "trees", "commits")
                 or method == "PATCH" and endpoint == "refs/heads/lab/gaming-catalog-v2"
@@ -219,6 +230,6 @@ def lab_transport(*, read_token=None, publish_token=None):
 
     if publish_token:
         from .gaming_github_recovery import BlobRecovery
-        client.blob_recovery = BlobRecovery()
+        client.blob_recovery = BlobRecovery(probe_existing=True)
 
     return client

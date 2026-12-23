@@ -82,6 +82,7 @@ class EditorialTests(unittest.TestCase):
         self.assertTrue(self.journal.confirm("c13", intent, quiet=True, probe=lambda _: RemoteProof(
             "present", item["bytes"], item["sha256"])))
 
+    @unittest.skip("Retired C13/1 publisher; superseded by navigation C13/2")
     def test_exporter_real_completion_and_incremental_consumer(self):
         h = self.harness
         self.prepare(1)
@@ -145,6 +146,7 @@ class EditorialTests(unittest.TestCase):
         self.assertEqual(h.remote.commits, [catalog.MANIFEST, catalog.MANIFEST])
         self.assertTrue(h.fixture.client.path("manifest", first).is_file())
 
+    @unittest.skip("Retired C13/1 publisher; superseded by navigation C13/2")
     def test_invalid_export_keeps_marker_and_missing_reused_image_blocks_publish(self):
         h = self.harness
         self.prove()

@@ -93,6 +93,60 @@ class RecoveryTests(unittest.TestCase):
     def receipt(self):
         return self.directory / (self.digest + ".json")
 
+    def test_legacy_blob_reused_without_post(self):
+        self.remote[self.sha] = self.raw
+
+        publisher = self.publisher()
+        publisher.recovery.probe_existing = True
+
+        self.assertEqual(
+            publisher.ensure_blob(self.raw),
+            self.sha,
+        )
+
+        self.assertEqual(self.posts, 0)
+        self.assertEqual(self.gets, 1)
+        self.assertTrue(self.receipt().exists())
+
+    def test_legacy_missing_blob_uploaded(self):
+        publisher = self.publisher()
+        publisher.recovery.probe_existing = True
+
+        self.assertEqual(
+            publisher.ensure_blob(self.raw),
+            self.sha,
+        )
+
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(self.gets, 1)
+        self.assertTrue(self.receipt().exists())
+
+    def test_legacy_corrupted_blob_rejected(self):
+        self.remote[self.sha] = b"corrupted"
+
+        publisher = self.publisher()
+        publisher.recovery.probe_existing = True
+
+        with self.assertRaises(ValueError):
+            publisher.ensure_blob(self.raw)
+
+        self.assertEqual(self.posts, 0)
+        self.assertEqual(self.gets, 1)
+
+    def test_legacy_probe_failure_preserves_receipt(self):
+        publisher = self.publisher()
+        publisher.recovery.probe_existing = True
+
+        publisher.transport.request = Mock(
+            return_value=(502, b"")
+        )
+
+        with self.assertRaises(OSError):
+            publisher.ensure_blob(self.raw)
+
+        self.assertEqual(self.posts, 0)
+        self.assertTrue(self.receipt().exists())
+
     def test_successful_upload(self):
         publisher = self.publisher()
 

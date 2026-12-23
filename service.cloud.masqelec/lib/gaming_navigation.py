@@ -858,9 +858,18 @@ def tick(schedule, role, profile, online, stopping):
         if set(settings) - {"read_token", "publish_token"}:
             raise ValueError("Invalid navigation transport settings")
         token = settings.get("publish_token") if publish and role == "MASTER" else None
-        return github.GamingGitHub(branch=github.LAB_BRANCH, publish_authorized=bool(token),
-                                   request=github.https_contents_request(read_token=settings.get("read_token"),
-                                                                         publish_token=token))
+        remote = github.GamingGitHub(
+            branch=github.LAB_BRANCH,
+            publish_authorized=bool(token),
+            request=github.https_contents_request(
+                read_token=settings.get("read_token"),
+                publish_token=token,
+            ),
+        )
+        if token:
+            from .gaming_github_recovery import BlobRecovery
+            remote.blob_recovery = BlobRecovery(probe_existing=True)
+        return remote
 
     def action(publish):
         try:

@@ -29,8 +29,9 @@ MAX_OBJECT = 8 * 1024**2
 
 class BlobRecovery:
 
-    def __init__(self, directory=ROOT):
+    def __init__(self, directory=ROOT, *, probe_existing=False):
         self.directory = Path(directory)
+        self.probe_existing = probe_existing
 
     def sync_directory(self):
         fd = os.open(
@@ -191,6 +192,14 @@ class BlobRecovery:
 
         else:
             self.record(path, document)
+
+            if self.probe_existing:
+                if self.probe(publisher, raw, expected):
+                    publisher.log(
+                        "[EDITORIAL] Recovered existing Git blob: "
+                        + expected
+                    )
+                    return expected
 
         publisher.guard()
 

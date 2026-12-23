@@ -1,7 +1,7 @@
 """Bounded-memory, immutable Gaming media publication via Git Data API."""
 
-import base64
 import hashlib
+import time
 import re
 from urllib.parse import quote
 
@@ -48,6 +48,10 @@ class GroupedMedia:
         self.recovery = getattr(
             transport, "blob_recovery", None
         )
+        if self.recovery is None:
+            raise RuntimeError(
+                "Persistent Gaming blob recovery required"
+            )
 
     def remember_receipt(self, raw, expected):
         if self.recovery is not None:
@@ -69,24 +73,9 @@ class GroupedMedia:
 
     def ensure_blob(self, raw):
         expected = git_blob_sha(raw)
-
-        if self.recovery is not None:
-            return self.recovery.ensure(
-                self, raw, expected
-            )
-
-        result = self.call(
-            "POST", "blobs", (201,),
-            {
-                "content": base64.b64encode(raw).decode("ascii"),
-                "encoding": "base64",
-            },
+        return self.recovery.ensure(
+            self, raw, expected
         )
-
-        if result.get("sha") != expected:
-            raise ValueError("Git blob integrity mismatch")
-
-        return expected
 
     def call(self, method, path, expected, payload=None):
         self.guard()
@@ -172,6 +161,100 @@ class GroupedMedia:
 
         return entries
 
+    def media_root_sha(self, root):
+        current = root
+        for name in ("gaming", "media", "sha256"):
+            entry = self.tree(current).get(name)
+            if entry is None:
+                return None
+            if entry.get("type") != "tree":
+                raise ValueError("Gaming media directory conflict")
+            current = checked_sha(entry["sha"])
+        return current
+
+    def media_snapshot(self, root):
+        current = self.media_root_sha(root)
+        if current is None:
+            return {}, {}
+
+        self.guard()
+        status, raw = self.transport.request(
+            "GET",
+            API + "trees/" + current + "?recursive=1",
+            {"Accept": META},
+            None,
+            RESPONSE_LIMIT,
+        )
+
+        if status != 200:
+            raise OSError(
+                "Gaming recursive tree HTTP " + str(status)
+            )
+
+        if type(raw) is not bytes:
+            raise ValueError("Invalid recursive tree response")
+
+        if len(raw) > RESPONSE_LIMIT:
+            self.log("[EDITORIAL] Recursive tree oversized; using prefixes")
+            return self.tree(current), None
+
+        document = c.decode(raw)
+
+        if document.get("sha") != current:
+            raise ValueError("Unexpected recursive media tree")
+
+        if document.get("truncated") is not False:
+            self.log("[EDITORIAL] Recursive tree truncated; using prefixes")
+            return self.tree(current), None
+
+        directories = {}
+        prefixes = {}
+        seen = set()
+
+        for item in document["tree"]:
+            self.guard()
+            path = item["path"]
+
+            if not isinstance(path, str) or path in seen:
+                raise ValueError("Invalid recursive media path")
+
+            seen.add(path)
+
+            if "/" not in path:
+                directories[path] = item
+                if re.fullmatch(r"[a-f0-9]{2}", path):
+                    if item.get("type") != "tree":
+                        raise ValueError("Invalid media prefix")
+                    checked_sha(item["sha"])
+                    prefixes.setdefault(path, {})
+                continue
+
+            parts = path.split("/")
+
+            if len(parts) != 2:
+                continue
+
+            prefix, digest = parts
+
+            if (
+                re.fullmatch(r"[a-f0-9]{64}", digest)
+                and prefix == digest[:2]
+            ):
+                checked_sha(item["sha"])
+                prefixes.setdefault(prefix, {})[digest] = item
+
+        for prefix in prefixes:
+            if prefix not in directories:
+                raise ValueError("Missing recursive media prefix")
+
+        self.log(
+            "[EDITORIAL] Recursive media snapshot: "
+            + str(sum(len(v) for v in prefixes.values()))
+            + " objects"
+        )
+
+        return directories, prefixes
+
     def media_directory(self, root):
         current = root
 
@@ -192,11 +275,22 @@ class GroupedMedia:
         if not descriptors:
             return {"existing": 0, "uploaded": 0, "commits": 0}
 
+        started = time.monotonic()
+        self.log(
+            "[EDITORIAL] Media publication: inspecting remote tree"
+        )
+
         head = self.head()
         root = self.commit_tree(head)
-        directories = self.media_directory(root)
+        directories, snapshot = self.media_snapshot(root)
 
-        prefixes = {}
+        self.log(
+            "[EDITORIAL] Remote tree ready: "
+            + str(round(time.monotonic() - started, 2))
+            + " seconds"
+        )
+
+        prefixes = snapshot if snapshot is not None else {}
         changes = []
 
         existing = 0
@@ -303,9 +397,13 @@ class GroupedMedia:
         if result.get("truncated") is True:
             raise ValueError("Incomplete grouped Git tree")
 
+        self.log(
+            "[EDITORIAL] Media tree created; verifying immutable objects"
+        )
+
         # Verify the generated tree before exposing its commit.
-        generated = self.media_directory(tree_sha)
-        verified = {}
+        generated, snapshot = self.media_snapshot(tree_sha)
+        verified = snapshot if snapshot is not None else {}
 
         for item in changes:
             digest = item["path"].rsplit("/", 1)[-1]
@@ -356,6 +454,10 @@ class GroupedMedia:
         if self.head() != head:
             raise BlockingIOError("Gaming publication branch changed")
 
+        self.log(
+            "[EDITORIAL] Media tree verified; updating reference"
+        )
+
         # Non-forced update: a competing descendant cannot be overwritten.
         updated = self.call(
             "PATCH",
@@ -373,6 +475,9 @@ class GroupedMedia:
             "[EDITORIAL] Commit agrupado publicado: "
             + commit_sha
             + " imágenes=" + str(uploaded)
+            + " elapsed=" + str(
+                round(time.monotonic() - started, 2)
+            ) + "s"
         )
 
         return {

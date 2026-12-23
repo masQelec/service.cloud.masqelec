@@ -2,6 +2,10 @@
 
 import unittest
 from unittest.mock import Mock
+from pathlib import Path
+import tempfile
+
+from lib.gaming_github_recovery import BlobRecovery
 
 from lib import gaming_catalog as c
 from lib.gaming_github import GamingGitHub
@@ -25,7 +29,14 @@ class FakeGroupedMedia(GroupedMedia):
             publish_authorized=True,
         )
 
-        super().__init__(transport, guard, log=lambda _: None)
+        self.temporary = tempfile.TemporaryDirectory()
+        transport.blob_recovery = BlobRecovery(
+            Path(self.temporary.name) / "journal"
+        )
+
+        super().__init__(
+            transport, guard, log=lambda _: None
+        )
 
         self.existing = existing or {}
         self.conflict = conflict
@@ -47,6 +58,25 @@ class FakeGroupedMedia(GroupedMedia):
         self.guard()
         assert commit == HEAD
         return ROOT
+
+    def media_snapshot(self, root):
+        directories = self.media_directory(root)
+
+        values = (
+            self.generated if root == TREE
+            else self.existing
+        )
+
+        snapshot = {
+            prefix: {
+                key: value
+                for key, value in values.items()
+                if key.startswith(prefix)
+            }
+            for prefix in directories
+        }
+
+        return directories, snapshot
 
     def media_directory(self, root):
         self.guard()
@@ -143,6 +173,12 @@ def images(count):
 
 class GroupedMediaTests(unittest.TestCase):
 
+    def publisher(self, **kwargs):
+        publisher = FakeGroupedMedia(**kwargs)
+        self.addCleanup(publisher.temporary.cleanup)
+        return publisher
+
+
     def test_git_blob_sha(self):
         self.assertEqual(
             git_blob_sha(b"hello\n"),
@@ -151,7 +187,7 @@ class GroupedMediaTests(unittest.TestCase):
 
     def test_500_images_one_commit(self):
         descriptors, payloads = images(500)
-        publisher = FakeGroupedMedia()
+        publisher = self.publisher()
 
         result = publisher.publish(
             descriptors,
@@ -186,7 +222,7 @@ class GroupedMediaTests(unittest.TestCase):
             for key, raw in payloads.items()
         }
 
-        publisher = FakeGroupedMedia(existing=existing)
+        publisher = self.publisher(existing=existing)
 
         result = publisher.publish(
             descriptors,
@@ -213,7 +249,7 @@ class GroupedMediaTests(unittest.TestCase):
             for key in list(payloads)[:10]
         }
 
-        publisher = FakeGroupedMedia(existing=existing)
+        publisher = self.publisher(existing=existing)
 
         result = publisher.publish(
             descriptors,
@@ -230,7 +266,7 @@ class GroupedMediaTests(unittest.TestCase):
         descriptors, payloads = images(1)
         key = next(iter(descriptors))
 
-        publisher = FakeGroupedMedia(existing={
+        publisher = self.publisher(existing={
             key: {
                 "type": "blob",
                 "mode": "100644",
@@ -248,7 +284,7 @@ class GroupedMediaTests(unittest.TestCase):
 
     def test_blob_integrity_failure(self):
         descriptors, payloads = images(1)
-        publisher = FakeGroupedMedia(conflict=True)
+        publisher = self.publisher(conflict=True)
 
         with self.assertRaises(ValueError):
             publisher.publish(
@@ -263,7 +299,7 @@ class GroupedMediaTests(unittest.TestCase):
 
     def test_concurrent_branch_change(self):
         descriptors, payloads = images(3)
-        publisher = FakeGroupedMedia(change_head=True)
+        publisher = self.publisher(change_head=True)
 
         with self.assertRaises(BlockingIOError):
             publisher.publish(
@@ -278,7 +314,7 @@ class GroupedMediaTests(unittest.TestCase):
 
     def test_authorization_withdrawal(self):
         descriptors, payloads = images(3)
-        publisher = FakeGroupedMedia()
+        publisher = self.publisher()
 
         def guard():
             if publisher.calls:
@@ -296,6 +332,18 @@ class GroupedMediaTests(unittest.TestCase):
             method == "PATCH"
             for method, _, _ in publisher.calls
         ))
+
+    def test_publisher_without_recovery_rejected(self):
+        transport = GamingGitHub(
+            branch="lab/gaming-catalog-v2",
+            request=Mock(),
+            publish_authorized=True,
+        )
+
+        with self.assertRaises(RuntimeError):
+            GroupedMedia(transport)
+
+        transport.request.assert_not_called()
 
     def test_read_only_transport(self):
         transport = GamingGitHub(

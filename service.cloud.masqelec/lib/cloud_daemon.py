@@ -236,7 +236,7 @@ class Daemon:
         if (normal and self.observation.get("route") == "AVAILABLE"
                 and self.catalog is not None and self.catalog_job is None
                 and time.monotonic() >= self.catalog_due):
-            self.catalog_due = time.monotonic() + 300
+            self.catalog_due = time.monotonic() + 15
             action = self.catalog.tick
             if self.catalog_pool is None:
                 action(self.schedule, offline=status["offline"] is True)
