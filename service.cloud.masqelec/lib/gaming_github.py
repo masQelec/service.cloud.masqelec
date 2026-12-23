@@ -3,6 +3,8 @@ import base64
 import re
 from urllib.parse import quote, urlencode
 
+from .cloud_version_routes import GAMING_ACTIVE_BRANCH
+from . import github_write_coordinator as coordinator
 from .gaming_catalog import MANIFEST, decode, encode
 
 API = "https://api.github.com/repos/masQelec/cloud.masqelec/contents/"
@@ -159,12 +161,12 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
 
             git_data = (
                 method == "GET" and (
-                    endpoint == "ref/heads/lab/gaming-catalog-v2"
+                    endpoint == "ref/heads/" + GAMING_ACTIVE_BRANCH
                     or re.fullmatch(r"(?:commits|trees|blobs)/[a-f0-9]{40}", endpoint)
                     or re.fullmatch(r"trees/[a-f0-9]{40}\?recursive=1", endpoint)
                 )
                 or method == "POST" and endpoint in ("blobs", "trees", "commits")
-                or method == "PATCH" and endpoint == "refs/heads/lab/gaming-catalog-v2"
+                or method == "PATCH" and endpoint == "refs/heads/" + GAMING_ACTIVE_BRANCH
             )
 
         if not contents and not git_data:
@@ -176,15 +178,19 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
         if backoff is not None:
             backoff.check()
 
-        token = publish_token if method != "GET" else read_token or publish_token
+        token = publish_token if publish_token and (git_data or method != "GET") else read_token or publish_token
         request_headers = {**headers, "User-Agent": "masQelec-Gaming-LAB"}
         if token:
             request_headers["Authorization"] = "Bearer " + token
         message = urllib.request.Request(url, data=body, headers=request_headers, method=method)
         try:
             operation_timeout = max(timeout, 90) if method != "GET" else timeout
-            with opener.open(message, timeout=operation_timeout) as response:
-                return response.status, response.read(limit + 1)
+            branch = LAB_BRANCH
+            if contents and method == "PUT":
+                branch = decode(body)["branch"]
+            with coordinator.mutation(method, "masQelec/cloud.masqelec", branch):
+                with opener.open(message, timeout=operation_timeout) as response:
+                    return response.status, response.read(limit + 1)
         except urllib.error.HTTPError as error:
             status = error.code
             retry = error.headers.get("Retry-After", "")
@@ -242,6 +248,19 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
                 except (ValueError, TypeError, AttributeError):
                     pass
 
+            if status == 422 and git_data and method == "PATCH":
+                # Never emit arbitrary server text, headers or credentials.
+                reason = "unclassified"
+                try:
+                    message = decode(error_body).get("message") if len(error_body) <= 8192 else None
+                    reason = {"Update is not a fast forward": "non_fast_forward",
+                              "Reference does not exist": "missing_reference",
+                              "Object does not exist": "missing_object",
+                              "Validation Failed": "validation_failed"}.get(message, "unclassified")
+                except (ValueError, TypeError, AttributeError):
+                    pass
+                print("[GITHUB] reference rejection=" + reason, flush=True)
+                return status, encode({"reference_rejection": reason})
             return status, b""
         except (OSError, ValueError) as error:
             raise OSError(
@@ -252,7 +271,7 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
     return request
 
 
-LAB_BRANCH = "lab/gaming-catalog-v2"
+LAB_BRANCH = GAMING_ACTIVE_BRANCH
 
 
 def lab_transport(*, read_token=None, publish_token=None):

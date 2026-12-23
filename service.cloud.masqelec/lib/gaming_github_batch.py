@@ -6,6 +6,7 @@ import time
 import re
 from urllib.parse import quote
 
+from .cloud_version_routes import GAMING_ACTIVE_BRANCH
 from . import gaming_catalog as c
 from .gaming_github_recovery import BlobRecovery
 
@@ -34,6 +35,10 @@ def checked_sha(value):
     return value
 
 
+class MissingGitObject(OSError):
+    """An immutable object is no longer available remotely."""
+
+
 class InvalidTreeBlob(OSError):
     """GitHub rejected a specific blob during tree creation."""
 
@@ -49,7 +54,7 @@ class GroupedMedia:
         if not transport.publish_authorized:
             raise PermissionError("Gaming publisher disabled")
 
-        if transport.branch != "lab/gaming-catalog-v2":
+        if transport.branch != GAMING_ACTIVE_BRANCH:
             raise PermissionError("Unexpected Gaming publication branch")
 
         self.transport = transport
@@ -117,6 +122,8 @@ class GroupedMedia:
         )
 
         if status not in expected:
+            if status == 404 and method == "GET" and path.startswith(("trees/", "commits/")):
+                raise MissingGitObject(path)
             if (
                 status == 422
                 and method == "POST"
@@ -232,6 +239,116 @@ class GroupedMedia:
             repaired.add(rejected)
             self.record_transfer("repaired")
             del content
+
+    def retire_obsolete_transactions(self, head):
+        """Discard stale checkpoints, never immutable blob receipts."""
+        self.guard()
+        self.recovery.prepare()
+        if self.head() != head:
+            raise BlockingIOError("Gaming publication branch changed")
+        for path in self.recovery.directory.glob("transaction-*.json"):
+            self.guard()
+            try:
+                receipt = self.recovery.read(path)
+                identity = receipt["identity"]
+                if (set(receipt) != {"identity", "tree", "commit"}
+                        or set(identity) != {"schema", "branch", "head", "root", "changes", "message"}
+                        or identity["schema"] != 1
+                        or identity["branch"] != self.transport.branch
+                        or path.name != "transaction-" + c.digest(c.encode(identity)) + ".json"
+                        or checked_sha(identity["head"]) == head):
+                    continue
+                if self.head() != head:
+                    raise BlockingIOError("Gaming publication branch changed")
+                path.unlink()
+                self.recovery.sync_directory()
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                continue
+
+    def transaction(self, head, root, changes, loader, verify, message):
+        """Resume an exact immutable transaction; never force a reference."""
+        self.guard()
+        identity = {"schema": 1, "branch": self.transport.branch,
+                    "head": head, "root": root,
+                    "changes": c.digest(c.encode(changes)), "message": message}
+        self.recovery.prepare()
+        path = self.recovery.directory / (
+            "transaction-" + c.digest(c.encode(identity)) + ".json")
+        try:
+            receipt = self.recovery.read(path)
+        except FileNotFoundError:
+            receipt = {"identity": identity, "tree": None, "commit": None}
+        if (set(receipt) != {"identity", "tree", "commit"}
+                or receipt["identity"] != identity):
+            raise ValueError("Git transaction receipt conflict")
+        tree = receipt["tree"]
+        if tree is not None:
+            try:
+                verify(checked_sha(tree))
+            except MissingGitObject:
+                receipt.update(tree=None, commit=None)
+                self.recovery.record(path, receipt)
+                tree = None
+        if tree is None:
+            for item in changes:
+                self.guard()
+                raw = loader(item["path"])
+                if self.ensure_blob(raw) != item["sha"]:
+                    raise ValueError("Git transaction blob mismatch")
+                del raw
+            result = self.create_tree(root, changes, loader)
+            if result.get("truncated") is True:
+                raise ValueError("Incomplete grouped Git tree")
+            tree = checked_sha(result["sha"])
+            verify(tree)
+            receipt["tree"] = tree
+            self.recovery.record(path, receipt)
+        else:
+            tree = checked_sha(tree)
+            self.log("[EDITORIAL] Recovered verified Git tree: " + tree)
+        commit = receipt["commit"]
+        if commit is not None:
+            try:
+                self.verify_commit(self.call("GET", "commits/" + checked_sha(commit), (200,)), commit, tree, head)
+            except MissingGitObject:
+                receipt["commit"] = commit = None
+                self.recovery.record(path, receipt)
+        if commit is None:
+            result = self.call("POST", "commits", (201,), {
+                "message": message, "tree": tree, "parents": [head]})
+            commit = checked_sha(result["sha"])
+            self.verify_commit(result, commit, tree, head)
+            receipt["commit"] = commit
+            self.recovery.record(path, receipt)
+        commit = checked_sha(commit)
+        self.verify_commit(self.call("GET", "commits/" + commit, (200,)),
+                           commit, tree, head)
+        self.guard()
+        current = self.head()
+        if current != commit:
+            if current != head:
+                raise BlockingIOError("Gaming publication branch changed")
+            try:
+                updated = self.call("PATCH", "refs/heads/" + quote(
+                    self.transport.branch, safe="/"), (200,),
+                    {"sha": commit, "force": False})
+                if updated["object"]["sha"] != commit:
+                    raise ValueError("Git reference response mismatch")
+            except OSError:
+                if self.head() != commit:
+                    raise
+            if self.head() != commit:
+                raise BlockingIOError("Git reference not confirmed")
+        self.retire_receipts()
+        path.unlink()
+        self.recovery.sync_directory()
+        return commit
+
+    @staticmethod
+    def verify_commit(result, commit, tree, head):
+        if (result.get("sha") != commit or result["tree"]["sha"] != tree
+                or [item["sha"] for item in result["parents"]] != [head]):
+            raise ValueError("Unexpected grouped Git commit")
 
     def head(self):
         path = "ref/heads/" + quote(
@@ -408,6 +525,7 @@ class GroupedMedia:
 
         head = self.head()
         root = self.commit_tree(head)
+        self.retire_obsolete_transactions(head)
         directories, snapshot = self.media_snapshot(root)
 
         self.log(
@@ -474,9 +592,6 @@ class GroupedMedia:
 
                 existing += 1
             else:
-                if self.ensure_blob(raw) != expected_sha:
-                    raise ValueError("Git blob integrity mismatch")
-
                 changes.append({
                     "path": path,
                     "mode": "100644",
@@ -532,88 +647,37 @@ class GroupedMedia:
                 loader(descriptor), descriptor
             )
 
-        result = self.create_tree(
-            root, changes, reload_media
-        )
+        def verify(tree_sha):
+            generated, snapshot = self.media_snapshot(tree_sha)
+            verified = snapshot if snapshot is not None else {}
 
-        tree_sha = checked_sha(result["sha"])
+            for item in changes:
+                digest = item["path"].rsplit("/", 1)[-1]
+                prefix = digest[:2]
 
-        if result.get("truncated") is True:
-            raise ValueError("Incomplete grouped Git tree")
+                if prefix not in verified:
+                    directory = generated[prefix]
 
-        self.log(
-            "[EDITORIAL] Media tree created; verifying immutable objects"
-        )
+                    if directory.get("type") != "tree":
+                        raise ValueError("Invalid generated media tree")
 
-        # Verify the generated tree before exposing its commit.
-        generated, snapshot = self.media_snapshot(tree_sha)
-        verified = snapshot if snapshot is not None else {}
+                    verified[prefix] = self.tree(
+                        checked_sha(directory["sha"])
+                    )
 
-        for item in changes:
-            digest = item["path"].rsplit("/", 1)[-1]
-            prefix = digest[:2]
+                entry = verified[prefix].get(digest)
 
-            if prefix not in verified:
-                directory = generated[prefix]
+                if (
+                    entry is None
+                    or entry.get("type") != "blob"
+                    or entry.get("mode") != "100644"
+                    or entry.get("sha") != item["sha"]
+                ):
+                    raise ValueError("Grouped Git tree verification failed")
 
-                if directory.get("type") != "tree":
-                    raise ValueError("Invalid generated media tree")
-
-                verified[prefix] = self.tree(
-                    checked_sha(directory["sha"])
-                )
-
-            entry = verified[prefix].get(digest)
-
-            if (
-                entry is None
-                or entry.get("type") != "blob"
-                or entry.get("mode") != "100644"
-                or entry.get("sha") != item["sha"]
-            ):
-                raise ValueError("Grouped Git tree verification failed")
-
-        commit = self.call(
-            "POST", "commits", (201,),
-            {
-                "message": (
-                    "Gaming editorial: publish "
-                    + str(uploaded) + " immutable images"
-                ),
-                "tree": tree_sha,
-                "parents": [head],
-            },
-        )
-
-        commit_sha = checked_sha(commit["sha"])
-
-        if (
-            commit["tree"]["sha"] != tree_sha
-            or [item["sha"] for item in commit["parents"]] != [head]
-        ):
-            raise ValueError("Unexpected grouped Git commit")
-
-        self.guard()
-
-        if self.head() != head:
-            raise BlockingIOError("Gaming publication branch changed")
-
-        self.log(
-            "[EDITORIAL] Media tree verified; updating reference"
-        )
-
-        # Non-forced update: a competing descendant cannot be overwritten.
-        updated = self.call(
-            "PATCH",
-            "refs/heads/" + quote(self.transport.branch, safe="/"),
-            (200,),
-            {"sha": commit_sha, "force": False},
-        )
-
-        if updated["object"]["sha"] != commit_sha:
-            raise ValueError("Grouped Git reference verification failed")
-
-        self.retire_receipts()
+        commit_sha = self.transaction(
+            head, root, changes, reload_media, verify,
+            "Gaming editorial: publish " + str(uploaded) + " immutable images")
 
         self.log(
             "[EDITORIAL] Commit agrupado publicado: "
@@ -670,6 +734,7 @@ class GroupedNavigation(GroupedMedia):
 
         head = self.head()
         root = self.commit_tree(head)
+        self.retire_obsolete_transactions(head)
         existing = self.navigation_directory(root)
         changes = []
 
@@ -697,9 +762,6 @@ class GroupedNavigation(GroupedMedia):
 
                 continue
 
-            if self.ensure_blob(raw) != expected:
-                raise ValueError("Navigation blob integrity mismatch")
-
             changes.append({
                 "path": path,
                 "mode": "100644",
@@ -717,62 +779,24 @@ class GroupedNavigation(GroupedMedia):
             self.log("[EDITORIAL] Navigation objects already present")
             return 0
 
-        result = self.create_tree(
-            root, changes, lambda path: objects[path]
-        )
+        def verify(tree_sha):
+            generated = self.navigation_directory(tree_sha)
 
-        tree_sha = checked_sha(result["sha"])
+            for item in changes:
+                name = item["path"].rsplit("/", 1)[-1]
+                entry = generated.get(name)
 
-        if result.get("truncated") is True:
-            raise ValueError("Incomplete navigation tree")
+                if (
+                    entry is None
+                    or entry.get("type") != "blob"
+                    or entry.get("mode") != "100644"
+                    or entry.get("sha") != item["sha"]
+                ):
+                    raise ValueError("Navigation tree verification failed")
 
-        generated = self.navigation_directory(tree_sha)
-
-        for item in changes:
-            name = item["path"].rsplit("/", 1)[-1]
-            entry = generated.get(name)
-
-            if (
-                entry is None
-                or entry.get("type") != "blob"
-                or entry.get("mode") != "100644"
-                or entry.get("sha") != item["sha"]
-            ):
-                raise ValueError("Navigation tree verification failed")
-
-        commit = self.call(
-            "POST", "commits", (201,),
-            {
-                "message": "Gaming: publish immutable navigation objects",
-                "tree": tree_sha,
-                "parents": [head],
-            },
-        )
-
-        commit_sha = checked_sha(commit["sha"])
-
-        if (
-            commit["tree"]["sha"] != tree_sha
-            or [item["sha"] for item in commit["parents"]] != [head]
-        ):
-            raise ValueError("Unexpected navigation commit")
-
-        self.guard()
-
-        if self.head() != head:
-            raise BlockingIOError("Navigation branch changed")
-
-        updated = self.call(
-            "PATCH",
-            "refs/heads/" + quote(self.transport.branch, safe="/"),
-            (200,),
-            {"sha": commit_sha, "force": False},
-        )
-
-        if updated["object"]["sha"] != commit_sha:
-            raise ValueError("Navigation reference verification failed")
-
-        self.retire_receipts()
+        commit_sha = self.transaction(
+            head, root, changes, lambda path: objects[path], verify,
+            "Gaming: publish immutable navigation objects")
 
         self.log(
             "[EDITORIAL] Navigation commit published: "

@@ -44,6 +44,7 @@ class FakeGroupedMedia(GroupedMedia):
         self.head_calls = 0
         self.calls = []
         self.generated = {}
+        self.current_head = HEAD
 
     def head(self):
         self.guard()
@@ -52,7 +53,7 @@ class FakeGroupedMedia(GroupedMedia):
         if self.change_head and self.head_calls > 1:
             return "f" * 40
 
-        return HEAD
+        return self.current_head
 
     def commit_tree(self, commit):
         self.guard()
@@ -134,6 +135,9 @@ class FakeGroupedMedia(GroupedMedia):
 
             return {"sha": TREE, "truncated": False}
 
+        if method == "GET" and path == "commits/" + COMMIT:
+            return {"sha": COMMIT, "tree": {"sha": TREE}, "parents": [{"sha": HEAD}]}
+
         if method == "POST" and path == "commits":
             assert payload["parents"] == [HEAD]
             assert payload["tree"] == TREE
@@ -147,6 +151,7 @@ class FakeGroupedMedia(GroupedMedia):
         if method == "PATCH":
             assert payload == {"sha": COMMIT, "force": False}
 
+            self.current_head = COMMIT
             return {"object": {"sha": COMMIT}}
 
         raise AssertionError((method, path))
@@ -209,6 +214,105 @@ class GroupedMediaTests(unittest.TestCase):
             sum(method == "PATCH" for method, _, _ in publisher.calls),
             1,
         )
+
+    def test_resume_failed_patch_without_blob_or_commit_upload(self):
+        descriptors, payloads = images(3)
+        publisher = self.publisher()
+        original = publisher.call
+        def fail(method, path, expected, payload=None):
+            if method == "PATCH":
+                raise OSError("HTTP 422")
+            return original(method, path, expected, payload)
+        publisher.call = fail
+        loader = lambda image: payloads[image["sha256"]]
+        with self.assertRaises(OSError):
+            publisher.publish(descriptors, loader)
+        publisher.call = original
+        publisher.calls.clear()
+        result = publisher.publish(descriptors, loader)
+        self.assertEqual(result["commits"], 1)
+        self.assertFalse(any(m == "POST" for m, _, _ in publisher.calls))
+        self.assertEqual(publisher.current_head, COMMIT)
+
+    def test_missing_checkpoint_tree_recreated(self):
+        from lib.gaming_github_batch import MissingGitObject
+        descriptors, payloads = images(1)
+        publisher = self.publisher()
+        original = publisher.call
+        def fail(method, path, expected, payload=None):
+            if method == "PATCH":
+                raise OSError("HTTP 422")
+            return original(method, path, expected, payload)
+        publisher.call = fail
+        loader = lambda image: payloads[image["sha256"]]
+        with self.assertRaises(OSError):
+            publisher.publish(descriptors, loader)
+        publisher.call = original
+        snapshot = publisher.media_snapshot
+        missing = [True]
+        def recover(root):
+            if root == TREE and missing[0]:
+                missing[0] = False
+                raise MissingGitObject(root)
+            return snapshot(root)
+        publisher.media_snapshot = recover
+        publisher.transport.request.return_value = (200, next(iter(payloads.values())))
+        publisher.calls.clear()
+        self.assertEqual(publisher.publish(descriptors, loader)["commits"], 1)
+        self.assertEqual([p for m, p, _ in publisher.calls if m == "POST"], ["trees", "commits"])
+
+    def test_obsolete_checkpoint_retired_without_blob_receipts(self):
+        publisher = self.publisher()
+        recovery = publisher.recovery
+        recovery.prepare()
+        identity = {"schema": 1, "branch": publisher.transport.branch,
+                    "head": "f" * 40, "root": ROOT,
+                    "changes": "1" * 64, "message": "old"}
+        path = recovery.directory / ("transaction-" + c.digest(c.encode(identity)) + ".json")
+        recovery.record(path, {"identity": identity, "tree": TREE, "commit": COMMIT})
+        blob = recovery.directory / ("2" * 64 + ".json")
+        recovery.record(blob, {"keep": True})
+        publisher.retire_obsolete_transactions(HEAD)
+        self.assertFalse(path.exists())
+        self.assertTrue(blob.exists())
+
+    def test_missing_checkpoint_commit_recreated(self):
+        from lib.gaming_github_batch import MissingGitObject
+        descriptors, payloads = images(1)
+        publisher = self.publisher()
+        original = publisher.call
+        def fail(method, path, expected, payload=None):
+            if method == "PATCH":
+                raise OSError("HTTP 422")
+            return original(method, path, expected, payload)
+        publisher.call = fail
+        loader = lambda image: payloads[image["sha256"]]
+        with self.assertRaises(OSError):
+            publisher.publish(descriptors, loader)
+        missing = [True]
+        def recover(method, path, expected, payload=None):
+            if method == "GET" and path == "commits/" + COMMIT and missing[0]:
+                missing[0] = False
+                raise MissingGitObject(path)
+            return original(method, path, expected, payload)
+        publisher.call = recover
+        publisher.calls.clear()
+        self.assertEqual(publisher.publish(descriptors, loader)["commits"], 1)
+        self.assertEqual([p for m, p, _ in publisher.calls if m == "POST"], ["commits"])
+
+    def test_lost_patch_response_reconciled(self):
+        descriptors, payloads = images(1)
+        publisher = self.publisher()
+        original = publisher.call
+        def lost(method, path, expected, payload=None):
+            result = original(method, path, expected, payload)
+            if method == "PATCH":
+                raise OSError("lost response")
+            return result
+        publisher.call = lost
+        result = publisher.publish(descriptors, lambda d: payloads[d["sha256"]])
+        self.assertEqual(result["commits"], 1)
+        self.assertEqual(publisher.current_head, COMMIT)
 
     def test_existing_images_zero_writes(self):
         descriptors, payloads = images(20)

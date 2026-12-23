@@ -12,13 +12,14 @@ import time
 import urllib.error
 import urllib.request
 
+from .cloud_version_routes import GAMING_ACTIVE_BRANCH
 from . import gaming_slot3_delivery as delivery, gaming_storage, quiesce
 from . import rclone_token_policy as policy
 from . import rclone_two_mount_journal as journal
 from .gaming_slot3_runtime import PROFILE, MAX_CONF, READER
 from .rclone_runtime_update import ROOT, read_flag, trusted
 
-BRANCH = "lab/gaming-catalog-v2"
+BRANCH = GAMING_ACTIVE_BRANCH
 KIND = "slot3-unified/1"
 LIMIT = 2 * delivery.MAX_ENVELOPE
 PORT = 47836

@@ -23,6 +23,7 @@ from lib import log_utils
 from lib import device_utils
 from lib import crypto_utils
 from lib import catalog_safety
+from lib import github_write_coordinator as coordinator
 
 # ------------------------------
 # Config (preferente: constants.py)
@@ -94,17 +95,19 @@ def _req(method, url, token, payload=None, timeout=30):
             headers["Content-Type"] = "application/json"
 
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=float(timeout)) as r:
-            raw = r.read() or b""
-            body = raw.decode("utf-8", "replace")
-            status = getattr(r, "status", None)
-            if status is None:
-                # algunos urllib devuelven code() en vez de status
-                try:
-                    status = int(r.getcode())
-                except Exception:
-                    status = None
-            return status, body
+        branch = payload.get("branch") if isinstance(payload, dict) else BRANCH
+        with coordinator.mutation(method, OWNER + "/" + REPO, branch):
+            with urllib.request.urlopen(req, timeout=float(timeout)) as r:
+                raw = r.read() or b""
+                body = raw.decode("utf-8", "replace")
+                status = getattr(r, "status", None)
+                if status is None:
+                    # algunos urllib devuelven code() en vez de status
+                    try:
+                        status = int(r.getcode())
+                    except Exception:
+                        status = None
+                return status, body
 
     except urllib.error.HTTPError as e:
         try:

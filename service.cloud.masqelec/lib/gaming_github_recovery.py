@@ -8,6 +8,7 @@ import stat
 import tempfile
 from pathlib import Path
 
+from .cloud_version_routes import GAMING_ACTIVE_BRANCH
 from . import gaming_catalog as c
 
 
@@ -22,7 +23,7 @@ API = (
     "masQelec/cloud.masqelec/git/"
 )
 
-BRANCH = "lab/gaming-catalog-v2"
+BRANCH = GAMING_ACTIVE_BRANCH
 RAW = "application/vnd.github.raw+json"
 MAX_OBJECT = 8 * 1024**2
 

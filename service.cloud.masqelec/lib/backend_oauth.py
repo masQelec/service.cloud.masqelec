@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 from functools import partial
 
+from . import github_write_coordinator as coordinator
 from . import cloud_version_routes as routes, constants, persistent_scheduler
 from . import rclone_runtime_update as runtime, quiesce
 from . import rclone_two_mount_rollout as rollout
@@ -80,9 +81,12 @@ def request_factory(allowed):
             headers["Content-Type"] = "application/json"
         message = urllib.request.Request(url, data=raw, headers=headers, method=method)
         try:
-            with opener.open(message, timeout=15) as result:
-                data = result.read(LIMIT + 1)
-                return (result.status, data) if len(data) <= LIMIT else (None, None)
+            with coordinator.mutation(method, "masQelec/cloud.masqelec", branch):
+                if allowed() is not True:
+                    raise PermissionError("OAuth maintenance deferred")
+                with opener.open(message, timeout=15) as result:
+                    data = result.read(LIMIT + 1)
+                    return (result.status, data) if len(data) <= LIMIT else (None, None)
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()

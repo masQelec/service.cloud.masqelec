@@ -7,6 +7,10 @@ La selección de rama no autoriza operaciones remotas.
 
 CLOUD_OWNER = "masQelec"
 CLOUD_REPO = "cloud.masqelec"
+GAMING_LAB_BRANCH = "lab/gaming-catalog-v2"
+GAMING_PRODUCTION_BRANCH = "21"
+# Production migration requires explicit release authorization.
+GAMING_ACTIVE_BRANCH = GAMING_LAB_BRANCH
 
 # Ramas de distribución validadas para operaciones rclone.
 # Ampliar únicamente después de superar las pruebas.
