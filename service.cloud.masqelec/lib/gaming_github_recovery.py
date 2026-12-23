@@ -188,6 +188,8 @@ class BlobRecovery:
                 raise ValueError("Git recovery receipt conflict")
 
             if self.probe(publisher, raw, expected):
+                if hasattr(publisher, "record_transfer"):
+                    publisher.record_transfer("recovered")
                 return expected
 
         else:
@@ -195,6 +197,8 @@ class BlobRecovery:
 
             if self.probe_existing:
                 if self.probe(publisher, raw, expected):
+                    if hasattr(publisher, "record_transfer"):
+                        publisher.record_transfer("recovered")
                     publisher.log(
                         "[EDITORIAL] Recovered existing Git blob: "
                         + expected
@@ -213,6 +217,9 @@ class BlobRecovery:
 
         if result.get("sha") != expected:
             raise ValueError("Git blob integrity mismatch")
+
+        if hasattr(publisher, "record_transfer"):
+            publisher.record_transfer("uploaded")
 
         return expected
 

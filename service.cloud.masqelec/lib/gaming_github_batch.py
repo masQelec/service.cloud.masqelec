@@ -1,6 +1,7 @@
 """Bounded-memory, immutable Gaming media publication via Git Data API."""
 
 import hashlib
+import base64
 import time
 import re
 from urllib.parse import quote
@@ -33,6 +34,16 @@ def checked_sha(value):
     return value
 
 
+class InvalidTreeBlob(OSError):
+    """GitHub rejected a specific blob during tree creation."""
+
+    def __init__(self, sha):
+        self.sha = checked_sha(sha)
+        super().__init__(
+            "Git tree rejected blob: " + self.sha
+        )
+
+
 class GroupedMedia:
     def __init__(self, transport, guard=lambda: None, log=print):
         if not transport.publish_authorized:
@@ -45,6 +56,11 @@ class GroupedMedia:
         self.guard = guard
         self.log = log
         self.pending_receipts = {}
+        self.transfer_counts = {
+            "recovered": 0,
+            "uploaded": 0,
+            "repaired": 0,
+        }
         self.recovery = getattr(
             transport, "blob_recovery", None
         )
@@ -52,6 +68,11 @@ class GroupedMedia:
             raise RuntimeError(
                 "Persistent Gaming blob recovery required"
             )
+
+    def record_transfer(self, kind):
+        if kind not in self.transfer_counts:
+            raise ValueError("Unknown Git transfer kind")
+        self.transfer_counts[kind] += 1
 
     def remember_receipt(self, raw, expected):
         if self.recovery is not None:
@@ -96,6 +117,26 @@ class GroupedMedia:
         )
 
         if status not in expected:
+            if (
+                status == 422
+                and method == "POST"
+                and path == "trees"
+                and type(raw) is bytes
+                and len(raw) <= 8192
+            ):
+                try:
+                    error = c.decode(raw)
+                except (ValueError, TypeError):
+                    error = None
+
+                if (
+                    type(error) is dict
+                    and set(error) == {"invalid_blob"}
+                ):
+                    raise InvalidTreeBlob(
+                        error["invalid_blob"]
+                    )
+
             raise OSError(
                 "Gaming Git Data API: "
                 + method + " HTTP " + str(status)
@@ -106,6 +147,91 @@ class GroupedMedia:
             raise ValueError("Invalid Git Data response size")
 
         return c.decode(raw)
+
+    def create_tree(self, root, changes, loader):
+        """Repair only explicitly rejected immutable blobs."""
+
+        by_sha = {}
+
+        for item in changes:
+            expected = checked_sha(item["sha"])
+            by_sha.setdefault(expected, item)
+
+        repaired = set()
+
+        payload = {
+            "base_tree": checked_sha(root),
+            "tree": changes,
+        }
+
+        while True:
+            self.guard()
+
+            try:
+                result = self.call(
+                    "POST", "trees", (201,), payload
+                )
+
+            except InvalidTreeBlob as error:
+                rejected = error.sha
+
+            else:
+                self.log(
+                    "[EDITORIAL] Tree recovery complete: repaired="
+                    + str(len(repaired))
+                )
+
+                return result
+
+            if rejected not in by_sha:
+                raise ValueError(
+                    "Rejected blob outside current transaction"
+                )
+
+            if rejected in repaired:
+                raise OSError(
+                    "Git tree rejected an already repaired blob"
+                )
+
+            self.guard()
+
+            item = by_sha[rejected]
+            content = loader(item["path"])
+
+            if (
+                type(content) is not bytes
+                or not 0 < len(content) <= 8 * 1024**2
+                or git_blob_sha(content) != rejected
+            ):
+                raise ValueError(
+                    "Rejected blob local integrity mismatch"
+                )
+
+            self.log(
+                "[EDITORIAL] Repairing rejected Git blob: "
+                + rejected
+            )
+
+            result = self.call(
+                "POST", "blobs", (201,),
+                {
+                    "content": base64.b64encode(
+                        content
+                    ).decode("ascii"),
+                    "encoding": "base64",
+                },
+            )
+
+            if result.get("sha") != rejected:
+                raise ValueError(
+                    "Repaired Git blob SHA mismatch"
+                )
+
+            self.guard()
+
+            repaired.add(rejected)
+            self.record_transfer("repaired")
+            del content
 
     def head(self):
         path = "ref/heads/" + quote(
@@ -369,7 +495,11 @@ class GroupedMedia:
                     "[EDITORIAL] Progreso "
                     + str(done) + "/" + str(total)
                     + " existentes=" + str(existing)
-                    + " transferidas=" + str(uploaded)
+                    + " pendientes_commit=" + str(uploaded)
+                    + " recuperadas="
+                    + str(self.transfer_counts["recovered"])
+                    + " transferidas="
+                    + str(self.transfer_counts["uploaded"])
                 )
 
         self.guard()
@@ -387,9 +517,23 @@ class GroupedMedia:
                 "commits": 0,
             }
 
-        result = self.call(
-            "POST", "trees", (201,),
-            {"base_tree": root, "tree": changes},
+        def reload_media(path):
+            match = MEDIA.fullmatch(path)
+
+            if match is None:
+                raise ValueError("Invalid repair media path")
+
+            descriptor = descriptors[match.group(2)]
+
+            if c.media_path(descriptor) != path:
+                raise ValueError("Repair media path mismatch")
+
+            return c.check_media(
+                loader(descriptor), descriptor
+            )
+
+        result = self.create_tree(
+            root, changes, reload_media
         )
 
         tree_sha = checked_sha(result["sha"])
@@ -475,6 +619,12 @@ class GroupedMedia:
             "[EDITORIAL] Commit agrupado publicado: "
             + commit_sha
             + " imágenes=" + str(uploaded)
+            + " recuperadas="
+            + str(self.transfer_counts["recovered"])
+            + " transferidas="
+            + str(self.transfer_counts["uploaded"])
+            + " reparadas="
+            + str(self.transfer_counts["repaired"])
             + " elapsed=" + str(
                 round(time.monotonic() - started, 2)
             ) + "s"
@@ -567,9 +717,8 @@ class GroupedNavigation(GroupedMedia):
             self.log("[EDITORIAL] Navigation objects already present")
             return 0
 
-        result = self.call(
-            "POST", "trees", (201,),
-            {"base_tree": root, "tree": changes},
+        result = self.create_tree(
+            root, changes, lambda path: objects[path]
         )
 
         tree_sha = checked_sha(result["sha"])

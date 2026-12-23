@@ -190,7 +190,21 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
             retry = error.headers.get("Retry-After", "")
             remaining = error.headers.get("X-RateLimit-Remaining", "")
             reset = error.headers.get("X-RateLimit-Reset", "")
-            error.close()
+            try:
+                error_body = error.read(8193)
+            finally:
+                error.close()
+
+            operation = (
+                endpoint.split("/", 1)[0]
+                if git_data else "contents"
+            )
+
+            print(
+                f"[GITHUB] operation={operation}; "
+                f"method={method}; status={status}",
+                flush=True,
+            )
 
             if backoff is not None:
                 backoff.observe(
@@ -204,6 +218,30 @@ def https_contents_request(*, read_token=None, publish_token=None, timeout=15):
                 f"retry_after={retry}; remaining={remaining}",
                 flush=True,
             )
+            if (
+                status == 422
+                and git_data
+                and method == "POST"
+                and endpoint == "trees"
+                and len(error_body) <= 8192
+            ):
+                try:
+                    document = decode(error_body)
+                    message = document.get("message", "")
+
+                    match = re.fullmatch(
+                        r"tree\.sha ([a-f0-9]{40}) is not a valid blob",
+                        message,
+                    )
+
+                    if match:
+                        return status, encode({
+                            "invalid_blob": match.group(1),
+                        })
+
+                except (ValueError, TypeError, AttributeError):
+                    pass
+
             return status, b""
         except (OSError, ValueError) as error:
             raise OSError(
