@@ -237,7 +237,7 @@ class Daemon:
                 and self.catalog is not None and self.catalog_job is None
                 and time.monotonic() >= self.catalog_due):
             self.catalog_due = time.monotonic() + 15
-            action = self.catalog.tick
+            action = self.catalog_tick
             if self.catalog_pool is None:
                 action(self.schedule, offline=status["offline"] is True)
             else:
@@ -251,6 +251,16 @@ class Daemon:
             network = "sin conexión" if summary[1] else "con conexión"
             self.log(f"Cloud: {mode}; {network}; montajes {mounts}.")
             self.last = summary
+
+    def catalog_tick(self, schedule, *, offline):
+        """Reuse the IPC authenticated snapshot in the catalog worker."""
+        cache = getattr(self.ipc, "cache", None)
+        if cache is None:
+            return self.catalog.tick(schedule, offline=offline)
+
+        from .gaming_snapshot_cache import using
+        with using(cache):
+            return self.catalog.tick(schedule, offline=offline)
 
     def report_runtime_metrics(self):
         now = time.monotonic()

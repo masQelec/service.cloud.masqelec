@@ -1,7 +1,9 @@
 """One authenticated navigation snapshot per native backend.
 
-Only IPC handlers opt in. Normal publication, CLI and signature validation
-retain the original disk path. Files are atomically replaced by Store.activate.
+Native IPC and catalog maintenance share one authenticated snapshot.
+Standalone CLI and explicit uncached verification retain the disk path.
+Files are atomically replaced by Store.activate. Cached documents must be
+treated as read-only by consumers.
 """
 from contextlib import contextmanager
 import os

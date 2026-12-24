@@ -752,8 +752,14 @@ class Store:
                 for identity, row in data["games"].items():
                     prior = old_data["games"].get(identity)
                     if prior and row.get("resource_revision") and row["resource_revision"] == prior.get("resource_revision"):
-                        for key in ("title", "description", "images"):
+                        for key in ("title", "description"):
                             row[key] = prior[key]
+                        # Never share mutable image descriptors with an
+                        # authenticated snapshot used by other workers.
+                        row["images"] = {
+                            label: dict(image)
+                            for label, image in prior["images"].items()
+                        }
                         row.update(editorial_fields(prior))
             results = None
             editorial_rejected = False
