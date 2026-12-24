@@ -1,4 +1,6 @@
 """Existing catalogue workers driven by the native Cloud scheduler."""
+import time
+
 from . import quiesce
 
 
@@ -7,6 +9,7 @@ class CatalogMaintenance:
         self.profile = profile
         self.stopping = stopping
         self.log = log
+        self._next_pin_reconcile = 0.0
 
     def recover_media_pins(self):
         from . import gaming_navigation
@@ -16,13 +19,21 @@ class CatalogMaintenance:
         if not directory.exists():
             return
 
+        pending = (directory / "view-pending.json").exists()
+        if not pending and time.monotonic() < self._next_pin_reconcile:
+            return
+
         try:
             store = gaming_navigation.Store(self.profile)
 
-            if (store.directory / "view-pending.json").exists():
+            if pending:
                 store.recover_activation()
 
+            if time.monotonic() < self._next_pin_reconcile:
+                return
+
             retired = store.media_pins().reconcile()
+            self._next_pin_reconcile = time.monotonic() + 60
 
             if retired:
                 self.log(

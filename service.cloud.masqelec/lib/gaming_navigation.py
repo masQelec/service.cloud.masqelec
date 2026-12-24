@@ -1,4 +1,5 @@
 """Descriptive, locally browsable GamingCloud view with no execution authority."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
 from datetime import date
@@ -460,10 +461,31 @@ class Store:
     def media_pins(self):
         return gaming_media_pins.Pins(self.directory)
 
-    def activate(self, m, indexed, resolver, binding):
+    @contextmanager
+    def activation_lock(self, guard=lambda: None):
+        # Retry acquisition only: never replay a partially executed write.
+        deadline = time.monotonic() + 10
+        while True:
+            guard()
+            lock = self.media_pins().lock()
+            try:
+                lock.__enter__()
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Deferred("gaming_navigation_activation_busy")
+                time.sleep(0.05)
+                continue
+            break
+        try:
+            yield
+        finally:
+            lock.__exit__(None, None, None)
+
+    def activate(self, m, indexed, resolver, binding, *, guard=lambda: None):
         from .rclone_two_mount_journal import _sync
 
-        with self.media_pins().lock():
+        with self.activation_lock(guard):
+            guard()
             self._recover_activation_locked()
             self.check_floor(m)
             authenticate_binding(m, resolver, binding)
@@ -577,7 +599,22 @@ class Store:
         if self.media_ready(data):
             return
 
+        # Reuse only identities from the authenticated active generation.
+        previous_items, previous_receipt = {}, {}
+        try:
+            previous = self.read()
+            if previous and "binding" in previous and "resolver" in previous:
+                previous_items = gaming_media_store.descriptors(previous["index"])
+                candidate = c.decode(gaming_media_store.read_private_document(
+                    self.media_receipt_path(previous["index"]), 2 * LIMIT,
+                ))
+                if isinstance(candidate, dict) and candidate.keys() == previous_items.keys():
+                    previous_receipt = candidate
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+
         receipt = {}
+        reused = 0
         local_count = 0
         remote_count = 0
 
@@ -604,6 +641,19 @@ class Store:
         for digest, image in items.items():
             guard()
 
+            if previous_items.get(digest) == image and digest in previous_receipt:
+                try:
+                    observed = gaming_media_store.identity(
+                        gaming_media_store.object_path(objects, digest), image,
+                    )
+                except (OSError, ValueError):
+                    pass
+                else:
+                    if observed == previous_receipt[digest]:
+                        receipt[digest] = observed
+                        reused += 1
+                        continue
+
             path = gaming_media_store.ensure(
                 objects,
                 image,
@@ -624,7 +674,7 @@ class Store:
         print(
             "[EDITORIAL] Persistent media ready: "
             f"objects={len(receipt)} "
-            f"local={local_count} remote={remote_count}",
+            f"local={local_count} remote={remote_count} reused={reused}",
             flush=True,
         )
 
@@ -672,10 +722,29 @@ class Store:
                 self.check_floor(old)
             elif self.revision_floor():
                 raise ValueError("Gaming navigation manifest disappeared")
-            old_data = complete(transport, old) if old else None
+            # Reuse only an authenticated local view matching the remote manifest.
+            # Editorial transactions retain independent remote verification.
+            old_data = None
+            cached = None
+            if old and batch is None:
+                try:
+                    cached = self.read()
+                except (ValueError, OSError, KeyError, TypeError):
+                    cached = None
+                if cached and cached["manifest"] == old and "binding" in cached:
+                    old_data = cached["index"]
+            if old and old_data is None:
+                old_data = complete(transport, old)
+            remote_resolver = remote_binding = None
             if editorial_mode and old:
-                resolver = validate_resolver(old, old_data, c.decode(c.fetch(transport, resolver_path(old), LIMIT)))
-                authenticate_binding(old, resolver, c.decode(c.fetch(transport, binding_path(old), 4096)))
+                if cached and cached["manifest"] == old and "binding" in cached:
+                    remote_resolver = cached["resolver"]
+                    remote_binding = cached["binding"]
+                else:
+                    resolver = validate_resolver(old, old_data, c.decode(c.fetch(transport, resolver_path(old), LIMIT)))
+                    remote_binding = c.decode(c.fetch(transport, binding_path(old), 4096))
+                    authenticate_binding(old, resolver, remote_binding)
+                    remote_resolver = resolver
                 known_generations = editorial_v2.history(self.directory, old["generation"])
             else:
                 known_generations = editorial_v2.history(self.directory) if editorial_mode else frozenset()
@@ -743,7 +812,9 @@ class Store:
                         raise Deferred("gaming_editorial_publication_changed")
                     resolver = validate_resolver(m, data, c.decode(c.fetch(transport, resolver_path(m), LIMIT)))
                     authenticate_binding(m, resolver, c.decode(c.fetch(transport, binding_path(m), 4096)))
-                    view = self.read()
+                    with self.activation_lock(guard):
+                        self._recover_activation_locked()
+                        view = self._read_uncached()
                     if not view or view["manifest"] != m or view["index"] != data or "binding" not in view:
                         raise Deferred("gaming_editorial_local_activation_pending")
                     batch.acknowledge(view, results)
@@ -760,10 +831,15 @@ class Store:
                 self.images(data, transport, batch=batch, guard=guard)
                 guard()
                 resolver = validate_resolver(old, data, resolver_object(old, paths))
-                binding = sign_binding(old, resolver, self.directory)
-                transport.put_immutable(resolver_path(old), c.encode(resolver))
-                transport.put_immutable(binding_path(old), c.encode(binding))
-                self.activate(old, data, resolver, binding)
+                if remote_resolver is not None:
+                    if resolver != remote_resolver:
+                        raise ValueError("Published Gaming resolver differs")
+                    binding = remote_binding
+                else:
+                    binding = sign_binding(old, resolver, self.directory)
+                    transport.put_immutable(resolver_path(old), c.encode(resolver))
+                    transport.put_immutable(binding_path(old), c.encode(binding))
+                self.activate(old, data, resolver, binding, guard=guard)
                 return finish("UNCHANGED", old)
             if old_data:
                 removed = old_data["games"].keys() - data["games"].keys()
@@ -814,7 +890,7 @@ class Store:
             if not transport.compare_and_swap(MANIFEST, previous, c.encode(m)):
                 raise Deferred("gaming_navigation_publisher_conflict")
             guard()
-            self.activate(m, data, resolver, binding)
+            self.activate(m, data, resolver, binding, guard=guard)
             (self.directory / "removal").unlink(missing_ok=True)
             return finish("PUBLISHED", m)
 
@@ -868,7 +944,7 @@ def tick(schedule, role, profile, online, stopping):
         )
         if token:
             from .gaming_github_recovery import BlobRecovery
-            remote.blob_recovery = BlobRecovery(probe_existing=True)
+            remote.blob_recovery = BlobRecovery(probe_existing=False)
         return remote
 
     def action(publish):

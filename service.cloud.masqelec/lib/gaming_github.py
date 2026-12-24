@@ -87,7 +87,7 @@ class GamingGitHub:
         from .gaming_github_batch import GroupedMedia
         if getattr(self, "blob_recovery", None) is None:
             from .gaming_github_recovery import BlobRecovery
-            self.blob_recovery = BlobRecovery(probe_existing=True)
+            self.blob_recovery = BlobRecovery(probe_existing=False)
         return GroupedMedia(
             self, guard, log=lambda message: print(message, flush=True)
         ).publish(descriptors, loader)
@@ -96,7 +96,7 @@ class GamingGitHub:
         from .gaming_github_batch import GroupedNavigation
         if getattr(self, "blob_recovery", None) is None:
             from .gaming_github_recovery import BlobRecovery
-            self.blob_recovery = BlobRecovery(probe_existing=True)
+            self.blob_recovery = BlobRecovery(probe_existing=False)
         return GroupedNavigation(
             self, guard, log=lambda message: print(message, flush=True)
         ).publish(objects)
@@ -287,6 +287,6 @@ def lab_transport(*, read_token=None, publish_token=None):
 
     if publish_token:
         from .gaming_github_recovery import BlobRecovery
-        client.blob_recovery = BlobRecovery(probe_existing=True)
+        client.blob_recovery = BlobRecovery(probe_existing=False)
 
     return client
