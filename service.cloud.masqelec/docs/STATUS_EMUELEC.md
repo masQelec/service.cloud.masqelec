@@ -1,5 +1,18 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R19 · recuperación histórica RC17 / EmuELEC 1.0.15
+
+Contrato bilateral aceptado: [historical-recovery/1](gaming-mixed/HISTORICAL_RECOVERY_V1.md)
+sobre gaming-mixed/1. Incidencia física en MASTER NG RC16 + EmuELEC 1.0.14:
+journal de reserva USB de un boot previo; Cloud NORMAL sin sesión principal,
+reconcile ordinario no acredita ausencia. RC17 añade verificación de
+ausencia no destructiva, explícitamente negociada, solo en Direct, sin
+sesión GAMING nueva. Se conserva el journal ante toda incertidumbre.
+RC17 preparado sobre RC16 71e803226f64b998de9d161d9b25a60d2ace7236;
+instalación y homologación física conjunta todavía pendientes.
+CLIENT_ROLLOUT=NOT_AUTHORIZED.
+
+
 ## Decisión vigente 2026-12-20 · scraping y USB
 
 Esta sección prevalece sobre decisiones históricas incompatibles de este documento.

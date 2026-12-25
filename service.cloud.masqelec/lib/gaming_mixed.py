@@ -21,6 +21,7 @@ from .gaming_verifier import LaunchBudget, launch_resource_ids, prepare_catalog_
 from .rclone_two_mount_journal import _private_dir
 
 VERSION = "gaming-mixed/1"
+HISTORICAL_RECOVERY = "historical-recovery/1"
 VIEW = gaming.MIXED_VIEW
 GAME = gaming.MIXED_GAME
 UNIT = "masqelec-retro-game.service"
@@ -608,6 +609,21 @@ def validate(request):
     if not isinstance(request, dict) or request.get("version") != VERSION:
         raise ValueError("Invalid protocol")
     op = request.get("operation")
+    if request.get("extensions") == [HISTORICAL_RECOVERY]:
+        if op == "capabilities" and set(request) == {"version", "operation", "extensions"}:
+            return
+        if op != "reconcile" or set(request) != {
+                "version", "operation", "extensions", "boot", "historical_boot", "session", "reservation"}:
+            raise ValueError("Invalid historical recovery operation")
+        try:
+            if not gaming.uuid_text(request["historical_boot"]):
+                raise ValueError("Invalid historical boot")
+        except ValueError as error:
+            raise Denied("HISTORICAL_BOOT_INVALID") from error
+        for key in ("boot", "session", "reservation"):
+            if not gaming.uuid_text(request[key]):
+                raise ValueError("Invalid historical recovery identity")
+        return
     extended = "extensions" in request
     if extended and (op not in ("capabilities", "open", "view") or request["extensions"] not in ([content.CAPABILITY], ["direct-content/1"])):
         raise ValueError("Invalid Gaming extensions")
@@ -682,6 +698,17 @@ def refresh(schedule, *, stopping, link_available, role="MASTER", request_factor
 def command(request, mixed):
     validate(request)
     op = request["operation"]
+    if request.get("extensions") == [HISTORICAL_RECOVERY]:
+        from .gaming_remote_direct import Direct
+        if not isinstance(mixed, Direct):
+            raise Denied("EXTENSION_UNSUPPORTED")
+        if op == "capabilities":
+            return {"result": "OK", "gaming": 1, "capabilities": [VERSION],
+                    "preparation": ["REMOTE_READ"], "extensions": [HISTORICAL_RECOVERY]}
+        if request["boot"] != mixed.boot:
+            raise Denied("BOOT_MISMATCH")
+        from .gaming_historical_recovery import reconcile
+        return reconcile(mixed, request)
     if op == "capabilities" and mixed is not None and mixed.source is None:
         response = {"result": "OK", "gaming": 1, "capabilities": [VERSION], "preparation": ["REMOTE_READ"]}
         if request.get("extensions") == ["direct-content/1"]:

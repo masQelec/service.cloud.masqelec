@@ -46,6 +46,55 @@ class SystemProjection:
             raise ValueError("Foreign or unsafe Gaming projection")
         return True
 
+    def absent(self, reservation):
+        """Prove no projection for this identity, without stopping anything."""
+        target = self.path(reservation)
+        identity = self.identity(reservation)
+        unit = identity + ".service"
+        group = "/system.slice/" + unit
+
+        def state():
+            result = subprocess.run(
+                [SYSTEMCTL, "show", "--all", "-p", "LoadState", "-p", "ActiveState",
+                 "-p", "MainPID", "-p", "ControlGroup", "-p", "Job", unit],
+                capture_output=True, text=True, timeout=1)
+            fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            if result.returncode and not (result.returncode == 1 and fields.get("LoadState") == "not-found"):
+                raise ValueError("Projection unit state unverified")
+            return fields
+
+        def no_mount():
+            lines = Path("/proc/self/mountinfo").read_text().splitlines()
+            if not lines:
+                raise ValueError("Projection mount inventory unverified")
+            for line in lines:
+                left, sep, right = line.partition(" - ")
+                fields, filesystem = left.split(), right.split()
+                if not sep or len(fields) < 6 or len(filesystem) < 3:
+                    raise ValueError("Projection mount inventory unverified")
+                if (fields[4] == str(target) or fields[4].startswith(str(target) + "/")
+                        or filesystem[1] == identity):
+                    return False
+            return True
+
+        def no_path():
+            for path in (target, self.root / ("projection-fault-" + reservation)):
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                return False
+            return True
+
+        before = state()
+        if (before["LoadState"] not in ("loaded", "not-found")
+                or before["ActiveState"] not in ("inactive", "failed")
+                or before["MainPID"] != "0" or before["Job"] not in gaming.NO_JOB
+                or before["ControlGroup"] not in ("", group)):
+            return False
+        return (no_mount() and no_path() and not gaming._processes((group,))[group]
+                and before == state() and no_mount() and no_path())
+
     def start(self, reservation):
         native = gaming_dependencies.native_library()
         if native is None or not available():
