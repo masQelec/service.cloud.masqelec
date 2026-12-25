@@ -1,7 +1,8 @@
-"""Direct read-only ROM admission; no payload copy or content hash."""
+"""Direct read-only ROM admission, with explicitly negotiated arcade backing."""
 import os
 import re
 from base64 import b64encode
+from contextlib import contextmanager, ExitStack
 import stat
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from . import gaming_navigation as nav, gaming_slot3_runtime as slot
 from . import gaming_mixed as mixed, quiesce as q
 from . import gaming_catalog as catalog, gaming_timing as timing, storage_retry
 from . import gaming_direct_policy as policy, gaming_discs
+from . import gaming_arcade_cache as arcade
 
 # Descriptor-based and executable content needs a separately negotiated policy.
 COMPLEX = frozenset(("cue", "gdi", "m3u", "ccd", "sh", "cia", "wux", "wad", "pak", "love", "p8", "m3u8", "toc", "mds", "hfe", "woz", "nib", "2mg", "mx1", "mx2"))
@@ -45,7 +47,7 @@ class Direct(mixed.Mixed):
         return policy.load(self.profile / nav.DIRECTORY)
 
     def view(self, session, *, create=False, extended=False):
-        if extended not in (False, policy.CAPABILITY):
+        if extended not in (False, policy.CAPABILITY, arcade.PIN_MODE):
             raise mixed.Denied("EXTENSION_UNSUPPORTED")
         rules = self.policy()
         marker = rules["marker"] if extended and rules else None
@@ -109,7 +111,7 @@ class Direct(mixed.Mixed):
         return row
 
     def selected_entry(self, request, doc, pin):
-        if pin.get("extended") != policy.CAPABILITY:
+        if pin.get("extended") not in (policy.CAPABILITY, arcade.PIN_MODE):
             return None
         rules = self.policy()
         if (rules["marker"] if rules else None) != pin.get("policy"):
@@ -213,7 +215,45 @@ class Direct(mixed.Mixed):
             if fd is not None:
                 os.close(fd)
 
-    def content_resources(self, request, pin, *, verify_payload=True, expected=None, doc=None):
+    @contextmanager
+    def remote_stream(self, source, expected_mount_id, expected_identity):
+        """Sequential access through fresh, fenced openat traversal, never a path reopen."""
+        parts = source.relative_to(self.mount).parts
+        if not parts or any(part in (".", "..") for part in parts):
+            raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
+        flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(self.mount, flags)
+        try:
+            device = os.fstat(fd).st_dev
+            if self.mount_id(fd) != expected_mount_id:
+                raise mixed.Denied("MOUNT_CHANGED")
+            for part in parts[:-1]:
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                if os.fstat(fd).st_dev != device or self.mount_id(fd) != expected_mount_id:
+                    raise mixed.Denied("MOUNT_CHANGED")
+            leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                info = os.fstat(leaf)
+                if (not stat.S_ISREG(info.st_mode) or info.st_dev != device
+                        or arcade.stamp(info) != expected_identity or self.mount_id(leaf) != expected_mount_id):
+                    raise mixed.Denied("MOUNT_CHANGED")
+                with os.fdopen(os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                       dir_fd=fd), "rb") as stream:
+                    if (arcade.stamp(os.fstat(stream.fileno())) != expected_identity
+                            or self.mount_id(stream.fileno()) != expected_mount_id):
+                        raise mixed.Denied("MOUNT_CHANGED")
+                    yield stream
+                    if arcade.stamp(os.fstat(stream.fileno())) != expected_identity:
+                        raise mixed.Denied("MOUNT_CHANGED")
+            finally:
+                os.close(leaf)
+        finally:
+            os.close(fd)
+
+    def content_resources(self, request, pin, *, verify_payload=True, expected=None, doc=None,
+                          activity=lambda: None):
         with timing.stage("catalogue"):
             doc = document() if doc is None else doc
             entry = self.selected_entry(request, doc, pin)
@@ -245,11 +285,116 @@ class Direct(mixed.Mixed):
                 if identity[2] != item["bytes"] or policy.revision(path, identity) != item["revision"]:
                     raise mixed.Denied("NAVIGATION_CHANGED")
                 identities.append(identity)
+                activity()
         with timing.stage("receipts_after"):
             if before != self.receipts():
                 raise mixed.Denied("MOUNT_CHANGED")
         digest = catalog.digest(catalog.encode([entry, identities]))
         return entry, digest, before
+
+    def prepare(self, session, request):
+        from . import gaming_arcade_runtime as runtime
+        rid = request["reservation"]
+        # The ordinary path retains its old handler and response shape.
+        with q._lock("admission", mixed.EXCLUSIVE, self.root):
+            view = q.read_state(self.root, mixed.VIEW)
+            old = q.read_state(self.root, mixed.GAME)
+            retired = q.read_state(self.root, "mixed-retired-" + rid)
+            if old and old.get("arcade_cache"):
+                self.interface(session)
+                if not runtime.same(old, request, session, self.boot):
+                    raise mixed.Denied("RESERVATION_ACTIVE")
+                return self.result(runtime.expire(self, old))
+            if retired and retired.get("arcade_cache"):
+                self.interface(session)
+                if not runtime.same(retired, request, session, self.boot):
+                    raise mixed.Denied("RESERVATION_RETIRED")
+                return self.arcade_terminal(retired)
+        if (not view or view.get("extended") != arcade.PIN_MODE
+                or request["system"] not in policy.ARCADE):
+            return super().prepare(session, request)
+        worker = runtime.active()
+        if worker is None:
+            raise mixed.Denied("EXTENSION_UNSUPPORTED")
+        if worker.busy():
+            raise BlockingIOError("Arcade worker busy")
+        # Transfer this flock to the worker before acknowledging PREPARING.
+        with ExitStack() as stack:
+            stack.enter_context(q._lock("mixed-work", mixed.EXCLUSIVE, self.root))
+            with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                self.interface(session)
+                pin = self.pin(session)
+                if pin.get("extended") != arcade.PIN_MODE or pin["generation"] != request["generation"]:
+                    raise mixed.Denied("NAVIGATION_CHANGED")
+                if q.read_state(self.root, mixed.GAME):
+                    raise mixed.Denied("RESERVATION_ACTIVE")
+                if q.read_state(self.root, "mixed-retired-" + rid):
+                    raise mixed.Denied("RESERVATION_RETIRED")
+                if any(path.name.startswith(arcade.LEASE_PREFIX) for path in self.root.iterdir()):
+                    raise mixed.Denied("TECHNICAL_RESOURCES_UNVERIFIED")
+                state = runtime.initial({key: request[key] for key in mixed.FIELDS["prepare"]},
+                                        self.clock())
+                state.update(boot=self.boot, session=session)
+                q.write_state(self.root, mixed.GAME, state)
+            fence = stack.pop_all()
+            try:
+                worker.submit(self, state, pin, fence)
+            except BaseException:
+                # No worker started. Retire under the same reservation fence.
+                try:
+                    with q._lock("admission", mixed.EXCLUSIVE, self.root):
+                        self.retire(state, "FAILED", reason="CACHE_IO_FAILED")
+                finally:
+                    fence.close()
+                raise
+            return self.result(state)
+
+    @staticmethod
+    def arcade_terminal(record):
+        return {key: record[key] for key in ("result", "boot", "session", "reservation",
+                "library", "generation", "system", "game", "reason") if key in record}
+
+    def retire(self, state, result, *, reason=None):
+        if not state.get("arcade_cache"):
+            return super().retire(state, result)
+        if result == "CANCELLED" and state.get("failure_reason"):
+            result, reason = "FAILED", state["failure_reason"]
+        record = {key: state[key] for key in mixed.FIELDS["prepare"]}
+        record.update(boot=self.boot, session=state["session"], result=result, arcade_cache=True)
+        if reason:
+            record["reason"] = reason
+        q.write_state(self.root, "mixed-retired-" + state["reservation"], record)
+        (self.root / mixed.GAME).unlink()
+
+    def arcade_offer(self, state, entry, backing):
+        expected = [item["path"] for item in arcade.selected(entry)]
+        if [item["path"] for item in backing] != expected or not expected:
+            raise mixed.Denied("CACHE_INTEGRITY_FAILED")
+        if arcade.cache_digest(state, backing) != state["cache_digest"]:
+            raise mixed.Denied("CACHE_INTEGRITY_FAILED")
+        local = arcade.Cache(self.profile)
+        objects = {item["path"]: item["backing"] for item in backing}
+        files = []
+        for item in entry["files"]:
+            row = {**item, "strategy": "LOCAL_TECHNICAL" if item["kind"] == "bios" else "REMOTE_READ"}
+            if item["path"] in objects:
+                info = objects[item["path"]]
+                if local.object_info(info["sha256"], item["bytes"]) != info:
+                    raise mixed.Denied("CACHE_INTEGRITY_FAILED")
+                row["backing"] = info
+            files.append(row)
+        return {"source": str(self.mount / entry["files"][0]["path"]), "mode": "DIRECT_CONTENT",
+                "romset": entry["romset"], "files": files, "entrypoint": entry["files"][0]["path"]}
+
+    def arcade_offer_limit(self, state, offer):
+        from . import gaming_ipc
+        # Reserve enough space for every legal request ID, response envelope
+        # and a future monotonic expiration number. Never truncate a closure.
+        response = {"version": mixed.VERSION, **self.result({**state, "state": "OFFERED",
+                    "expires_at": 99999999999999999999}), **offer}
+        envelope = {"transport": gaming_ipc.VERSION, "id": "\x00" * 64, "response": response}
+        if len(gaming_ipc.encode(envelope)) > gaming_ipc.MAX_CONTROL:
+            raise mixed.Denied("RESPONSE_LIMIT")
 
     def _prepare(self, session, request):
         rid = request["reservation"]
@@ -279,7 +424,7 @@ class Direct(mixed.Mixed):
                 q.write_state(self.root, mixed.GAME, state)
         try:
             entry = doc = None
-            if pin.get("extended") == policy.CAPABILITY:
+            if pin.get("extended") in (policy.CAPABILITY, arcade.PIN_MODE):
                 doc = document()
                 entry = self.selected_entry(request, doc, pin)
             if entry is not None:
@@ -313,11 +458,44 @@ class Direct(mixed.Mixed):
         result = super().result(state)
         if state.get("content_set"):
             result.update(content_set=True, content_digest=state["content_digest"])
+        if state.get("arcade_cache"):
+            if state["state"] == "PREPARING":
+                result["progress"] = state["progress"]
+            if "cache_digest" in state:
+                result["cache_digest"] = state["cache_digest"]
         return result
 
     def release_content(self, state):
-        if not state.get("direct"):
+        if state.get("arcade_cache"):
+            arcade.release(self.root, self.profile, state)
+        elif not state.get("direct"):
             super().release_content(state)
+
+    def _control(self, op, session, rid, observed=None, restored=None, offer=None):
+        from . import gaming_arcade_runtime as runtime
+        state = q.read_state(self.root, mixed.GAME)
+        retired = q.read_state(self.root, "mixed-retired-" + rid)
+        if retired and retired.get("arcade_cache") and (not state or state["reservation"] != rid):
+            if (retired["session"], retired["boot"]) != (session, self.boot):
+                raise mixed.Denied("RESERVATION_UNKNOWN")
+            return self.arcade_terminal(retired)
+        if state and state.get("arcade_cache") and (state["session"], state["boot"], state["reservation"]) == (session, self.boot, rid):
+            if op == "status":
+                return self.result(runtime.expire(self, state))
+            if op == "attach":
+                # Consumer verifies whole bytes before starting; Cloud checks
+                # the retained lease and immutable local identities again.
+                backing, sizes = arcade.load_lease(self.root, state)
+                local = arcade.Cache(self.profile)
+                for item in backing:
+                    info = item["backing"]
+                    if local.object_info(info["sha256"], sizes[item["path"]]) != info:
+                        raise mixed.Denied("CACHE_INTEGRITY_FAILED")
+        result = super()._control(op, session, rid, observed, restored, offer)
+        if state and state.get("arcade_cache") and result["result"] in ("CANCELLED", "RELEASED", "FAILED"):
+            record = q.read_state(self.root, "mixed-retired-" + rid)
+            return self.arcade_terminal(record)
+        return result
 
     def control(self, op, session, rid):
         if op != "handoff":
@@ -331,7 +509,7 @@ class Direct(mixed.Mixed):
             if state["state"] != "PREPARED" or self.result(state)["result"] != "PREPARED":
                 raise mixed.Denied("PREPARATION_EXPIRED" if state["state"] == "PREPARED"
                                    else "RESERVATION_NOT_PREPARED")
-            offer = {"source": state["source"]}
+            offer = {} if state.get("arcade_cache") else {"source": state["source"]}
             if state.get("content_set"):
                 entry, digest, _ = self.content_resources(state, self.pin(session),
                     verify_payload=False, expected=state["receipt"])
@@ -341,9 +519,15 @@ class Direct(mixed.Mixed):
                           else "REMOTE_READ"} for item in entry["files"]]
                 offer.update(mode="DIRECT_CONTENT", romset=entry["romset"], files=files,
                              entrypoint=entry["files"][0]["path"])
+                if state.get("arcade_cache"):
+                    backing, sizes = arcade.load_lease(self.root, state)
+                    if sizes != {item["path"]: item["bytes"] for item in arcade.selected(entry)}:
+                        raise mixed.Denied("CACHE_INTEGRITY_FAILED")
+                    offer = self.arcade_offer(state, entry, backing)
+                    self.arcade_offer_limit(state, offer)
             else:
                 pin = self.pin(session)
-                if pin.get("extended") == policy.CAPABILITY:
+                if pin.get("extended") in (policy.CAPABILITY, arcade.PIN_MODE):
                     self.selected_entry(state, document(), pin)
                 else:
                     rules = self.policy()

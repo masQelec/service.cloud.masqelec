@@ -164,6 +164,7 @@ class Dispatcher:
         self.version = version
         self.metrics = Metrics()
         self.cache = None
+        self.arcade_worker = None
         self.role_reader = role_reader
         # Independently bounded lanes: image/view work must not hold launch control.
         self.heavy = threading.BoundedSemaphore(1)
@@ -176,7 +177,7 @@ class Dispatcher:
     def begin_reload(self):
         """Close admission only after all admitted frames finish."""
         with self.reload_lock:
-            if self.reload_closed or self.active_requests:
+            if self.reload_closed or self.active_requests or (self.arcade_worker is not None and self.arcade_worker.busy()):
                 return False
             self.reload_closed = True
             return True
@@ -228,7 +229,8 @@ class Dispatcher:
         if self.cache is None:
             return self.handlers[protocol](req)
         from .gaming_snapshot_cache import using
-        with using(self.cache):
+        from .gaming_arcade_runtime import using as arcade_using
+        with using(self.cache), arcade_using(self.arcade_worker):
             return self.handlers[protocol](req)
 
     def handle(self, obj, negotiated, *, peer=None):
@@ -335,6 +337,8 @@ def native_dispatcher(version):
         "gaming-media-ro/1": gaming_media_pins.handle_request,
     }, version, role_reader=gaming_editorial.role)
     dispatcher.cache = SnapshotCache()
+    from .gaming_arcade_runtime import Worker
+    dispatcher.arcade_worker = Worker()
     return dispatcher
 
 
@@ -413,6 +417,8 @@ def serve(root, version, log=print):
         # Do not release the daemon ownership lock during an in-flight mutation.
         for _, worker_thread in pending:
             worker_thread.join()
+        if dispatcher.arcade_worker is not None:
+            dispatcher.arcade_worker.close()
         if bound:
             path.unlink(missing_ok=True)
         log("Cloud: Gaming IPC metrics " + json.dumps(dispatcher.snapshot(), sort_keys=True))

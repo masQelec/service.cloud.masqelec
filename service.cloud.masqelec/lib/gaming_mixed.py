@@ -625,7 +625,7 @@ def validate(request):
                 raise ValueError("Invalid historical recovery identity")
         return
     extended = "extensions" in request
-    if extended and (op not in ("capabilities", "open", "view") or request["extensions"] not in ([content.CAPABILITY], ["direct-content/1"])):
+    if extended and (op not in ("capabilities", "open", "view") or request["extensions"] not in ([content.CAPABILITY], ["direct-content/1"], ["direct-content/1", "arcade-cache/1"])):
         raise ValueError("Invalid Gaming extensions")
     keys = request.keys() - {"extensions"}
     if op == "capabilities" and keys == {"version", "operation"}:
@@ -709,6 +709,26 @@ def command(request, mixed):
             raise Denied("BOOT_MISMATCH")
         from .gaming_historical_recovery import reconcile
         return reconcile(mixed, request)
+    from . import gaming_arcade_cache as arcade, gaming_arcade_runtime as runtime
+    if request.get("extensions") == arcade.EXTENSIONS:
+        from .gaming_remote_direct import Direct
+        if not isinstance(mixed, Direct) or runtime.active() is None:
+            raise Denied("EXTENSION_UNSUPPORTED")
+        if op == "capabilities":
+            from . import gaming_direct_policy as policy
+            return {"result": "OK", "gaming": 1, "capabilities": [VERSION],
+                    "preparation": ["REMOTE_READ"], "extensions": list(arcade.EXTENSIONS),
+                    "limits": {"resources": policy.MAX_FILES, "technical_bytes": policy.MAX_TECHNICAL,
+                               "descriptor_bytes": policy.MAX_DESCRIPTOR,
+                               "prepare_timeout_seconds": arcade.PREPARE_TIMEOUT,
+                               "prepare_stall_seconds": arcade.STALL_TIMEOUT,
+                               "status_poll_ms": arcade.POLL_MS, "prepared_seconds": arcade.PREPARED_SECONDS},
+                    "cache_root": str(mixed.profile / arcade.DIRECTORY / "objects")}
+        if request["boot"] != mixed.boot:
+            raise Denied("BOOT_MISMATCH")
+        return {"result": "OK", **mixed.view(request["session"], create=op == "open",
+                                            extended=arcade.PIN_MODE),
+                "extensions": list(arcade.EXTENSIONS)}
     if op == "capabilities" and mixed is not None and mixed.source is None:
         response = {"result": "OK", "gaming": 1, "capabilities": [VERSION], "preparation": ["REMOTE_READ"]}
         if request.get("extensions") == ["direct-content/1"]:
@@ -748,11 +768,12 @@ def command(request, mixed):
 
 
 def handle_request(request):
+    from .gaming_arcade_cache import CacheError
     try:
         validate(request)
         boot = gaming.BOOT.read_text().strip()
         result = command(request, configured(boot))
-    except Denied as error:
+    except (Denied, CacheError) as error:
         result = {"result": "BLOCKED", "reason": str(error)}
     except BlockingIOError:
         result = {"result": "BLOCKED", "reason": "BUSY"}

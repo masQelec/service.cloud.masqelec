@@ -1,5 +1,25 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R20 · arcade-cache/1 RC18 / EmuELEC 1.0.16
+
+Contrato R20-E/F aceptado bilateralmente el 25/12/2026:
+[arcade-cache/1](gaming-mixed/ARCADE_CACHE_V1.md). R19 cerrado en MASTER
+NG con RC17 + EmuELEC 1.0.15. El cuello de botella físico arcade es la
+lectura aleatoria de ZIP vía FUSE (3countb.zip: 32 lecturas remotas
+26,186 s; repetición 23,763 s; lectura local 0,005 s; copia secuencial
+7,550 s). No equivalen al tiempo de primer fotograma.
+
+RC18 implementa preparación asíncrona bajo demanda, archivos arcade
+ZIP y dependencias ZIP autorizadas, cache_digest independiente de
+content_digest, pins de reserva y compatibilidad histórica. Se conserva
+la seguridad de los montajes existentes, sin nuevo servicio, FUSE,
+caché de EmuELEC ni cambios de catálogo. Los plazos IPC permanecen
+20 s por operación; el límite total de preparación es 900 s y el
+umbral de inactividad FETCHING 120 s. Validación sintética local y
+regresión Ubuntu obligatoria antes de empaquetar. Homologación física
+conjunta pendiente; CLIENT_ROLLOUT=NOT_AUTHORIZED.
+
+
 ## R19 · recuperación histórica RC17 / EmuELEC 1.0.15
 
 Contrato bilateral aceptado: [historical-recovery/1](gaming-mixed/HISTORICAL_RECOVERY_V1.md)

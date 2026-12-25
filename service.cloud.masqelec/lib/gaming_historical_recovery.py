@@ -135,6 +135,11 @@ def reconcile(controller, request):
             technical = technical_clear(
                 (controller.profile, gaming_local_pilot.PROFILE), ids, stack)
             editorial = editorial_clear(controller.profile, ids, historical, stack)
+            from . import gaming_arcade_cache as arcade
+            try:
+                arcade.historical_clear(controller)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                raise Denied("TECHNICAL_RESOURCES_UNVERIFIED") from error
             try:
                 if not controller.projector.absent(ids[1]):
                     raise Denied("PROJECTION_UNVERIFIED")
@@ -148,6 +153,7 @@ def reconcile(controller, request):
             runtime_clear(controller)
             try:
                 technical()
+                arcade.historical_clear(controller)
             except BlockingIOError:
                 raise
             except (OSError, ValueError, TypeError, KeyError) as error:
