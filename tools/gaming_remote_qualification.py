@@ -83,13 +83,47 @@ def private_config(path):
         parser.read_file(src)
     if parser.defaults() or REMOTE[:-1] not in parser:
         fail("CONFIG_REMOTE_MISSING")
-    section = dict(parser[REMOTE[:-1]])
-    if section.get("type") != "onedrive" or not section.get("drive_id") or not section.get("token"):
+    name = REMOTE[:-1]
+    section = dict(parser[name])
+    chain = {}
+
+    if section.get("type") == "crypt":
+        if (
+            section.get("filename_encryption") != "off"
+            or section.get("directory_name_encryption") != "false"
+            or not section.get("password")
+            or not section.get("password2")
+        ):
+            fail("CRYPT_CONFIGURATION_UNEXPECTED")
+
+        target = section.get("remote", "")
+        backend, separator, subpath = target.partition(":")
+
+        if (
+            not separator
+            or subpath
+            or not backend
+            or backend == name
+            or backend not in parser
+        ):
+            fail("CRYPT_REMOTE_NOT_BOUND")
+
+        chain[name] = section
+        name = backend
+        section = dict(parser[name])
+
+    if (
+        section.get("type") != "onedrive"
+        or not section.get("drive_id")
+        or not section.get("token")
+    ):
         fail("ONEDRIVE_ACCOUNT_NOT_BOUND")
-    # OAuth tokens are expected to renew. All other config fields must remain
-    # identical, including the account/root, and are never disclosed.
+
+    # Exclude renewable OAuth credentials from the identity.
+    # Preserve crypt configuration and underlying drive binding.
     section.pop("token")
-    return fingerprint(section)
+    chain[name] = section
+    return fingerprint(chain)
 
 
 def process_start(pid):
