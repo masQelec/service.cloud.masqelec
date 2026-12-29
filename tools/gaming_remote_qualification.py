@@ -4,6 +4,7 @@ No production import, catalogue publication, firmware or appliance operations.
 """
 import argparse
 import configparser
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -18,7 +19,7 @@ import uuid
 from lib import gaming_navigation as nav
 from lib.gaming_resources import relative_path
 from gaming_import import canonical_root, fail
-from gaming_import_transfer import Rclone, encode, fingerprint, lock, private_dir, record
+from gaming_import_transfer import Rclone, encode, fingerprint, lock, private_dir, record, lease_fds
 
 REMOTE = "users_gaming_1:"
 BINARY = "/usr/bin/rclone"
@@ -197,6 +198,8 @@ def discover(mount=MOUNT):
             if spec is None:
                 continue
             path, mode, cache = spec
+            if readonly and not any(arg in ("--read-only", "--read-only=true") for arg in args):
+                fail("RCLONE_READ_ONLY_FLAG_REQUIRED")
             found.append(Binding(mount, mid, readonly, int(proc.name), process_start(proc.name),
                                  path, private_config(path), mode, cache))
         except (FileNotFoundError, ProcessLookupError, PermissionError):
@@ -251,9 +254,9 @@ class DirectRead(Rclone):
     def command(self, command, *args):
         self.binding.check()
         # Do not let the calling shell inject a new account through RCLONE_*.
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"}
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "TZ": "UTC"}
         result = subprocess.run(self.args(command, *args), stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, env=env, timeout=600)
+                                stderr=subprocess.DEVNULL, env=env, timeout=600, pass_fds=lease_fds())
         if len(result.stdout) > MAX_JSON or result.returncode:
             raise OSError("DIRECT_" + command.upper() + "_FAILED")
         self.binding.check()
@@ -263,6 +266,28 @@ class DirectRead(Rclone):
         if command not in {"lsjson", "about"}:
             fail("DIRECT_READ_ONLY")
         return self.command(command, *args)
+
+    @contextmanager
+    def plaintext(self, relative):
+        relative_path(relative)
+        if (relative.split("/")[0] not in {"roms", "bios"}
+                or any(part.startswith(".") or part.casefold() in nav.REDACTED_DIRS
+                       for part in relative.split("/"))):
+            fail("PAYLOAD_PATH_DENIED")
+        self.binding.check()
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "TZ": "UTC"}
+        child = subprocess.Popen(self.args("cat", self.path(relative)),
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, pass_fds=lease_fds())
+        try:
+            yield child.stdout
+            if child.wait(timeout=90):
+                raise OSError("DIRECT_CAT_FAILED")
+            self.binding.check()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            child.stdout.close()
 
     def digest(self, relative):
         fail("PAYLOAD_READ_NOT_AUTHORIZED")

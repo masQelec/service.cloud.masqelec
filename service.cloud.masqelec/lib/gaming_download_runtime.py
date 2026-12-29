@@ -84,7 +84,7 @@ def configured(root, profile=None):
         raise
 
 
-def receive(gid):
+def receive(gid, *, github=False):
     """Administrative delivery from the fixed private remote, not arbitrary URLs.
 
     Run before pilot activation. The ledger lock prevents concurrent provider
@@ -102,7 +102,14 @@ def receive(gid):
     try:
         if ledger.active() is not None:
             raise ValueError("TRANSFER_ACTIVE")
-        raw = source(ledger, q.ROOT).manifest(gid)
+        if github:
+            from . import gaming_github
+            # Explicit administrative staging only. No new capability or pilot
+            # activation, and no unauthenticated device-side fallback.
+            raw = m.c.fetch(gaming_github.consumer_transport(),
+                            "gaming/download/v1/" + gid + ".json", m.MAX_MANIFEST)
+        else:
+            raw = source(ledger, q.ROOT).manifest(gid)
         verified = m.authenticate(raw, nav.navigation_key())
         m.require(verified.body["game_id"] == gid, "GAME_UNKNOWN")
         store(root).put(verified)
@@ -114,9 +121,10 @@ def receive(gid):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receive", required=True, metavar="GAME_ID")
+    parser.add_argument("--github", action="store_true", help="Receive a signed Ubuntu manifest from Gaming GitHub")
     args = parser.parse_args()
     try:
-        verified = receive(args.receive)
+        verified = receive(args.receive, github=args.github)
     except Exception as exc:
         print("MANIFEST_RECEIVE_BLOCKED=" + type(exc).__name__, file=sys.stderr)
         return 1

@@ -4,6 +4,7 @@ The transport reads and verifies the actual backend, not a FUSE cache.
 No catalogue publication or deletion of original/final files.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import hashlib
 import json
@@ -16,6 +17,14 @@ import tempfile
 
 from gaming_import import (canonical_root, classify, fail, hash_stream, open_source,
                            safe_destination, separate, MAX_FILES)
+
+_lease = ContextVar("gaming_import_lease", default=None)
+
+
+def lease_fds():
+    fd = _lease.get()
+    return () if fd is None else (fd,)
+
 
 SHA = re.compile(r"[0-9a-f]{64}")
 FIELDS = {"schema", "source_root", "mount_root", "platform", "transfer_authorized",
@@ -160,7 +169,11 @@ def lock(state):
         if not stat.S_ISREG(s.st_mode) or s.st_uid != os.geteuid() or s.st_nlink != 1 or stat.S_IMODE(s.st_mode) != 0o600:
             fail("Unsafe import lock")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        token = _lease.set(fd)
+        try:
+            yield
+        finally:
+            _lease.reset(token)
     finally:
         os.close(fd)
 
@@ -200,6 +213,7 @@ def execute(doc, expected_sha, state, remote, *, authorized=False):
         fail("Unsafe state parent")
     private_dir(state)
     with lock(state):
+        remote.verify_binding(mount)
         job = private_dir(state / expected_sha)
         # Save the exact approved plan before moving a single byte.
         plan_path = job / "plan.json"

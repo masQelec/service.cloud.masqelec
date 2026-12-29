@@ -1,0 +1,353 @@
+"""masQelec Gaming Manager: Ubuntu import, incremental editorial and manifest jobs.
+
+No automatic publication or device mutation. Explicit approval for import/sign.
+"""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+
+from lib import gaming_catalog as c, gaming_navigation as nav, gaming_editorial as ed
+from gaming_import import fail, plan, safe_destination, canonical_root
+from gaming_import_transfer import execute, fingerprint, lock, private_dir, record, lease_fds
+from gaming_remote_qualification import (STATE, MOUNT, DirectRead, Probe, discover,
+                                         cache_observation, visible, JOB)
+from gaming_producer import reconcile
+from gaming_ubuntu_stage import GitBaseline, validate_baseline, StageMedia, write_file
+from gaming_ubuntu_download import pinned_public, timestamp
+
+
+def safe_output(path, roots):
+    path = Path(path).absolute()
+    if path.exists() or path.is_symlink() or canonical_root(path.parent) != path.parent:
+        fail("OUTPUT_NOT_NEW")
+    for root in roots:
+        if path.is_relative_to(Path(root).resolve()):
+            fail("OUTPUT_INSIDE_SOURCE")
+    return path
+
+
+def require_readonly(binding):
+    binding.check()
+    if not binding.readonly or binding.cache_mode != "off":
+        fail("MOUNT_MUST_BE_RO_CACHE_OFF")
+    # Old VFS metadata can survive a mount restart. Never proceed on dirt.
+    from dataclasses import replace
+    if (binding.cache_dir / "vfsMeta").exists():
+        state, _ = cache_observation(replace(binding, cache_mode="full"))
+        if state != "NO_DIRTY_METADATA_OBSERVED":
+            fail("OLD_VFS_CACHE_UNVERIFIED")
+
+
+def qualified(binding, job):
+    require_readonly(binding)
+    if not JOB.fullmatch(job or ""):
+        fail("PROBE_ID_REQUIRED")
+    directory = private_dir(STATE / job)
+    info = (directory / "receipt.json").lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+        fail("PROBE_RECEIPT_UNSAFE")
+    receipt = json.loads((directory / "receipt.json").read_bytes())
+    if receipt != {"schema": 1, "id": job, "account": binding.account, "status": "PASS"}:
+        fail("PROBE_RECEIPT_NOT_BOUND")
+    if Probe(DirectRead(binding), job).namespace() is not None:
+        fail("PROBE_NAMESPACE_REAPPEARED")
+
+
+class ImportRemote(DirectRead):
+    """Fixed-account adapter; cooperative lease is held by execute().
+
+    External writers MUST separately be excluded by the operator. Rclone's
+    skip/immutable flags are not distributed conditional writes.
+    """
+    def __init__(self, binding, job, approved, exclusive):
+        super().__init__(binding)
+        self.job = job
+        self.approved = approved
+        if exclusive is not True:
+            fail("EXTERNAL_WRITER_EXCLUSION_REQUIRED")
+        self.allowed = {}
+        for dest in approved:
+            parts = safe_destination(dest)
+            stage = "roms/" + parts[1] + "/.masqelec-import/" + approved[dest][0]
+            stage += "/" + c.digest(dest.encode()) + ".partial"
+            self.allowed[stage] = dest
+
+    def verify_binding(self, mount):
+        if mount != self.binding.mount:
+            fail("PLAN_MOUNT_MISMATCH")
+        qualified(self.binding, self.job)
+
+    def digest(self, relative):
+        if relative not in self.approved and relative not in self.allowed:
+            fail("IMPORT_PATH_DENIED")
+        import hashlib
+        h, size = hashlib.sha256(), 0
+        # The staging namespace is private and can be read only by this
+        # adapter for a plan-derived path; regular reader rejects dot paths.
+        self.binding.check()
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "TZ": "UTC"}
+        child = subprocess.Popen(self.args("cat", self.path(relative)),
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, pass_fds=lease_fds())
+        try:
+            for chunk in iter(lambda: child.stdout.read(1024*1024), b""):
+                size += len(chunk)
+                h.update(chunk)
+            if child.wait(timeout=90):
+                raise OSError("DIRECT_CAT_FAILED")
+            self.binding.check()
+            return size, h.hexdigest()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            child.stdout.close()
+
+    def upload(self, snapshot, staging):
+        if staging not in self.allowed:
+            fail("IMPORT_PATH_DENIED")
+        require_readonly(self.binding)
+        self.command("copyto", snapshot, self.path(staging), "--ignore-existing", "--immutable")
+
+    def promote(self, staging, destination):
+        if self.allowed.get(staging) != destination:
+            fail("IMPORT_PATH_DENIED")
+        require_readonly(self.binding)
+        self.command("moveto", self.path(staging), self.path(destination),
+                     "--ignore-existing", "--immutable")
+
+
+def direct_scan(remote):
+    paths, versions, seen = [], {}, set()
+    for root in sorted(nav.ROOTS):
+        entries = json.loads(remote.run("lsjson", remote.path(root), "-R", "--files-only",
+                                        "--no-mimetype", "--max-depth", "24"))
+        if not isinstance(entries, list):
+            fail("REMOTE_LIST_INVALID")
+        for entry in entries:
+            if (not isinstance(entry, dict) or type(entry.get("Size")) is not int
+                    or entry.get("IsDir") is not False or not isinstance(entry.get("Path"), str)):
+                fail("REMOTE_LIST_INVALID")
+            path = root + "/" + entry["Path"]
+            size = entry["Size"]
+            if not visible(path, size):
+                continue
+            if path.casefold() in seen:
+                fail("REMOTE_CASE_COLLISION")
+            seen.add(path.casefold())
+            paths.append(path)
+            versions[path] = c.digest(c.encode([path, size, timestamp(entry["ModTime"])]))
+            if len(paths) > nav.MAX_ENTRIES * 2:
+                fail("REMOTE_LIST_BUDGET")
+    return nav.index(paths, versions=versions, resolver=True)
+
+
+def identities(data):
+    return {gid: (row["relative_path"], row["resource_revision"])
+            for gid, row in data["games"].items()}
+
+
+def build_candidate(baseline, public, scanner, output, batches=(), *, key_directory=None):
+    old, previous, resolver = validate_baseline(baseline, public)
+    live = scanner()
+    before = identities(live)
+    delta = reconcile(previous, resolver, live)
+    if delta["missing"]:
+        fail("MISSING_GAMES_REQUIRE_REVIEW")
+    indexed, _ = nav.split_index(live)
+    mapping_generation = c.digest(c.encode(indexed))
+    mapping = {"library": nav.LIBRARY, "generation": mapping_generation,
+               "games": {p: {"gc_id": gid, "resource_revision": rev}
+                         for gid, (p, rev) in before.items()}}
+    output.mkdir(mode=0o700, exist_ok=False)
+    write_file(output, "mapping.json", c.encode(mapping))
+    media = StageMedia(baseline, output)
+    counts, seen = Counter(), set()
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        inbox = Path(temp) / "inbox"
+        inbox.mkdir(mode=0o700)
+        (inbox / "generations").mkdir(mode=0o700)
+        for directory in batches:
+            directory = Path(directory)
+            sha = directory.name
+            if not c.SHA.fullmatch(sha) or not directory.is_dir() or directory.is_symlink():
+                fail("BATCH_PATH_INVALID")
+            # No symlink following; Batch.load/read_local rejects such data.
+            for path in directory.rglob("*"):
+                if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                    fail("BATCH_UNSAFE_ENTRY")
+            dest = inbox / "generations" / sha
+            if dest.exists():
+                fail("BATCH_DUPLICATE")
+            shutil.copytree(directory, dest, symlinks=True)
+            marker = inbox / ed.READY
+            write_file(inbox, ed.READY, c.encode({"schema": 2, "sha256": sha}))
+            marker.chmod(0o600)
+            batch = ed.Batch.load(inbox)
+            if batch is None or batch.digest != sha or seen.intersection(batch.document["games"]):
+                fail("BATCH_IDENTITY_CONFLICT")
+            result = batch.merge(live, {old["generation"], mapping_generation}, media)
+            if set(result.values()) - {"APPLIED", "UNCHANGED"}:
+                fail("BATCH_STALE_OR_INVALID")
+            seen.update(result)
+            counts.update(result.values())
+            marker.unlink()
+            shutil.rmtree(dest)
+    if identities(live) != before or identities(scanner()) != before:
+        fail("RESOURCE_CHANGED")
+    indexed, paths = nav.split_index(live)
+    raw = c.encode(indexed)
+    generation = c.digest(raw)
+    candidate = dict(old, generation=generation, bytes=len(raw),
+                     revision=old["revision"] + int(generation != old["generation"]))
+    nav.validate_index(raw)
+    resolved = nav.validate_resolver(candidate, indexed, nav.resolver_object(candidate, paths))
+    media.verify_all(indexed)
+    write_file(output, nav.object_path(candidate), raw)
+    write_file(output, nav.resolver_path(candidate), c.encode(resolved))
+    write_file(output, "candidate.json", c.encode(candidate))
+    if key_directory is not None and candidate != old:
+        # Navigation signing uses exactly the existing pinned authority.
+        binding = nav.sign_binding(candidate, resolved, key_directory, public_key=public)
+        nav.authenticate_binding(candidate, resolved, binding, public_key=public)
+        if identities(scanner()) != before:
+            fail("RESOURCE_CHANGED")
+        write_file(output, nav.binding_path(candidate), c.encode(binding))
+        write_file(output, nav.MANIFEST, c.encode(candidate))
+    result = {"baseline": old, "candidate": candidate, "counts": {k: len(v) for k,v in delta.items()},
+              "editorial": dict(counts), "new_media": len(media.objects)-len(media.reused),
+              "signed": key_directory is not None and candidate != old, "published": False}
+    write_file(output, "report.json", c.encode(result))
+    return result
+
+
+def scraper_preview(planner, database, mapping, output):
+    """Actual Skyscraper planner, on a consistent SQLite copy; never scrape."""
+    output.mkdir(mode=0o700, exist_ok=False)
+    copy = output / "editorial.sqlite3"
+    with sqlite3.connect(database.resolve(strict=True).as_uri()+"?mode=ro", uri=True) as src:
+        with sqlite3.connect(copy) as dst:
+            src.backup(dst)
+    result = subprocess.run([sys.executable, str(planner), "--mapping", str(mapping),
+                             "--database", str(copy)], capture_output=True, check=True, timeout=120)
+    with sqlite3.connect(copy) as db:
+        if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+            fail("SQLITE_INTEGRITY")
+        counts = dict(db.execute("SELECT status,count(*) FROM jobs GROUP BY status"))
+    return {"counts": counts, "database_copy": str(copy), "scraper_requests": 0}
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("--source", type=Path, required=True)
+    p.add_argument("--platform")
+    p.add_argument("--output", type=Path, required=True)
+    p = sub.add_parser("import")
+    p.add_argument("--plan", type=Path, required=True)
+    p.add_argument("--sha256", required=True)
+    p.add_argument("--probe", required=True)
+    p.add_argument("--authorize-import", action="store_true")
+    p.add_argument("--confirm-exclusive-account-writer", action="store_true")
+    for name in ("catalog", "manifest"):
+        p = sub.add_parser(name)
+        for key in ("dist", "public-key", "output"):
+            p.add_argument("--"+key, type=Path, required=True)
+        p.add_argument("--ref", required=True)
+        if name == "catalog":
+            p.add_argument("--batch", action="append", type=Path, default=[])
+            p.add_argument("--preview-rw", action="store_true", help="Unsigned read-only preview; never authorizes imports")
+            p.add_argument("--key-directory", type=Path)
+            p.add_argument("--authorize-sign", action="store_true")
+        else:
+            p.add_argument("--game", action="append", required=True)
+            p.add_argument("--policy", type=Path, required=True)
+            p.add_argument("--policy-sha256", required=True)
+            p.add_argument("--signing-key", type=Path)
+            p.add_argument("--authorize-sign", action="store_true")
+    p = sub.add_parser("scraper-preview")
+    for key in ("planner", "database", "mapping", "output"):
+        p.add_argument("--"+key, type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.action == "scraper-preview":
+            safe_output(args.output, (MOUNT,))
+            result = scraper_preview(args.planner, args.database, args.mapping, args.output)
+        elif args.action == "manifest":
+            from gaming_ubuntu_download import run
+            result = run(args)
+        else:
+            binding = discover()
+            private_dir(STATE)
+            if args.action == "import":
+                from gaming_import_transfer import validate, SHA
+                if not SHA.fullmatch(args.sha256):
+                    fail("PLAN_SHA_INVALID")
+                if args.plan.stat().st_size > 64*1024**2:
+                    fail("PLAN_TOO_LARGE")
+                doc = c.decode(args.plan.read_bytes())
+                validate(doc)
+                if not args.authorize_import:
+                    fail("EXACT_PLAN_APPROVAL_REQUIRED")
+                remote = ImportRemote(binding, args.probe,
+                    {row["destination"]: (args.sha256,) for row in doc["files"]},
+                    args.confirm_exclusive_account_writer)
+                result = execute(doc, args.sha256, STATE, remote, authorized=True)
+            else:
+                safe_output(args.output, (binding.mount, args.source) if args.action == "plan"
+                            else (binding.mount, args.dist))
+                with lock(STATE):
+                    if args.action == "plan":
+                        result = plan(args.source, binding.mount, args.platform)
+                        binding.check()
+                        args.output.mkdir(mode=0o700)
+                        record(args.output, result, "plan.json")
+                        result = {"sha256": fingerprint(result), "counts": dict(Counter(
+                            r["state"] for r in result["files"]))}
+                    else:
+                        if args.preview_rw:
+                            if args.authorize_sign or args.key_directory:
+                                fail("RW_PREVIEW_CANNOT_SIGN")
+                            from gaming_remote_qualification import preflight
+                            pre = preflight(binding)
+                            if not pre["inventory_match"] or pre["cache_observation"] not in (
+                                    "NO_DIRTY_METADATA_OBSERVED", "OFF_NO_DISK_CACHE"):
+                                fail("RW_PREVIEW_PREFLIGHT_BLOCKED")
+                        else:
+                            require_readonly(binding)
+                        if bool(args.key_directory) != args.authorize_sign:
+                            fail("SIGNING_APPROVAL_REQUIRED")
+                        if args.key_directory:
+                            keydir = canonical_root(args.key_directory)
+                            private_dir(keydir)
+                            for root in (binding.mount, args.dist, args.output, Path(__file__).parents[1]):
+                                if keydir.is_relative_to(Path(root).resolve()):
+                                    fail("KEY_OUTSIDE_ARTIFACT_AND_REPOSITORY")
+                        result = build_candidate(GitBaseline(args.dist, args.ref),
+                            pinned_public(args.public_key),
+                            lambda: direct_scan(DirectRead(binding)), args.output, args.batch,
+                            key_directory=args.key_directory)
+                        binding.check()
+        print(json.dumps(result, indent=2))
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        # Redact subprocess errors, key material and paths.
+        message = str(exc)
+        print("BLOCKED=" + (message if message.isascii() and message.replace("_", "").isalnum()
+                            and message.isupper() else type(exc).__name__))
+        raise SystemExit(2) from None
+    finally:
+        print("PUBLICATION=NO; MASTER_MODIFIED=NO; EMUELEC_MODIFIED=NO")
+
+
+if __name__ == "__main__":
+    main()
