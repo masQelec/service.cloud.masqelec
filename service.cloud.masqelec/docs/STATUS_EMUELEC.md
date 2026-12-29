@@ -1,5 +1,34 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R30 · cierre funcional MASTER NG 2026-12-29 (vigente)
+
+Cloud 2.3.43 RC19 FIX1, commit funcional
+`60506b5a65f77398626e064c70a1f155e97d8b9e`, ZIP SHA256
+`0a264549cefbc78dd93badf5a53333e5a74ec16f611eb26f4d3d2b41e4b5d6ee`;
+342/342 ficheros instalados iguales al ZIP. EmuELEC 1.0.40,
+`10375ba63f2568031e561dc758c8403e74aa1122`. R30-D8-FIX2: rol MASTER,
+`gaming-download/1` y `navigation-admission/1` negociados en vivo,
+`production=false`; backend persistente activo y ocho montajes RO
+observados. El operador confirma descarga, cancelación, pausa/reanudación
+manual, ejecución USB, pausa automática durante otro juego y reanudación
+al volver a EmulationStation. Aceptación funcional MASTER NG; piloto
+privado activo en observación. No equivale a homologación NE ni de
+recuperación por corte, integridad final independiente, offline o estrés
+multimedia concurrente. Sin autorización de producción o CLIENTES.
+
+La selección de USB, instalación, escritura, cola, deduplicación local
+sobre Cloud, ejecución, últimos juegos y partidas son de EmuELEC.
+Cloud conserva catálogo, manifiestos, transporte, integridad, admisión
+y disponibilidad. No modificar EmuELEC desde Cloud.
+
+R26-N14-A2: regresión dirigida del importador y nueva herramienta
+de laboratorio PASS (20 superadas, 2 omitidas C13/1); los ocho lotes
+reales privados todavía requieren ejecución en Ubuntu. No publicar
+sin verificar datos, generación viva y autorización editorial específica.
+
+Ver [cierre, evidencias, límites y procedimiento de continuidad](../../R30_MASTER_NG_CLOSE_2026-12-29.md). El nuevo HEAD documental
+no sustituye la referencia funcional ni el ZIP acreditado.
+
 ## R20 · arcade-cache/1 RC18 / EmuELEC 1.0.16
 
 Contrato R20-E/F aceptado bilateralmente el 25/12/2026:
