@@ -31,15 +31,15 @@ def validate_layout(profile):
     if not profile.is_absolute():
         raise ValueError("Gaming profile must be absolute")
     root = profile / RUNTIME_DIR
-    for directory in (root, root / "spool", profile / "gaming-catalog-v2"):
+    for directory in (root, profile / "gaming-catalog-v2"):
         _private_dir(directory)
     path = root / "config.json"
     private_file(path)
     config = gaming_catalog.decode(gaming_catalog_runtime.read_handoff(root, "config.json", 16384))
     if not isinstance(config, dict) or config.get("role") not in ("MASTER", "CLIENT"):
         raise ValueError("Invalid Gaming role")
-    required = COMMON | (MASTER if config["role"] == "MASTER" else set())
-    allowed = required | OPTIONAL | (MASTER_OPTIONAL if config["role"] == "MASTER" else set())
+    required = COMMON
+    allowed = required | OPTIONAL | ((MASTER | MASTER_OPTIONAL) if config["role"] == "MASTER" else set())
     if not required <= config.keys() or not config.keys() <= allowed:
         raise ValueError("Invalid Gaming runtime fields")
     if config["branch"] != gaming_github.LAB_BRANCH:
@@ -60,17 +60,6 @@ def validate_layout(profile):
             raise ValueError("Invalid Gaming key reference")
         private_file(root / filename)
         gaming_catalog_runtime.read_handoff(root, filename, 4096)
-    if config["role"] == "MASTER":
-        if any(config[key] != value for key, value in MASTER_PATHS.items()):
-            raise ValueError("Invalid fixed MASTER handoff layout")
-        _private_dir(root / "inbox")
-        for filename in ("baseline.json", "confirmed.json"):
-            private_file(root / filename)
-        if "signing_key" in config:
-            name = config["signing_key"]
-            if not isinstance(name, str) or not KEY_FILE.fullmatch(name) or not config.get("publish_token"):
-                raise ValueError("Invalid Gaming signing key reference")
-            private_file(root / name)
     return path
 
 

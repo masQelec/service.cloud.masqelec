@@ -342,20 +342,22 @@ def navigation_key():
     return key
 
 
-def authenticate_binding(m, resolver, binding):
+def authenticate_binding(m, resolver, binding, *, public_key=None):
     from base64 import b64decode
     from .firmware_signature import verify_signature
 
     body = binding_body(m, resolver)
     if set(binding) != {"body", "signature"} or binding["body"] != body:
         raise ValueError("Gaming resolution binding mismatch")
-    key = navigation_key()
+    key = navigation_key() if public_key is None else public_key
+    if public_key is not None and c.digest(key) != r48.KEY_SHA256:
+        raise ValueError("Untrusted Gaming navigation authority")
     verify_signature(b"masqelec-gaming-resolution-v1\\0" + c.encode(body),
                      b64decode(binding["signature"], validate=True), key)
     return binding
 
 
-def sign_binding(m, resolver, directory):
+def sign_binding(m, resolver, directory, *, public_key=None):
     from base64 import b64encode
     from tempfile import NamedTemporaryFile
     import subprocess
@@ -371,7 +373,8 @@ def sign_binding(m, resolver, directory):
         result = subprocess.run(["/usr/bin/openssl", "pkeyutl", "-sign", "-rawin",
                                  "-inkey", sealed.name, "-in", message.name],
                                 capture_output=True, check=True, timeout=5)
-    return authenticate_binding(m, resolver, {"body": body, "signature": b64encode(result.stdout).decode("ascii")})
+    return authenticate_binding(m, resolver, {"body": body, "signature": b64encode(result.stdout).decode("ascii")},
+                                public_key=public_key)
 
 
 def validate_resolver(m, indexed, resolver):
@@ -692,7 +695,7 @@ class Store:
                     if m != current:
                         raise ValueError("Stale or conflicting Gaming navigation revision")
                     if "resolver" in before:
-                        self.images(before["index"], transport)
+                        self.images(before["index"], transport, guard=guard)
                         guard()
                         with self.media_pins().lock():
                             self._recover_activation_locked()
@@ -708,9 +711,9 @@ class Store:
                 raise ValueError("Empty navigation update would discard the library")
             resolver = validate_resolver(m, indexed, c.decode(c.fetch(transport, resolver_path(m), LIMIT)))
             binding = authenticate_binding(m, resolver, c.decode(c.fetch(transport, binding_path(m), 4096)))
-            self.images(indexed, transport)
+            self.images(indexed, transport, guard=guard)
             guard()
-            self.activate(m, indexed, resolver, binding)
+            self.activate(m, indexed, resolver, binding, guard=guard)
             return "ACTIVATED"
 
     def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
@@ -922,105 +925,34 @@ def direct_receipts():
 def tick(schedule, role, profile, online, stopping):
     if role not in ("MASTER", "CLIENT") or not online or stopping() or q.closed(q.ROOT):
         return
-    config_path = Path(profile) / DIRECTORY
-    if not config_path.is_dir() and role == "MASTER":
-        # A MASTER without the account-3 units must not list another mount.
-        try:
-            direct_receipts()
-        except (OSError, ValueError):
-            return
+    # All appliances are consumers. MASTER retains its unrelated multimedia
+    # role and its explicitly authorized local download-manifest pilot.
     store = Store(Path(profile))
 
     def guard():
         if stopping() or q.closed(q.ROOT):
             raise BlockingIOError("Gaming navigation deferred during Gaming")
 
-    def transport(*, publish=False):
-        settings = q.read_state(store.directory, "transport.json") or {}
-        if set(settings) - {"read_token", "publish_token"}:
-            raise ValueError("Invalid navigation transport settings")
-        token = settings.get("publish_token") if publish and role == "MASTER" else None
-        remote = github.GamingGitHub(
-            branch=github.LAB_BRANCH,
-            publish_authorized=bool(token),
-            request=github.https_contents_request(
-                read_token=settings.get("read_token"),
-                publish_token=token,
-            ),
-        )
-        if token:
-            from .gaming_github_recovery import BlobRecovery
-            remote.blob_recovery = BlobRecovery(probe_existing=False)
-        return remote
-
-    def action(publish):
+    def action():
         try:
             with q.operation(q.ROOT, worker="gaming_navigation"):
                 guard()
-                remote = transport(publish=publish)
-                if publish:
-                    if not remote.publish_authorized:
-                        return persistent_scheduler.Deferred("gaming_navigation_publisher_unconfigured")
-                    receipt = direct_receipts()
-                    versions = {}
-                    data = index(walk_slot(Path(r48.view.VIEW), guard, versions=versions),
-                                 versions=versions, resolver=True)
-                    guard()
-                    if receipt != direct_receipts():
-                        raise Deferred("gaming_navigation_mount_changed")
-                    # C13 v2 is opt-in for content whose redistribution is authorized.
-                    # History also preserves prior v2 metadata if the grant is later removed.
-                    editorial_mode = (os.path.lexists(store.directory / "editorial-v2.json")
-                                      or os.path.lexists(store.directory / "editorial-history.json"))
-                    batch = None
-                    editorial_error = False
-                    try:
-                        if editorial_mode and editorial_v2.authorized(store.directory):
-                            batch = editorial_v2.Batch.load(Path(profile) / "gaming-runtime-v1" / "inbox")
-                    except (OSError, ValueError, TypeError, KeyError, Deferred):
-                        editorial_error = True
-
-                    def authorize_editorial():
-                        guard()
-                        if not editorial_v2.authorized(store.directory) or direct_receipts() != receipt:
-                            raise Deferred("gaming_editorial_authorization_changed")
-
-                    status = store.publish(remote, data, guard, preserve_metadata=True,
-                                           editorial_mode=editorial_mode, batch=batch,
-                                           authorize_editorial=authorize_editorial)
-                    if editorial_error or status == "EDITORIAL_BATCH_PENDING":
-                        return persistent_scheduler.Deferred("gaming_editorial_batch_pending")
-                else:
-                    status = store.sync(remote, guard)
-                return status in ("UNCHANGED", "ACTIVATED", "PUBLISHED")
+                settings = q.read_state(store.directory, "transport.json") or {}
+                if set(settings) - {"read_token", "publish_token"}:
+                    raise ValueError("Invalid navigation transport settings")
+                # Ignore a legacy write token; never pass it to the requester.
+                remote = github.consumer_transport(read_token=settings.get("read_token"), guard=guard)
+                status = store.sync(remote, guard)
+                return status in ("UNCHANGED", "ACTIVATED")
         except Deferred as error:
-            print(
-                "[GAMING NAVIGATION] Deferred: " + str(error),
-                flush=True,
-            )
+            print("[GAMING NAVIGATION] Deferred: " + str(error), flush=True)
             return persistent_scheduler.Deferred(str(error))
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-            print(
-                "[GAMING NAVIGATION] Failure: "
-                + type(error).__name__,
-                flush=True,
-            )
+            print("[GAMING NAVIGATION] Failure: " + type(error).__name__, flush=True)
             return persistent_scheduler.Deferred("gaming_navigation_" + type(error).__name__.lower())
 
-    if role == "MASTER":
-        schedule.run("gaming_navigation_publish", 300, (VERSION, github.LAB_BRANCH),
-                     lambda: action(True), cooldown=0, independent=True)
-    if role == "CLIENT":
-        schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH),
-                     lambda: action(False), cooldown=0, independent=True)
-    else:
-        try:
-            local = store.read()
-        except (OSError, ValueError, KeyError, TypeError):
-            local = None
-        if not local or "binding" not in local:
-            schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH),
-                         lambda: action(False), cooldown=0, independent=True)
+    schedule.run("gaming_navigation_sync", 300, (VERSION, github.LAB_BRANCH, "consumer/1"),
+                 action, cooldown=0, independent=True)
 
 
 def resolve(session, boot, system, identity, generation):

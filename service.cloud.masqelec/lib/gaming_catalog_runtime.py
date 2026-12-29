@@ -2,7 +2,6 @@
 from base64 import b64encode
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -310,7 +309,7 @@ class Runtime:
 
 
 def configured(root, profile, path, stopping):
-    """Private, explicitly supplied, local config. Only the lab ref can write."""
+    """Private consumer configuration for the legacy C12 catalogue."""
     info = path.lstat()
     if info.st_mode & 0o077 or not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
         raise PermissionError("Gaming runtime requires a private configuration")
@@ -324,41 +323,13 @@ def configured(root, profile, path, stopping):
         name: read_file(path.parent / filename, 4096) for name, filename in config["public_keys"].items()
     }, schema_validator())
     local = catalog.LocalCatalog(profile, contract)
-    token = config.get("publish_token")
-    signing_key = config.get("signing_key")
-    if token and (config["role"] != "MASTER" or config["branch"] != gaming_github.LAB_BRANCH):
-        raise PermissionError("Gaming publication requires MASTER and the isolated lab channel")
-    if signing_key is not None and (
-            config["role"] != "MASTER" or config["branch"] != gaming_github.LAB_BRANCH or not token
-            or not isinstance(signing_key, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}\.pem", signing_key)):
-        raise PermissionError("Gaming signing requires the private MASTER configuration")
-    request = gaming_github.https_contents_request(read_token=config.get("read_token"), publish_token=token)
-
-    def guarded_request(*args):
-        runtime.guard()
-        return request(*args)
-
-    transport = gaming_github.GamingGitHub(branch=config["branch"], request=guarded_request,
-                                            publish_authorized=bool(token))
+    if config["branch"] != gaming_github.LAB_BRANCH:
+        raise PermissionError("Gaming runtime requires the Gaming channel")
+    # Legacy producer fields are inert. Devices never load the signing key,
+    # write token, inbox or inventory journal for publication.
+    transport = gaming_github.consumer_transport(read_token=config.get("read_token"),
+                                                 guard=lambda: runtime.guard())
     runtime = Runtime(root, profile, local, transport, stopping=stopping)
-    if config["role"] == "MASTER":
-        inbox, spool = config_path("inbox"), config_path("spool")
-        _private_dir(inbox)
-        _private_dir(spool)
-
-        def confirmed(cursor):
-            if "journal_root" in config:
-                return InventoryJournal(config_path("journal_root")).confirmed_since(cursor)
-            export = catalog.decode(read_file(config_path("confirmed_export")))
-            if (export.get("from_revision") != cursor
-                    or export.get("generation") != catalog.decode(read_file(config_path("baseline")))["generation"]):
-                raise ValueError("Invalid Ubuntu confirmations export")
-            return export["changes"]
-
-        signer = local_signer(contract, config_path("signing_key"), spool) if signing_key is not None else None
-        attest = range_attestation(spool, runtime.guard) if signer else None
-        runtime.publish = MasterPublication(contract, transport, inbox, spool, config_path("baseline"), confirmed,
-                                            sign=signer, ranges=attest)
     return runtime
 
 

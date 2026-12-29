@@ -290,3 +290,62 @@ def lab_transport(*, read_token=None, publish_token=None):
         client.blob_recovery = BlobRecovery(probe_existing=False)
 
     return client
+
+
+class PublicGamingReader:
+    """Bounded public raw reads, avoiding the Contents API request quota.
+
+    The branch and host are fixed. Every activation still requires the
+    existing signed resolver, revision floor and content digests.
+    """
+    branch = GAMING_ACTIVE_BRANCH
+    publish_authorized = False
+
+    def __init__(self, *, timeout=15, guard=lambda: None):
+        import urllib.request
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self.timeout = timeout
+        self.guard = guard
+
+    def read(self, path, maximum):
+        import urllib.error
+        import urllib.request
+
+        if not isinstance(path, str) or not CONTENT_PATH.fullmatch(path):
+            raise ValueError("Path outside Gaming GitHub namespace")
+        if type(maximum) is not int or maximum <= 0:
+            raise ValueError("Invalid Gaming response limit")
+        url = ("https://raw.githubusercontent.com/masQelec/cloud.masqelec/refs/heads/"
+               + self.branch + "/" + quote(path, safe="/"))
+        req = urllib.request.Request(url, headers={"User-Agent": "masQelec-Gaming-LAB"})
+        self.guard()
+        try:
+            with self.opener.open(req, timeout=self.timeout) as response:
+                if response.status != 200:
+                    raise OSError("Unexpected Gaming raw response")
+                raw = response.read(maximum + 1)
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            if status == 404:
+                return None
+            raise OSError("Gaming raw HTTP " + str(status)) from None
+        if len(raw) > maximum:
+            raise OSError("Gaming raw response exceeds limit")
+        return raw
+
+
+def consumer_transport(*, read_token=None, guard=lambda: None):
+    if read_token:
+        request = https_contents_request(read_token=read_token)
+        def guarded(*args):
+            guard()
+            return request(*args)
+        return GamingGitHub(branch=LAB_BRANCH, request=guarded,
+                            publish_authorized=False)
+    return PublicGamingReader(guard=guard)
