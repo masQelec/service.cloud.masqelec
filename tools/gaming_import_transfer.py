@@ -133,12 +133,14 @@ class Rclone:
         return size, h.hexdigest()
 
     def upload(self, snapshot, staging):
-        self.run("copyto", snapshot, self.path(staging), "--immutable")
+        self.run("copyto", snapshot, self.path(staging), "--ignore-existing", "--immutable")
 
     def promote(self, staging, destination):
-        # Single authorized writer assumption; immutable is an extra defense,
-        # not a distributed compare-and-swap against unrelated clients.
-        self.run("moveto", self.path(staging), self.path(destination), "--immutable")
+        # rclone 1.60.1 single-file moveto can overwrite even with --immutable.
+        # --ignore-existing prevents replacing an observed destination; readback
+        # is still mandatory. Neither is a distributed compare-and-swap.
+        self.run("moveto", self.path(staging), self.path(destination),
+                 "--ignore-existing", "--immutable")
 
 
 def private_dir(path):
