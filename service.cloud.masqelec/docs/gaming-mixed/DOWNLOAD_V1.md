@@ -219,3 +219,58 @@ is authorized.
 - No changes to arcade-cache/1, direct-content/1, historical-recovery/1,
   C13, Kodi/Tvheadend, mount options, USB filesystem, or addon.xml version.
 - Never deploy to CLIENTES until bilateral homologation and authorization.
+
+## R30-C — experimental private transport and delivery
+
+The default provider remains absent from transport capabilities. R30-C adds
+an opt-in **MASTER NG pilot only**, not a production feature. No authorization
+marker is installed by packaging. The pilot requires the exact private file
+`gaming-download-v1/pilot-enable` containing `R30-C-MASTER\n`, mode 0600,
+under the existing addon profile (directory 0700, root-owned). Read only at
+backend startup. Do not enable until the consumer and the physical test plan
+are agreed, no transfers or gaming sessions are active and normality is
+verified. Removal and subsequent controlled reload disable the pilot;
+do not remove a marker as a substitute for reconciliation. The advertised
+download capability still declares `production: false`.
+
+Transport uses the existing attested NG rclone runtime and existing isolated
+Slot3 configuration. It does NOT read payload through FUSE during transfer.
+A child runs `rclone cat` for one bounded range, with a 2 MiB/s rclone
+bandwidth setting, a 4 MiB maximum verified in-memory resource window,
+one active transfer and one concurrent read. Network timeouts and a
+45-second child deadline bound ordinary failures; individual IPC blocks
+remain 1 MiB. Actual wire throughput, memory use, token lifetime and
+interference with multimedia must still be measured on MASTER. A
+short-lived environment contains only the existing GamingCloud credentials
+without a refresh token; no new credential file is written. An expired or
+near-expiry token defers transfer; normal Slot3 maintenance remains the sole
+credential owner. No rclone configuration or mount is modified. Runtime
+qualification for NE is pending and NE does not advertise this pilot.
+
+Every prefetched block is checked against the signed range digest before
+any bytes are returned. The process must exit and be reaped before data
+delivery. The child inherits both the ledger ownership and existing quiesce
+lease; on cancel/pause the owned process group is killed and reaped. The
+controller still waits for the current IPC frame to finish or fail before
+confirming `PAUSED` / `source_quiescent: true`. An interrupted read may return
+an error; the client must consult status and discard unpublished blocks.
+A stuck child or uncertain state does not establish a successful pause.
+The volatile window is discarded on stop. No local source payload cache.
+
+Manifest delivery uses a fixed private remote location:
+`users_gaming_1:bios/.masqelec-download-v1/<game_id>.json`.
+An administrator can import a signed manifest from this location before
+activating the pilot with
+`python3 -B -m lib.gaming_download_runtime --receive gc-...`
+from the addon directory. Only a fixed game identifier is accepted, with
+size limit, pinned navigation signature, exact live revision and dependencies,
+then atomic storage in the existing manifests directory. A signed local
+manifest already prepared by the MASTER producer requires no receive.
+No upload, bulk manifest generation, production distribution or client
+activation is performed by R30-C. A publisher for the private remote and
+automatic discovery/delivery to clients are still pending.
+
+Physical acceptance must cover real rclone crypt range support, exact byte
+integrity, token expiry, interruption, restart, pause (including in-flight
+frame and no orphan child), resume, and simultaneous Kodi/Tvheadend
+playback. Confirm protected processes and mount identities unchanged.

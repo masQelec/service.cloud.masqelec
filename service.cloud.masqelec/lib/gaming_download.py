@@ -1,4 +1,4 @@
-"""Resumable download provider core. Explicitly injected, not enabled by serve().
+"""Resumable download provider core. Default disabled; explicit MASTER pilot only.
 
 Cloud owns verified source blocks and transfer admission. EmuELEC owns all
 destination writes and durable checkpoints. No destination paths are accepted.
@@ -166,6 +166,7 @@ class Controller:
         self.ledger, self.manifests, self.source, self.normal = ledger, manifests, source, normal
         self.lock = threading.RLock()
         self.flight = None
+        self.closing = False
         self.local = threading.local()
 
     @contextmanager
@@ -178,6 +179,16 @@ class Controller:
     def can_reload(self):
         with self.lock:
             return self.idle()
+
+    def shutdown(self):
+        with self.lock:
+            self.closing = True
+            try:
+                active = self.ledger.active()
+                if active is not None and active["state"] == "RUNNING":
+                    self.ledger.state(active, "PAUSING", fence=True)
+            finally:
+                self.stop_source()
 
     @contextmanager
     def delivery(self):
@@ -199,10 +210,17 @@ class Controller:
         except Exception:
             return False
 
+    def stop_source(self):
+        stop = getattr(self.source, "stop", None)
+        if stop is not None:
+            stop()
+
     def settle(self, row):
-        if row["state"] in ("PAUSING", "CANCELLING", "RECOVERING") and self.idle():
-            state = "CANCELLED" if row["state"] == "CANCELLING" else "PAUSED"
-            return self.ledger.state(row, state)
+        if row["state"] in ("PAUSING", "CANCELLING", "RECOVERING"):
+            self.stop_source()
+            if self.idle():
+                state = "CANCELLED" if row["state"] == "CANCELLING" else "PAUSED"
+                return self.ledger.state(row, state)
         return row
 
     def describe(self, row, **extra):
@@ -234,6 +252,7 @@ class Controller:
               m.nav.fullmatch(m.SHA256, req["resource_revision"]) and
               m.nav.fullmatch(m.SHA256, req["manifest_digest"]))
         def existing():
+            check(not self.closing, "SOURCE_UNVERIFIED")
             old = self.ledger.request(req["request_id"])
             if old is not None:
                 check((old["game"], old["revision"], old["digest"]) ==
@@ -261,13 +280,18 @@ class Controller:
               and type(req["offset"]) is int and req["offset"] >= 0
               and req["offset"] % m.CHUNK == 0 and type(req["count"]) is int)
         with self.lock:
+            check(not self.closing, "SOURCE_UNVERIFIED")
             row = self.find(req)
             if row["state"] == "RUNNING" and self.normal() is not True:
                 self.ledger.state(row, "PAUSING", "GAMING_ACTIVE", fence=True)
+                self.stop_source()
                 raise Denied("GAMING_ACTIVE")
             check(row["state"] == "RUNNING", "TRANSFER_NOT_RUNNING")
             check(row["epoch"] == req["epoch"], "STALE_EPOCH")
             check(self.flight is None and self.idle(), "BUSY")
+            begin = getattr(self.source, "begin", None)
+            if begin is not None:
+                begin()
             self.flight = threading.get_ident()
         try:
             verified = self.manifests.get(row["game"], row["digest"])
@@ -280,6 +304,7 @@ class Controller:
                 check(current["state"] == "RUNNING" and current["epoch"] == req["epoch"], "TRANSFER_INTERRUPTED")
                 if self.normal() is not True:
                     self.ledger.state(current, "PAUSING", "GAMING_ACTIVE", fence=True)
+                    self.stop_source()
                     raise Denied("GAMING_ACTIVE")
             try:
                 data = self.source.read(item, offset, count)
@@ -291,6 +316,7 @@ class Controller:
                     # Preserve a concurrently requested pause/cancel.
                     if current["state"] == "RUNNING":
                         self.ledger.state(current, "BLOCKED", str(exc) if isinstance(exc, Denied) else "SOURCE_UNAVAILABLE", fence=True)
+                        self.stop_source()
                 raise Denied(str(exc) if isinstance(exc, Denied) else "SOURCE_UNAVAILABLE") from None
             # Authentication can block on disk/OpenSSL. Do not retain the
             # control lock; the flight fence still prevents pause completion.
@@ -300,6 +326,7 @@ class Controller:
                 check(current["state"] == "RUNNING" and current["epoch"] == req["epoch"], "TRANSFER_INTERRUPTED")
                 if self.normal() is not True:
                     self.ledger.state(current, "PAUSING", "GAMING_ACTIVE", fence=True)
+                    self.stop_source()
                     raise Denied("GAMING_ACTIVE")
                 self.ledger.block(current, item["id"], offset, count)
                 return response("OK", transfer_id=row["id"], epoch=row["epoch"],
@@ -349,6 +376,7 @@ class Controller:
     def finalize(self, op, req):
         """Resume/complete: validate outside control lock then fence mutation."""
         with self.lock:
+            check(not self.closing, "SOURCE_UNVERIFIED")
             row = self.find(req)
             if op == "resume":
                 check(type(req["epoch"]) is int and req["epoch"] >= 1)
@@ -368,6 +396,7 @@ class Controller:
                       "TRANSFER_INCOMPLETE")
         self.manifests.get(row["game"], row["digest"])
         with self.lock:
+            check(not self.closing, "SOURCE_UNVERIFIED")
             current = self.find(req)
             if op == "resume" and current["state"] == "RUNNING" and current["epoch"] == req["epoch"] + 1:
                 return self.describe(current)
@@ -378,6 +407,8 @@ class Controller:
             check(self.idle(), "SOURCE_UNVERIFIED")
             if op == "resume":
                 check(self.normal() is True, "GAMING_ACTIVE")
+            if op == "complete":
+                self.stop_source()
             return self.describe(self.ledger.state(current,
                 "RUNNING" if op == "resume" else "COMPLETED", fence=True))
 

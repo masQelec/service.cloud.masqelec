@@ -389,7 +389,14 @@ def serve(root, version, log=print):
             raise PermissionError("Unsafe Gaming IPC socket")
         path.unlink()
 
-    dispatcher = native_dispatcher(version)
+    from . import gaming_download_runtime
+    try:
+        download = gaming_download_runtime.configured(root)
+    except Exception as exc:
+        # A failed optional pilot must not take down normal Cloud.
+        log("Cloud: Download pilot unavailable: " + type(exc).__name__)
+        download = None
+    dispatcher = native_dispatcher(version, download=download)
     stop = threading.Event()
     lock = threading.Lock()
     clients = {}
@@ -432,6 +439,11 @@ def serve(root, version, log=print):
         yield dispatcher
     finally:
         stop.set()
+        if download is not None:
+            try:
+                download.shutdown()
+            except Exception as exc:
+                log("Cloud: Download shutdown uncertain: " + type(exc).__name__)
         server.close()
         if thread is not None:
             thread.join()
@@ -447,6 +459,10 @@ def serve(root, version, log=print):
             worker_thread.join()
         if dispatcher.arcade_worker is not None:
             dispatcher.arcade_worker.close()
+        if download is not None:
+            if not download.idle():
+                raise RuntimeError("Download source not quiescent")
+            download.ledger.close()
         if bound:
             path.unlink(missing_ok=True)
         log("Cloud: Gaming IPC metrics " + json.dumps(dispatcher.snapshot(), sort_keys=True))
