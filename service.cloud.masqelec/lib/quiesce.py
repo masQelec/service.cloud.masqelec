@@ -76,6 +76,37 @@ def closed(root):
     return _token(root) is not None or (session is not None and session["mode"] != "NORMAL")
 
 
+DOWNLOAD_NAVIGATION = "download-navigation-v1"
+
+
+def download_ticket(root):
+    """Disk admission for a negotiated GAMING browse lease only."""
+    session = read_state(root, "session-v1")
+    nav = read_state(root, DOWNLOAD_NAVIGATION)
+    if (not session or session.get("mode") != "GAMING"
+            or session.get("source") not in ("LOCAL", "USB")
+            or not session.get("kodi_invocation") or not nav
+            or nav.get("boot") != session.get("boot_id")
+            or nav.get("session") != session.get("id")
+            or nav.get("phase") != "BROWSING"
+            or _token(root) is not None
+            or read_state(root, "mixed-game-v1") is not None
+            or read_state(root, "retired-" + session["id"]) is not None):
+        return None
+    token = nav.get("token")
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{32}", token):
+        return None
+    return (nav["boot"], nav["session"], token)
+
+
+def download_launch_ready(root, boot, session):
+    """Called under admission before creating a mixed reservation."""
+    nav = read_state(root, DOWNLOAD_NAVIGATION)
+    if nav is None or (nav.get("boot"), nav.get("session")) != (boot, session):
+        return True  # No negotiated browse lease; preserve legacy semantics.
+    return nav.get("phase") == "LAUNCH_READY"
+
+
 def update_trace(**changes):
     trace = getattr(_owner, "trace", None)
     if trace is not None:
@@ -115,7 +146,7 @@ def service(root=ROOT):
 
 
 @contextmanager
-def operation(root=ROOT, *, worker="cloud_worker", classification="DEFER", fresh=False):
+def operation(root=ROOT, *, worker="cloud_worker", classification="DEFER", fresh=False, download=None):
     """Join the active set atomically with respect to the pause request."""
     identity = (root, os.getpid())
     previous = getattr(_owner, "trace", None)
@@ -127,7 +158,11 @@ def operation(root=ROOT, *, worker="cloud_worker", classification="DEFER", fresh
     with ExitStack() as active:
         with _lock("admission", fcntl.LOCK_EX, root):
             if closed(root):
-                raise BlockingIOError("Cloud quiesce is holding admission")
+                if (worker != "gaming_download" or download is None
+                        or download_ticket(root) != download):
+                    raise BlockingIOError("Cloud quiesce is holding admission")
+            elif download is not None:
+                raise BlockingIOError("Download browse session changed")
             fd = active.enter_context(_lock("active", fcntl.LOCK_SH, root))
             tag = uuid.uuid4().hex
             name = "work-" + tag

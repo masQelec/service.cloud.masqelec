@@ -274,3 +274,120 @@ Physical acceptance must cover real rclone crypt range support, exact byte
 integrity, token expiry, interruption, restart, pause (including in-flight
 frame and no orphan child), resume, and simultaneous Kodi/Tvheadend
 playback. Confirm protected processes and mount identities unchanged.
+
+## R30-C-FIX1 — navigation-admission/1
+
+Optional extension of gaming-download/1. Advertised in its capabilities
+response as `extensions: ["navigation-admission/1"]` and the four operations
+below in both operation inventories when the MASTER pilot is enabled.
+The existing framing, transfer requests, signatures, resource hashes,
+epochs, pause/resume, completion and destination ownership are unchanged.
+No changes to GAMING mode or other quiesce workers.
+
+### Requests (exact fields)
+
+All are normal gaming-download/1 IPC requests, inside the existing
+cloud-gaming-ipc/1 frame. `boot` and `session` are the canonical UUIDs
+of the current authenticated gaming/1 session. `token` is the opaque
+lowercase 32-hex ticket returned by the provider. No path or credentials
+are supplied by the consumer.
+
+```json
+{"operation":"navigation-enter","boot":"<boot UUID>","session":"<session UUID>","frontend_ready":true}
+{"operation":"navigation-status","boot":"<boot UUID>","session":"<session UUID>"}
+{"operation":"launch-pause","boot":"<boot UUID>","session":"<session UUID>","token":"<token>","writer_quiescent":false}
+{"operation":"navigation-return","boot":"<boot UUID>","session":"<session UUID>","token":"<token>","frontend_ready":true}
+```
+
+All success replies:
+```json
+{"version":"gaming-download/1","result":"OK","extension":"navigation-admission/1","boot":"<boot UUID>","session":"<session UUID>","token":"<token>","phase":"BROWSING","source_quiescent":true,"transfer_id":null,"transfer_epoch":null,"transfer_state":null,"navigation_authorized":true}
+```
+
+Phases are BROWSING, PAUSING, LAUNCH_READY. Transfer fields are null if
+there is no nonterminal transfer; otherwise they identify the active
+transfer and its existing epoch/state. source_quiescent is an observation,
+not launch permission. The only launch permission is the matching
+LAUNCH_READY reply to launch-pause (or an exact navigation-status recovery
+of that phase and token). navigation_authorized is true only for the
+current daemon's explicitly armed browse ticket.
+
+### Consumer ordering (all LOCAL, USB, GamingCloud, native-port launches)
+
+1. Confirm gaming/1 GAMING, open/restore the frontend, ensure no game
+   is active, reconcile any recovered transfer to PAUSED. Call
+   navigation-enter with frontend_ready=true. It requires the current
+   nonretired LOCAL/USB session, no mixed reservation, no active lease,
+   and Cloud's independent game-unit EXITED proof. A failed proof blocks.
+   Only afterward start/resume/read a download via the existing protocol.
+2. Before *any* game preparation or launch, stop scheduling new USB
+   writer work and call launch-pause with writer_quiescent=false.
+   The provider persists PAUSING and revokes source admission before
+   interrupting the transfer. No new read/resume/start in GAMING is
+   authorized. Both cached block delivery and active child are fenced.
+3. Wait until all outstanding client calls have returned or been
+   discarded, no pending block can be committed, and the USB writer
+   has stopped, flushed and durably recorded its checkpoint. Only then
+   repeat launch-pause using writer_quiescent=true. The boolean is the
+   trusted EmuELEC supervisor's attestation, not a Cloud filesystem
+   observation. Cloud cannot independently observe the USB writer.
+4. Poll launch-pause with that same token until phase LAUNCH_READY
+   and source_quiescent=true. Cloud tests the in-flight response fence,
+   exact child reaping, source idle, existing shared lease drain, and
+   paused/cancelled transfer. Do not start a game on PAUSING, an error,
+   missing response or a different boot/session/token. Cloud mixed
+   reservation creation is additionally fenced under the original
+   admission lock on legacy, direct and arcade-cache preparation paths.
+   Local/USB/native launchers MUST obey this supervisor handoff; Cloud
+   cannot prevent an independent privileged process starting a game.
+5. Keep the writer stopped throughout preparation and gameplay. On
+   exit, retire any mixed reservation through its existing contract,
+   recover the frontend and verify all game children exited. Call
+   navigation-return with the same token and frontend_ready=true.
+   Cloud also checks its game unit EXITED, absence of mixed reservation,
+   drain and paused transfer. It rotates the token and reopens browsing.
+   This also cancels a launch that never took place after PAUSING.
+   Resume the transfer explicitly with the epoch from status/reconcile;
+   navigation-return does not auto-resume.
+6. Leaving the frontend for Kodi: stop queued reads, call launch-pause
+   and wait for LAUNCH_READY before releasing the gaming session.
+   After existing gaming/1 recovery to NORMAL, legacy download admission
+   is available again. Never synthesize NORMAL to allow downloads.
+
+### Idempotency, recovery and failures
+
+The supervisor must serialize launch and return transitions, and discard
+late responses from invalidated tickets; a prior LAUNCH_READY is not
+authority to launch after navigation-return or session retirement.
+
+navigation-enter retries while the same daemon is armed return the same
+ticket; it cannot clear PAUSING or LAUNCH_READY. launch-pause is idempotent
+for its current ticket. navigation-return rotates the ticket; replay of
+an old ticket is rejected. After an uncertain return response, call
+navigation-status, verify identity and BROWSING with navigation_authorized
+true, and adopt the current ticket. Never infer permission on timeout.
+
+The small navigation fence lives in the existing private quiesce directory
+(boot scoped). A daemon restart leaves PAUSING/LAUNCH_READY fenced and
+revokes in-memory browsing permission even if the record says BROWSING.
+Reconcile the transfer first. If BROWSING, repeat navigation-enter after
+independent local checks; it creates a fresh ticket. If PAUSING or
+LAUNCH_READY, do not replay a game launch after restart: reconcile transfer
+and game, recover the frontend, then navigation-return with the current
+token. A reboot or retired session invalidates every old ticket; the existing
+historical recovery and gaming/1 admission still apply. No new session may
+be fabricated to bypass these rules.
+
+Result BLOCKED uses standard gaming-download/1 shape with reason:
+BOOT_MISMATCH, SESSION_UNVERIFIED, NAVIGATION_UNREGISTERED, STALE_NAVIGATION,
+LAUNCH_FENCE_ACTIVE, FRONTEND_UNVERIFIED, GAME_EXIT_UNVERIFIED,
+GAME_RESERVATION_ACTIVE, SOURCE_UNVERIFIED, RECONCILE_REQUIRED,
+INVALID_REQUEST, BUSY or STATE_UNCERTAIN; malformed state/verification
+can also return MANIFEST_UNVERIFIED. Existing IPC envelope errors remain.
+A mixed prepare can return DOWNLOAD_PAUSE_REQUIRED. Do not launch in
+any uncertain state; retry with the same identity or reconcile.
+
+Without the extension, downloads remain blocked inside GAMING. No
+legacy client is granted a browsing ticket implicitly. The MASTER
+pilot marker and runtime attestation are still required. NE qualification,
+automatic private manifest distribution and physical tests remain pending.

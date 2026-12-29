@@ -323,6 +323,8 @@ class Direct(mixed.Mixed):
             stack.enter_context(q._lock("mixed-work", mixed.EXCLUSIVE, self.root))
             with q._lock("admission", mixed.EXCLUSIVE, self.root):
                 self.interface(session)
+                if not q.download_launch_ready(self.root, self.boot, session):
+                    raise mixed.Denied("DOWNLOAD_PAUSE_REQUIRED")
                 pin = self.pin(session)
                 if pin.get("extended") != arcade.PIN_MODE or pin["generation"] != request["generation"]:
                     raise mixed.Denied("NAVIGATION_CHANGED")
@@ -401,6 +403,8 @@ class Direct(mixed.Mixed):
         with timing.stage("admission"):
             with q._lock("admission", mixed.EXCLUSIVE, self.root):
                 self.interface(session)
+                if not q.download_launch_ready(self.root, self.boot, session):
+                    raise mixed.Denied("DOWNLOAD_PAUSE_REQUIRED")
                 pin = self.pin(session)
                 if pin["generation"] != request["generation"]:
                     raise mixed.Denied("NAVIGATION_CHANGED")

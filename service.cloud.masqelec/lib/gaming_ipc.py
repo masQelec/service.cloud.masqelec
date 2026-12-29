@@ -35,7 +35,8 @@ OPS = {
     "gaming-navigation/1": ("editorial-capabilities", "view", "image", "resolve"),
     "gaming-media-ro/1": ("pin", "release"),
     "gaming-download/1": ("capabilities", "manifest", "start", "read", "status",
-                          "pause", "resume", "cancel", "reconcile", "complete"),
+                          "pause", "resume", "cancel", "reconcile", "complete",
+                          "navigation-enter", "navigation-status", "launch-pause", "navigation-return"),
 }
 BULK = {("gaming-mixed/1", op) for op in ("open", "view", "image")} | {
     ("gaming-navigation/1", op) for op in ("view", "image")} | {
@@ -216,7 +217,9 @@ class Dispatcher:
     def capabilities(self):
         return {"result": "OK", "cloud_version": self.version,
                 "protocols": {"transport/1": list(OPS["transport/1"]),
-                              **{p: list(OPS[p]) for p in self.handlers}},
+                              **{p: ([op for op in OPS[p] if op not in ("navigation-enter", "navigation-status", "launch-pause", "navigation-return")]
+                                     if p == "gaming-download/1" and getattr(self.download, "browse", None) is None else list(OPS[p]))
+                                 for p in self.handlers}},
                 "limits": {"request_bytes": MAX_REQUEST, "legacy_request_bytes": MAX_LEGACY,
                            "control_response_bytes": MAX_CONTROL, "bulk_response_bytes": MAX_BULK,
                            "idle_seconds": IDLE_TIMEOUT, "max_connections": MAX_CONNECTIONS,

@@ -9,6 +9,7 @@ from . import gaming_download_producer as producer, gaming_download_transport as
 from . import gaming_editorial, gaming_navigation as nav, quiesce as q
 from . import gaming_slot3_runtime as slot, rclone_runtime_update as runtime
 from . import gaming_remote_direct as direct
+from .gaming_download_navigation import Navigation
 from .rclone_two_mount_journal import _private_dir
 
 MARKER = "pilot-enable"
@@ -36,14 +37,15 @@ def normal(root):
     return not q.closed(root) and q.read_state(root, gaming.MIXED_GAME) is None
 
 
-def source(ledger, root):
+def source(ledger, root, *, browse=None, enabled=lambda: True):
     # Reuse the attested installed runtime, not an arbitrary executable/path.
     if not runtime.slot3_ready() or not runtime.qualified_ng():
         raise ValueError("RUNTIME_UNVERIFIED")
     binary = runtime.ROOT / runtime.GENERATION / "rclone"
     identity = slot.fingerprint(slot.read_account(), slot.media_configs())
     def credentials():
-        if gaming_editorial.role() != "MASTER" or not normal(root):
+        if (gaming_editorial.role() != "MASTER" or not enabled()
+                or not (browse.permitted() if browse else normal(root))):
             raise BlockingIOError("SOURCE_ADMISSION_BLOCKED")
         direct.receipts()
         if not runtime.slot3_ready():
@@ -53,7 +55,8 @@ def source(ledger, root):
             raise ValueError("GAMING_ACCOUNT_CHANGED")
         return t.restricted_environment(raw, media)
     return t.Transport(binary, credentials, ledger.lock_fd,
-                       admission=lambda: q.operation(root, worker="gaming_download", fresh=True))
+                       admission=lambda: q.operation(root, worker="gaming_download", fresh=True,
+                                                     download=browse.ticket() if browse else None))
 
 
 def store(root):
@@ -72,9 +75,10 @@ def configured(root, profile=None):
         raise ValueError("MASTER_REQUIRED")
     ledger = d.Ledger(path / "ledger")
     try:
-        return d.Controller(ledger, store(path), source(ledger, root),
-                            lambda: gaming_editorial.role() == "MASTER" and authorized(path)
-                            and normal(root))
+        enabled = lambda: gaming_editorial.role() == "MASTER" and authorized(path)
+        browse = Navigation(root, enabled=enabled)
+        return d.Controller(ledger, store(path), source(ledger, root, browse=browse, enabled=enabled),
+                            lambda: enabled() and browse.permitted(), browse=browse)
     except BaseException:
         ledger.close()
         raise

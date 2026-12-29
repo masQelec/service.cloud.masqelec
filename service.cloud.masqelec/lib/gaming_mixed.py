@@ -225,6 +225,8 @@ class Mixed:
         rid = request["reservation"]
         with q._lock("admission", EXCLUSIVE, self.root):
             self.interface(session)
+            if not q.download_launch_ready(self.root, self.boot, session):
+                raise Denied("DOWNLOAD_PAUSE_REQUIRED")
             pin = self.pin(session)
             if (pin["generation"] != request["generation"] or request["system"] == "ports"
                     or request["library"] != self.source.contract.library_id):

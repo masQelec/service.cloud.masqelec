@@ -15,6 +15,7 @@ import threading
 import uuid
 
 from . import gaming_catalog as c, gaming_download_manifest as m
+from . import gaming_download_navigation as navigation
 from .rclone_two_mount_journal import _private_dir
 
 VERSION = m.VERSION
@@ -32,6 +33,7 @@ FIELDS = {
     "cancel": {"transfer_id"},
     "reconcile": {"transfer_id"},
     "complete": {"transfer_id", "manifest_digest", "verified"},
+    **navigation.FIELDS,
 }
 REASONS = {"GAME_UNKNOWN", "NAVIGATION_UNAVAILABLE", "REVISION_UNVERIFIED",
            "DEPENDENCIES_UNVERIFIED", "CONTENT_CHANGED", "MANIFEST_INVALID",
@@ -162,8 +164,9 @@ class Controller:
     must positively attest that all transport I/O has stopped. The real
     GamingCloud FUSE source cannot yet offer this attestation.
     """
-    def __init__(self, ledger, manifests, source, normal):
+    def __init__(self, ledger, manifests, source, normal, *, browse=None):
         self.ledger, self.manifests, self.source, self.normal = ledger, manifests, source, normal
+        self.browse = browse
         self.lock = threading.RLock()
         self.flight = None
         self.closing = False
@@ -416,12 +419,18 @@ class Controller:
         try:
             op = req.get("operation")
             check(op in FIELDS and set(req) == FIELDS[op] | {"operation"})
+            if op in navigation.FIELDS:
+                check(self.browse is not None, "EXTENSION_UNSUPPORTED")
+                with self.lock:
+                    return self.browse.handle(self, op, req)
             if op == "capabilities":
-                return response("OK", operations=list(FIELDS), block_bytes=m.CHUNK,
+                operations = [name for name in FIELDS if self.browse is not None or name not in navigation.FIELDS]
+                return response("OK", operations=operations, block_bytes=m.CHUNK,
                                 manifest_page_bytes=m.PAGE, manifest_max_bytes=m.MAX_MANIFEST,
                                 max_resources=m.MAX_RESOURCES, active_transfers=1,
                                 concurrent_reads=1, destination_owner="EMUELEC",
-                                progress_owner="EMUELEC", production=False)
+                                progress_owner="EMUELEC", production=False,
+                                **({"extensions": [navigation.CAPABILITY]} if self.browse else {}))
             if op == "read":
                 return self.read(req)
             if op == "manifest":
