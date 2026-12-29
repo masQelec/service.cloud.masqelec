@@ -1192,3 +1192,16 @@ piloto R22.
 - 2.3.41: 81 pruebas dirigidas; arranque físico MASTER NG en 3,5 s y GamingCloud RO activo. Se observaron dos binds multimedia de cuenta 1 con fsroot //deleted, mismo FUSE y sin reinicios.
 - Se comprueban las carpetas originales mediante la sonda FUSE existente antes de reparar únicamente enlaces invalidados, bajo los mismos bloqueos y sin desmontaje forzado.
 - Estados internos, contratos y schemas sin cambios; presentación de registros en español. Homologación de 2.3.42 pendiente en hardware.
+
+### R30-B — proveedor de descargas (candidato sobre RC18)
+- Especificación [gaming-download/1](gaming-mixed/DOWNLOAD_V1.md), productor
+  explícito de manifiestos firmados sobre navegación y direct-content/1,
+  hashes completos/por bloque, ledger persistente e IPC opcional.
+- 22 pruebas específicas con datos sintéticos, incluyendo firma, dependencia,
+  lectura y entrega, pausa, cancelación, idempotencia y recuperación. El
+  contrato distingue bytes verificados en origen de progreso durable USB.
+- No está anunciado ni activado en el backend de producción. Pendiente
+  acreditar un transporte con pausa real, admisión y rendimiento NG/NE,
+  distribución autenticada de manifiestos y prueba conjunta con EmuELEC.
+- Ports nativos y multidisco sin política completa: no admitidos.
+  Sin cambios de catálogo, montajes, firmware, servicios ni clientes.
