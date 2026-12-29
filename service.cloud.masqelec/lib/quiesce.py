@@ -340,14 +340,14 @@ def process_identity(pid):
         return None
 
 
-def kodi_job(kind, root=ROOT):
+def kodi_job(kind, root=ROOT, *, cooperative=False):
     """Record intent before submitting an asynchronous Kodi mutation."""
     pid = os.getpid()
     identity = process_identity(pid)
     if identity is None:
         raise RuntimeError("Cannot identify Kodi process")
     name = "kodi-job-" + uuid.uuid4().hex
-    write_state(root, name, {"pid": pid, "start": identity, "kind": kind, "started": time.monotonic()})
+    write_state(root, name, {"pid": pid, "start": identity, "kind": kind, "started": time.monotonic(), "cooperative": cooperative is True})
     return root / name
 
 

@@ -13,6 +13,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "service.cloud.masqelec/service.p
 
 
 def load(*names, **env):
+    env.setdefault('_library_priority_status', lambda cancel=False: None)
     tree = ast.parse(SOURCE.read_text())
     selected = [node for node in tree.body if getattr(node, "name", None) in names]
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(SOURCE), "exec"), env)
@@ -45,7 +46,10 @@ class LibraryCleanTests(unittest.TestCase):
         monitor.abortRequested.return_value = False
         pending = Mock()
         env = load("clean_library_silent", _LibraryCleanMonitor=lambda: monitor,
-                   quiesce=SimpleNamespace(kodi_job=Mock(return_value=pending)),
+                   quiesce=SimpleNamespace(
+                       ROOT=Path("/fixture"),
+                       closed=Mock(return_value=False),
+                       kodi_job=Mock(return_value=pending)),
                    _library_available=lambda: True, log_utils=Mock(), log=Mock(),
                    jsonrpc_utils=SimpleNamespace(jsonrpc_call=accepted),
                    time=SimpleNamespace(monotonic=Mock(side_effect=(0, 7))))
@@ -58,9 +62,31 @@ class LibraryCleanTests(unittest.TestCase):
         mon = Monitor()
         env = load("clean_library_silent", _LibraryCleanMonitor=lambda: mon,
                    _library_available=lambda: False, log_utils=Mock(),
+                   quiesce=SimpleNamespace(
+                       ROOT=Path("/fixture"),
+                       closed=Mock(return_value=False)),
                    jsonrpc_utils=SimpleNamespace(jsonrpc_call=rpc))
         self.assertEqual(env["clean_library_silent"](), "deferred")
         rpc.assert_not_called()
+
+    def test_gaming_admission_blocks_new_cleanup(self):
+        rpc = Mock()
+        job = Mock()
+
+        env = load(
+            "clean_library_silent",
+            _LibraryCleanMonitor=Monitor,
+            _library_available=lambda: True,
+            log_utils=Mock(),
+            quiesce=SimpleNamespace(
+                ROOT=Path("/fixture"),
+                closed=Mock(return_value=True),
+                kodi_job=job),
+            jsonrpc_utils=SimpleNamespace(jsonrpc_call=rpc))
+
+        self.assertEqual(env["clean_library_silent"](), "deferred")
+        rpc.assert_not_called()
+        job.assert_not_called()
 
     def scenario(self, result, probe=False, extra=0, client=True, ready=True,
                  mounted=True, extra_after=0, inventory_error=False):

@@ -173,6 +173,9 @@ def make_notifier(xbmc, xbmcgui):
 
         message, failure = NOTIFICATIONS[event]
 
+        if not failure:
+            return
+
         try:
 
             xbmcgui.Dialog().notification(

@@ -27,23 +27,39 @@ class RuntimeAdapterTests(unittest.TestCase):
 
             platform.assert_not_called()
 
-    def test_notification_without_interaction(self):
+    def test_routine_notifications_suppressed(self):
 
-        xbmc = mock.Mock()
         gui = mock.Mock()
+        notifier = runtime.make_notifier(mock.Mock(), gui)
 
-        notifier = runtime.make_notifier(
-            xbmc, gui
-        )
-
-        notifier("DEFERRED_ACTIVITY")
+        for event in (
+            "DEFERRED_ACTIVITY",
+            "DOWNLOADING",
+            "INSTALLING",
+            "UPDATED",
+        ):
+            notifier(event)
 
         gui.Dialog.assert_not_called()
 
-        notifier("UPDATED")
+    def test_failure_notifications_preserved(self):
 
-        gui.Dialog.return_value.notification \
-            .assert_called_once()
+        for event in ("ROLLED_BACK", "RECOVERY_REQUIRED"):
+
+            with self.subTest(event=event):
+
+                gui = mock.Mock()
+                notifier = runtime.make_notifier(mock.Mock(), gui)
+
+                notifier(event)
+
+                gui.Dialog.return_value.notification.assert_called_once_with(
+                    "Cloud masQelec",
+                    runtime.NOTIFICATIONS[event][0],
+                    gui.NOTIFICATION_ERROR,
+                    5000,
+                    False,
+                )
 
     def test_offline_service_recovery_allowed(self):
 

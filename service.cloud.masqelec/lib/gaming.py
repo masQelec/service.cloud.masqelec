@@ -149,7 +149,12 @@ def assess(root, session, clock):
                             "cancel": "not_requested", "state": "active", "children": []})
     for job in q.has_kodi_jobs(root):
         records.append({"id": "kodi-" + job["kind"], "worker": "kodi_library",
-                        "phase": job["kind"], "classification": "CRITICAL_BLOCKER",
+                        "phase": job["kind"],
+                        "classification": (
+                            "DEFER" if job.get("cooperative") is True
+                            and job["kind"] in ("scan", "clean")
+                            else "CRITICAL_BLOCKER"
+                        ),
                         "pid": job["pid"], "age_ms": max(0, int((now-job["started"])*1000)),
                         "reason": "KODI_COMPLETION_UNVERIFIED", "cancel": "not_requested",
                         "state": "active", "children": []})

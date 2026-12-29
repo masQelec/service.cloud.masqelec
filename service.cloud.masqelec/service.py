@@ -434,15 +434,90 @@ def _library_available():
         return False
 
 
+
+def _library_priority_status(cancel=False):
+    try:
+        request = {"jsonrpc": "2.0", "id": "r31-library", "method":
+                   "VideoLibrary.MasqelecMaintenance", "params": {"cancel": cancel}}
+        reply = json.loads(xbmc.executeJSONRPC(json.dumps(request)))
+        result = reply["result"]
+        if (reply.get("id") != request["id"] or reply.get("jsonrpc") != "2.0"
+                or "error" in reply or type(result["version"]) is not int
+                or result["version"] != 1 or type(result["pending"]) is not bool):
+            return None
+        return result["pending"]
+    except Exception:
+        return None
+
+
+def _library_priority_demote(pending):
+    record = quiesce.read_state(pending.parent, pending.name)
+    if record is not None and record.get("cooperative") is True:
+        record["cooperative"] = False
+        quiesce.write_state(pending.parent, pending.name, record)
+
+
+def _library_priority_wait(mon, pending, kind, started, timeout_start, timeout_total):
+    interrupted = False
+    while not mon.abortRequested():
+        interrupted = interrupted or quiesce.closed(quiesce.ROOT)
+        state = _library_priority_status(cancel=interrupted)
+        interrupted = interrupted or quiesce.closed(quiesce.ROOT)
+        elapsed = time.monotonic() - started
+        if state is False:
+            if interrupted:
+                pending.unlink(missing_ok=True)
+                return "deferred"
+            if mon.started and mon.finished:
+                pending.unlink(missing_ok=True)
+                return (mon.result or "unknown") if kind == "clean" else "completed"
+            if elapsed >= min(timeout_start, timeout_total):
+                pending.unlink(missing_ok=True)
+                return "unknown"
+        if elapsed >= timeout_total:
+            return "unknown"
+        if mon.waitForAbort(.25):
+            break
+    return "deferred"
+
+
+def _library_priority_execute(kind, mon, directory, timeout_start, timeout_total):
+    if mon.abortRequested() or quiesce.closed(quiesce.ROOT):
+        return "deferred"
+    pending = quiesce.kodi_job(kind, cooperative=True)
+    try:
+        # The intent record exists before the RPC can enqueue a job.
+        if mon.abortRequested() or quiesce.closed(quiesce.ROOT):
+            pending.unlink(missing_ok=True)
+            return "deferred"
+        params = {"showdialogs": False}
+        if directory is not None:
+            params["directory"] = directory
+        started = time.monotonic()
+        method = "VideoLibrary.Clean" if kind == "clean" else "VideoLibrary.Scan"
+        if jsonrpc_utils.jsonrpc_call(method, params) != "OK":
+            return "failed"
+        return _library_priority_wait(mon, pending, kind, started, timeout_start, timeout_total)
+    finally:
+        # A leftover intent is not cooperative once its supervisor has left.
+        _library_priority_demote(pending)
+
 def clean_library_silent(timeout_start=5, timeout_total=30*30, *, directory=None):
     mon = _LibraryCleanMonitor()
-    if mon.abortRequested() or not _library_available():
+    if (mon.abortRequested() or quiesce.closed(quiesce.ROOT)
+            or not _library_available()):
         log_utils.state("clean", "Limpieza aplazada por reproducción u otra operación de biblioteca.",
                         module="LIBRARY")
         return "deferred"
 
+    native = _library_priority_status()
+    if native is True:
+        return "deferred"
+    if native is False:
+        return _library_priority_execute("clean", mon, directory, timeout_start, timeout_total)
+
     started = time.monotonic()
-    pending = quiesce.kodi_job("clean")
+    pending = quiesce.kodi_job("clean", cooperative=False)
     try:
         params = {"showdialogs": False}
         if directory is not None:
@@ -581,6 +656,21 @@ def _run_library_clean(monitor, client):
     return False
 
 
+class _LibraryScanMonitor(xbmc.Monitor):
+    def __init__(self):
+        super().__init__()
+        self.started = False
+        self.finished = False
+
+    def onNotification(self, sender, method, data):
+        if sender != "xbmc":
+            return
+        if method == "VideoLibrary.OnScanStarted":
+            self.started = True
+        elif self.started and method == "VideoLibrary.OnScanFinished":
+            self.finished = True
+
+
 def update_library_silent(timeout_start=5, timeout_total=30*30, *, directory=None):
     if utils.is_client():
         if not _client_catalog_ready():
@@ -592,18 +682,27 @@ def update_library_silent(timeout_start=5, timeout_total=30*30, *, directory=Non
         if directory not in roots:
             return False
 
-    if not _library_available():
+    if quiesce.closed(quiesce.ROOT) or not _library_available():
         return False
+    mon = _LibraryScanMonitor()
+    if mon.abortRequested():
+        return False
+    native = _library_priority_status()
+    if native is True:
+        return False
+    if native is False:
+        return _library_priority_execute(
+            "scan", mon, directory, timeout_start, timeout_total) == "completed"
     payload = {
         "jsonrpc": "2.0",
         "id": 2,
         "method": "VideoLibrary.Scan",
-        "params": {"showdialogs": True}
+        "params": {"showdialogs": False}
     }
     if directory is not None:
         payload["params"]["directory"] = directory
 
-    pending = quiesce.kodi_job("scan")
+    pending = quiesce.kodi_job("scan", cooperative=False)
     try:
         raw = xbmc.executeJSONRPC(json.dumps(payload))
         resp = json.loads(raw) if raw else {}
@@ -616,37 +715,25 @@ def update_library_silent(timeout_start=5, timeout_total=30*30, *, directory=Non
         log("Kodi rechazó la solicitud de escaneo.", "ERROR", module="LIBRARY")
         return False
 
-    mon = xbmc.Monitor()
-
-    waited = 0
-    while not mon.abortRequested() and waited < timeout_start:
-        if xbmc.getCondVisibility("Library.IsScanningVideo"):
-            break
-        mon.waitForAbort(0.25)
-        waited += 0.25
-
-    if not xbmc.getCondVisibility("Library.IsScanningVideo"):
-        log(f"No se observó el inicio del escaneo en {timeout_start} s.", module="LIBRARY")
+    if not isinstance(resp, dict) or resp.get("result") != "OK":
         return False
-
-    waited = 0
-    while xbmc.getCondVisibility("Library.IsScanningVideo") and not mon.abortRequested() and waited < timeout_total:
-        mon.waitForAbort(1)
-        waited += 1
-
-    if mon.abortRequested():
-        log("AbortRequested mientras escaneaba.",  "INFO", module="LIBRARY")
+    started = time.monotonic()
+    while not mon.started and time.monotonic() - started < timeout_start:
+        if mon.waitForAbort(.25):
+            return False
+    if not mon.started:
         return False
+    while time.monotonic() - started < timeout_total:
+        if mon.abortRequested():
+            return False
+        if mon.finished and not xbmc.getCondVisibility("Library.IsScanningVideo"):
+            pending.unlink(missing_ok=True)
+            return not quiesce.closed(quiesce.ROOT)
+        if mon.waitForAbort(.25):
+            return False
+    return False
 
-    if xbmc.getCondVisibility("Library.IsScanningVideo"):
-        log(f"No se confirmó el final del escaneo en {timeout_total} s.", module="LIBRARY")
-        return False
 
-    pending.unlink(missing_ok=True)
-    return True
-
-# --- NUEVO: Verificación DB vs FS (solo clientes) ---
-# ---------- Subida de log post-workers ----------
 def _upload_log():
     snapshot = None
     try:
