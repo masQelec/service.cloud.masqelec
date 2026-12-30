@@ -39,13 +39,25 @@ def separate(a, b):
 def safe_destination(path):
     relative_path(path)
     parts = path.split("/")
-    if (parts[0] != "roms" or not nav.PLATFORM.fullmatch(parts[1])
-            or len(parts) > 24 or any(
+    valid_root = ((parts[0]=="roms" and len(parts)>=3 and nav.PLATFORM.fullmatch(parts[1]))
+                  or (parts[0]=="ports" and len(parts)>=3)
+                  or (parts[0]=="ports_scripts" and len(parts)==2 and Path(parts[1]).suffix.lower()==".sh"))
+    if (not valid_root or len(parts) > 24 or any(
                 p.startswith(".") or p.casefold() in nav.REDACTED_DIRS
                 or p.endswith((" ", ".")) or any(c in '<>"|*' for c in p)
                 for p in parts)):
         fail("Unsafe import path")
     return parts
+
+
+def destination_platform(parts):
+    return parts[1] if parts[0]=="roms" else "ports"
+
+
+def staging_path(destination, fingerprint):
+    parts=safe_destination(destination)
+    prefix="/".join(parts[:2]) if parts[0]=="roms" else parts[0]
+    return prefix+"/.masqelec-import/"+fingerprint+"/"+hashlib.sha256(destination.encode()).hexdigest()+".partial"
 
 
 def open_source(root, parts):
@@ -129,18 +141,23 @@ def plan(source, mount, platform=None):
             parts = path.relative_to(source).parts
             if name.startswith(".") or name.casefold() in nav.REDACTED_DIRS:
                 continue
-            system = platform if platform is not None else (parts[0] if len(parts) > 1 else "")
-            if not nav.PLATFORM.fullmatch(system):
-                fail("Explicit platform required")
-            tail = parts if platform is not None else parts[1:]
-            relative = "/".join(("roms", system, *tail))
+            if platform=="ports":
+                system="ports"
+                if parts[0] not in {"ports","ports_scripts"}: fail("Port source requires ports/ and ports_scripts/")
+                relative="/".join(parts)
+            else:
+                system = platform if platform is not None else (parts[0] if len(parts) > 1 else "")
+                if not nav.PLATFORM.fullmatch(system):
+                    fail("Explicit platform required")
+                tail = parts if platform is not None else parts[1:]
+                relative = "/".join(("roms", system, *tail))
             dest_parts = safe_destination(relative)
             if relative.casefold() in seen:
                 fail("Case-insensitive destination collision")
             seen.add(relative.casefold())
             with open_source(source, parts) as f:
                 size, sha = hash_stream(f)
-            state = classify(path)
+            state = "NEW" if platform=="ports" else classify(path)
             dest = lookup(mount, dest_parts)
             if dest is not None:
                 if not dest.is_file() or digest(dest) != (size, sha):
@@ -151,6 +168,11 @@ def plan(source, mount, platform=None):
                              size=size, sha256=sha, state=state))
             if len(rows) > MAX_FILES:
                 fail("Import exceeds file budget")
+    if platform=="ports":
+        if not any(r["destination"].startswith("ports/") for r in rows) or not any(r["destination"].startswith("ports_scripts/") for r in rows):
+            fail("Port requires data and entrypoint")
+        # Make menu entry visible only after data is verified.
+        rows.sort(key=lambda r:(r["destination"].startswith("ports_scripts/"),r["destination"]))
     return dict(schema=2, source_root=str(source), mount_root=str(mount),
                 platform=platform, transfer_authorized=False,
                 publication_authorized=False, files=rows)

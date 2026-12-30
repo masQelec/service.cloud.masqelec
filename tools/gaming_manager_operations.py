@@ -183,6 +183,8 @@ def signed_commit(lib, expected, keys, output, scanner):
     from gaming_ubuntu_stage import GitBaseline
     check,_,_=validate_baseline(GitBaseline(baseline.repo,commit),public)
     require(check==m,"SIGNED_COMMIT_VERIFY")
+    subprocess.check_output(["git","-C",str(baseline.repo),"update-ref",
+                             "refs/masqelec/gaming-candidates/"+commit,commit],timeout=30)
     report={"commit":commit,"parent":baseline.ref,"candidate":m,"new_media":fresh,
             "files_changed":len(changes),"signed":True,"published":False}
     write_file(output,"report.json",c.encode(report))

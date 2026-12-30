@@ -60,6 +60,7 @@ def options():
     p.add_argument("--planner", type=Path, default=home/"GitHub/skyscraper/tools/gamingcloud-planner.py")
     p.add_argument("--worker", type=Path, default=home/"GitHub/skyscraper/tools/gamingcloud-worker.py")
     p.add_argument("--state", type=Path, default=home/".local/state/masqelec/gaming-manager")
+    p.add_argument("--persistent",action="store_true")
     p.add_argument("--check", action="store_true", help="Validate library and count rows without GUI")
     return p.parse_args()
 
@@ -67,7 +68,11 @@ def options():
 class App:
     def __init__(self, root, args):
         self.root, self.args = root, args
-        self.jobs = Jobs(args.state)
+        if getattr(args,"persistent",False):
+            from gaming_manager_queue import PersistentJobs
+            self.jobs=PersistentJobs(args.state)
+        else:
+            self.jobs = Jobs(args.state)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.library = None
         self.page = 0
@@ -218,7 +223,7 @@ class App:
         right = ttk.Frame(split, padding=(12, 0, 0, 0))
         split.add(left, weight=3); split.add(right, weight=2)
         self.games = self.tree(left, ("title", "system", "status", "media"),
-            ("Título", "Sistema", "Editorial", "Imágenes"), (290, 90, 110, 75), "extended")
+            ("Título", "Sistema", "Editorial", "Imágenes"), (270, 165, 110, 90), "extended")
         self.games.bind("<<TreeviewSelect>>", self.show_game)
         for column in ("title","system","status","media"):
             self.games.heading(column,command=lambda col=column:self.sort(col))
@@ -247,6 +252,7 @@ class App:
         ttk.Button(right, text="Editar ficha…", command=self.edit_game).pack(anchor="w", pady=(8,0))
         ttk.Button(right, text="Preparar manifiestos seleccionados…",
                    command=self.manifests).pack(anchor="w", pady=(8, 0))
+        ttk.Button(right,text="Generar todos / pendientes…",command=self.batch_manifests).pack(anchor="w",pady=(5,0))
 
     def build_import(self):
         frame = self.import_tab
@@ -255,9 +261,10 @@ class App:
         self.import_platform = tk.StringVar()
         self.input_row(frame, "Carpeta de origen", self.source, "dir")
         self.input_row(frame, "Plataforma (opcional)", self.import_platform)
-        ttk.Label(frame, text="Vacío = detectar el sistema por la primera subcarpeta. No se adivina por extensión.",
+        ttk.Label(frame, text="Vacío = detectar por subcarpeta. Ports: usa plataforma ports, con ports/ y ports_scripts/.",
                   style="Muted.TLabel").pack(anchor="w", pady=(3, 10))
         bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
+        ttk.Button(bar,text="Importar port (analizar)",command=self.plan_port).pack(side="left",padx=4)
         ttk.Button(bar, text="Analizar archivos", style="Accent.TButton", command=self.plan).pack(side="left")
         ttk.Button(bar, text="Abrir plan existente…", command=self.open_plan).pack(side="left", padx=8)
         ttk.Button(bar, text="Importar plan aprobado…", command=self.import_approved).pack(side="left", padx=8)
@@ -282,6 +289,7 @@ class App:
         nextbar=ttk.Frame(frame); nextbar.pack(fill="x",pady=6)
         ttk.Button(nextbar,text="Scraping de juegos nuevos…",command=self.scrape).pack(side="left")
         ttk.Button(nextbar,text="Firmar candidato local…",command=self.seal).pack(side="left",padx=8)
+        ttk.Button(nextbar,text="Publicar en GitHub…",command=self.publish_catalog).pack(side="left",padx=8)
         self.editor_info = tk.StringVar(value="La firma crea un commit local verificable. No se publica en GitHub. El scraping requiere un montaje de solo lectura.")
         ttk.Label(frame, textvariable=self.editor_info, wraplength=920).pack(anchor="w", pady=12)
         self.editor_log = tk.Text(frame, bg=PANEL, fg=FG, relief="flat", height=18, padx=12, pady=10)
@@ -289,13 +297,15 @@ class App:
 
     def build_tasks(self):
         frame = self.tasks_tab
-        self.heading(frame, "Cola de tareas", "Se ejecuta una tarea a la vez. Las tareas interrumpidas no se reinician automáticamente.")
+        self.heading(frame, "Cola de tareas", "Una tarea a la vez. Con servicio activo, los lotes de manifiestos se recuperan tras reinicio.")
         self.task_table = self.tree(frame, ("detail", "state", "created"),
                                     ("Tarea", "Estado", "Creada"), (450, 180, 190))
         self.task_table.bind("<<TreeviewSelect>>", lambda _: self.show_task())
         bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
         ttk.Button(bar, text="Cancelar seleccionada", command=self.cancel).pack(side="left")
         ttk.Button(bar, text="Ver resultado", command=self.open_result).pack(side="left", padx=8)
+        if getattr(self.args,"persistent",False):
+            ttk.Button(bar,text="Reanudar lote",command=self.resume_batch).pack(side="left",padx=4)
         self.activity = ttk.Progressbar(bar, mode="indeterminate", length=120)
         self.activity.pack(side="right")
         self.task_log = tk.Text(frame, bg=PANEL, fg=FG, height=9, relief="flat", padx=10, pady=8)
@@ -436,6 +446,11 @@ class App:
 
     def plan(self):
         self.submit("plan", {"source": self.source.get(), "platform": self.import_platform.get().strip().lower()})
+
+    def plan_port(self):
+        path=filedialog.askdirectory(title="Carpeta con ports/ y ports_scripts/",parent=self.root)
+        if path:
+            self.source.set(path); self.import_platform.set("ports"); self.plan()
 
     def open_plan(self):
         path = filedialog.askdirectory(parent=self.root)
@@ -586,6 +601,46 @@ class App:
                 fields.update({"signing-key":key,"approved":True})
             self.submit("manifest",fields)
 
+    def policy_fields(self):
+        path=filedialog.askopenfilename(title="Política de dependencias firmada",parent=self.root)
+        if not path: return None
+        sha=simpledialog.askstring("Política","SHA-256 aprobado:",parent=self.root)
+        if not sha: return None
+        return {"policy":path,"policy-sha256":sha.strip()}
+
+    def batch_manifests(self):
+        if self.library is None or self.library.stage is not None:
+            messagebox.showinfo("Manifiestos","Carga primero una base autenticada, o firma el candidato local.",parent=self.root); return
+        rules=self.policy_fields()
+        if not rules: return
+        fields={**self.base_fields(),**rules}
+        fields["pending"]=messagebox.askyesno("Manifiestos","¿Solo pendientes? No = todos los válidos.",parent=self.root)
+        if messagebox.askyesno("Firma","¿Firmar con la clave existente? No = generar sin firma.",parent=self.root):
+            key=filedialog.askopenfilename(title="Clave privada existente",parent=self.root)
+            if not key or simpledialog.askstring("Firma","Escribe FIRMAR:",parent=self.root)!="FIRMAR": return
+            fields.update({"signing-key":key,"approved":True})
+        self.submit("batch",fields)
+
+    def publish_catalog(self):
+        if self.library is None or self.library.stage is not None:
+            messagebox.showinfo("Publicar","Firma primero el candidato local.",parent=self.root); return
+        parent=simpledialog.askstring("Publicación","Commit remoto esperado de lab/gaming-catalog-v2:",parent=self.root)
+        if not parent: return
+        fields={**self.base_fields(),"parent":parent.strip()}
+        if messagebox.askyesno("Publicar","¿Incluir un lote de manifiestos firmado?",parent=self.root):
+            batch=filedialog.askdirectory(title="Resultado del lote firmado",parent=self.root)
+            rules=self.policy_fields() if batch else None
+            if not rules: return
+            fields.update({"batch":batch,**rules})
+        if simpledialog.askstring("Publicación real","Solo lab/gaming-catalog-v2. Verifica el catálogo y el lote. Escribe PUBLICAR:",parent=self.root)!="PUBLICAR": return
+        self.submit("publish",{**fields,"approved":True})
+
+    def resume_batch(self):
+        jid=self.selected_job()
+        if jid:
+            try: self.jobs.resume(jid)
+            except ValueError: messagebox.showinfo("Reanudar","Solo se reanudan lotes de manifiestos.",parent=self.root)
+
     def refresh_jobs(self):
         selected = self.task_table.selection()
         self.task_table.delete(*self.task_table.get_children())
@@ -637,6 +692,10 @@ class App:
                 report=c.decode((output/"report.json").read_bytes())
                 self.ref.set(report["commit"]); self.stage.set(""); self.load_library()
                 self.notebook.select(self.library_tab)
+            elif action=="publish":
+                report=c.decode((output/"report.json").read_bytes())
+                if report["published"]:
+                    self.ref.set(report["commit"]); self.stage.set(""); self.load_library()
             elif action=="scrape":
                 report=c.decode((output/"report.json").read_bytes())
                 self.extra_batches.extend(Path(p) for p in report["batches"])

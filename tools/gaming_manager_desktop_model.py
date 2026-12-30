@@ -21,7 +21,7 @@ from lib.rclone_two_mount_journal import _replace_private
 from gaming_ubuntu_stage import GitBaseline, validate_baseline
 from gaming_ubuntu_download import pinned_public
 from gaming_import_transfer import fingerprint, private_dir
-from gaming_import import safe_destination
+from gaming_import import safe_destination, destination_platform
 from gaming_remote_qualification import MOUNT
 
 PLANNER_SHA = "28daf3b7dd0a305e9dee1f103938f119537666e910d131ac00d1a07d37960432"
@@ -32,7 +32,8 @@ STATUS = {"READY": "Completo", "INCOMPLETE": "Incompleto", "NEW": "Nuevo",
 TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "scraper-preview": "Plan editorial", "manifest": "Manifiestos",
          "import": "Importar a GamingCloud", "edit": "Corrección editorial",
-         "seal": "Firmar candidato local", "scrape": "Scraping de novedades"}
+         "seal": "Firmar candidato local", "scrape": "Scraping de novedades",
+         "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
 TERMINAL = {"DONE", "FAILED", "CANCELLED", "INTERRUPTED"}
 PLAN_STATES = {"NEW", "IDENTICAL", "CONFLICT", "REVIEW_DEPENDENCIES", "REVIEW_FORMAT"}
 
@@ -180,8 +181,7 @@ def import_review(path):
                 or not isinstance(row["source"], str) or not Path(row["source"]).is_absolute()
                 or not isinstance(row["size"], int) or isinstance(row["size"], bool) or row["size"] <= 0
                 or not c.SHA.fullmatch(row["sha256"])
-                or len(safe_destination(row["destination"])) < 3
-                or row["destination"].split("/")[1] != row["platform"]):
+                or destination_platform(safe_destination(row["destination"])) != row["platform"]):
             fail("INVALID_PLAN_ROW")
     return rows, Counter(r["state"] for r in rows), fingerprint(doc)
 
@@ -240,6 +240,24 @@ def command(action, fields, output, *, executable=sys.executable):
                 if not re.fullmatch(r"gc-[a-f0-9]{32}", gid):
                     fail("INVALID_GAME_SELECTION")
                 cmd.extend(["--game", gid])
+    elif action in {"batch","publish"}:
+        cmd[1] = str(Path(__file__).with_name("gaming_manager_"+action+".py"))
+        # These entry points accept options only, not a subcommand.
+        for key in ("dist","ref","public-key"): option(key)
+        if not re.fullmatch(r"[a-f0-9]{40}", cmd[cmd.index("--ref")+1]):
+            fail("INVALID_BASELINE_REF")
+        if action=="publish":
+            if fields.pop("approved",False) is not True: fail("EXPLICIT_PUBLISH_APPROVAL_REQUIRED")
+            option("parent")
+            if fields.get("batch"):
+                option("batch"); option("policy"); option("policy-sha256")
+            cmd.append("--authorize-publish")
+        else:
+            option("policy"); option("policy-sha256")
+            if fields.pop("pending",False): cmd.append("--pending")
+            if fields.get("signing-key"):
+                if fields.pop("approved",False) is not True: fail("EXPLICIT_SIGN_APPROVAL_REQUIRED")
+                option("signing-key"); cmd.append("--authorize-sign")
     elif action in {"import","edit","seal","scrape"}:
         cmd[1] = str(Path(__file__).with_name("gaming_manager_operations.py"))
         if action == "import":
@@ -280,10 +298,11 @@ def command(action, fields, output, *, executable=sys.executable):
     result = cmd[:3]
     i = 3
     while i < len(cmd):
-        if cmd[i] in {"--preview-rw","--authorize-import","--confirm-exclusive-account-writer","--authorize-sign","--authorize-scrape"}:
+        if cmd[i] in {"--preview-rw","--authorize-import","--confirm-exclusive-account-writer","--authorize-sign","--authorize-scrape","--authorize-publish","--pending"}:
             result.append(cmd[i]); i += 1
         else:
             result.append(cmd[i] + "=" + cmd[i+1]); i += 2
+    if action in {"batch","publish"}: result.pop(2)
     return result + ["--output=" + str(output)]
 
 
@@ -291,7 +310,7 @@ class Jobs:
     """One local queue; every task has a new output directory and durable status.
     Recovered tasks are marked interrupted, never silently restarted.
     """
-    def __init__(self, state):
+    def __init__(self, state, *, persistent=False):
         state = Path(state).absolute()
         if any(state.resolve().is_relative_to(root.resolve()) for root in
                (MOUNT, Path(__file__).parents[1])):
@@ -300,6 +319,7 @@ class Jobs:
         if state.parent.resolve() != state.parent:
             fail("STATE_PARENT_UNSAFE")
         self.state = private_dir(state)
+        self.persistent = persistent
         self.fd = os.open(state / "desktop.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             s = os.fstat(self.fd)
@@ -320,7 +340,11 @@ class Jobs:
                     if row["id"] != path.name or row["action"] not in TASKS:
                         continue
                     if row["status"] not in TERMINAL:
-                        row["status"] = "INTERRUPTED"
+                        # Only manifest batches are safe to restart after a crash.
+                        if persistent and row["status"] == "RUNNING" and row["action"] == "batch":
+                            row["status"] = "QUEUED"
+                        elif not (persistent and row["status"] == "QUEUED"):
+                            row["status"] = "INTERRUPTED"
                         self.save(row)
                     self.rows[row["id"]] = row
                 except (OSError, ValueError, KeyError, TypeError):
@@ -358,6 +382,8 @@ class Jobs:
             cmd[planner_arg] = "--planner=" + str(planner_copy)
         row = {"id": jid, "action": action, "status": "QUEUED", "created": time.time(),
                "returncode": None}
+        if self.persistent:
+            _replace_private(root/"command.json", c.encode(cmd))
         self.save(row)
         self.rows[jid] = row
         self.pending.append((jid, cmd))
@@ -365,6 +391,40 @@ class Jobs:
 
     def tick(self):
         changed = False
+        if self.persistent:
+            # All requests are produced by the same private GUI account.
+            for path in sorted(self.state.glob("job-*")):
+                if path.is_symlink() or not re.fullmatch(r"job-[a-f0-9]{32}",path.name):
+                    continue
+                try:
+                    row=json_at(path,"job.json",32768)
+                    if row["id"]!=path.name or row["action"] not in TASKS: continue
+                    jid=row["id"]
+                    if jid not in self.rows:
+                        self.rows[jid]=row
+                    if jid != self.active and (path/"resume").exists() and self.rows[jid]["action"]=="batch" and self.rows[jid]["status"] in {"FAILED","INTERRUPTED","CANCELLED"}:
+                        (path/"resume").unlink()
+                        (path/"cancel").unlink(missing_ok=True)
+                        self.rows[jid]["status"]="QUEUED"
+                        self.save(self.rows[jid])
+                    item=self.rows[jid]
+                    if item["status"]=="QUEUED" and not any(j==jid for j,_ in self.pending):
+                        cmd=json_at(path,"command.json",4*1024**2)
+                        # No generic command executor; fixed executable/script and output.
+                        names={"batch":"gaming_manager_batch.py","publish":"gaming_manager_publish.py",
+                               "import":"gaming_manager_operations.py","edit":"gaming_manager_operations.py",
+                               "seal":"gaming_manager_operations.py","scrape":"gaming_manager_operations.py"}
+                        script=str(Path(__file__).with_name(names.get(item["action"],"gaming_manager.py")))
+                        if (not isinstance(cmd,list) or len(cmd)<3 or cmd[:2]!=[sys.executable,script]
+                                or not all(isinstance(s,str) for s in cmd)
+                                or cmd[-1]!="--output="+str(path/"result")):
+                            fail("QUEUE_COMMAND_INVALID")
+                        self.pending.append((jid,cmd))
+                    if (path/"cancel").exists():
+                        self.cancel(jid)
+                        (path/"cancel").unlink(missing_ok=True)
+                except (OSError,ValueError,TypeError,KeyError):
+                    continue
         if self.child is not None:
             code = self.child.poll()
             if code is None and self.cancel_at is not None and time.monotonic() - self.cancel_at >= 3:
@@ -390,7 +450,7 @@ class Jobs:
             if row["status"] != "QUEUED":
                 return True
             try:
-                with (self.state / jid / "output.log").open("xb") as log:
+                with (self.state / jid / "output.log").open("ab" if self.persistent else "xb") as log:
                     self.child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log,
                         stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(self.fd,))
                 self.active = jid

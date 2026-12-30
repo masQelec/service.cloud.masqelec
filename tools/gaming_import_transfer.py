@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 
 from gaming_import import (canonical_root, classify, fail, hash_stream, open_source,
-                           safe_destination, separate, MAX_FILES)
+                           safe_destination, separate, MAX_FILES, destination_platform, staging_path)
 
 _lease = ContextVar("gaming_import_lease", default=None)
 
@@ -55,18 +55,26 @@ def validate(doc):
         if not isinstance(row, dict) or set(row) != ROW:
             fail("Invalid import row")
         parts = safe_destination(row["destination"])
-        if (row["platform"] != parts[1] or type(row["size"]) is not int
+        if (row["platform"] != destination_platform(parts) or type(row["size"]) is not int
                 or row["size"] <= 0 or not isinstance(row["sha256"], str)
                 or not SHA.fullmatch(row["sha256"])
                 or row["state"] not in ("NEW", "IDENTICAL")
-                or classify(parts[-1]) != "NEW"):
+                or (parts[0]=="roms" and classify(parts[-1]) != "NEW")):
             fail("Import needs review")
-        expected = source.joinpath(*(parts[2:] if doc["platform"] is not None else parts[1:]))
+        if (doc["platform"]=="ports") != (parts[0] in {"ports","ports_scripts"}):
+            fail("Port import requires explicit mode")
+        expected = source.joinpath(*(parts if doc["platform"]=="ports" else parts[2:] if doc["platform"] is not None else parts[1:]))
         if (doc["platform"] is not None and doc["platform"] != row["platform"]
                 or str(expected) != row["source"]
                 or row["destination"].casefold() in seen):
             fail("Import path/identity mismatch")
         seen.add(row["destination"].casefold())
+    if doc["platform"]=="ports":
+        destinations=[r["destination"] for r in doc["files"]]
+        if (not any(x.startswith("ports/") for x in destinations)
+                or not any(x.startswith("ports_scripts/") for x in destinations)
+                or destinations!=sorted(destinations,key=lambda x:(x.startswith("ports_scripts/"),x))):
+            fail("Port plan requires ordered data and entrypoint")
     return source, mount
 
 
@@ -232,8 +240,7 @@ def execute(doc, expected_sha, state, remote, *, authorized=False):
         for row in doc["files"]:
             dest = row["destination"]
             want = row["size"], row["sha256"]
-            key = hashlib.sha256(dest.encode()).hexdigest()
-            staging = "roms/" + row["platform"] + "/.masqelec-import/" + expected_sha + "/" + key + ".partial"
+            staging = staging_path(dest,expected_sha)
             def checkpoint(status):
                 receipt["files"][dest] = {"status": status, "bytes": want[0],
                                           "sha256": want[1], "staging": staging}

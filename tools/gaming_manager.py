@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_editorial as ed
-from gaming_import import fail, plan, safe_destination, canonical_root
+from gaming_import import fail, plan, safe_destination, canonical_root, staging_path
 from gaming_import_transfer import execute, fingerprint, lock, private_dir, record, lease_fds
 from gaming_remote_qualification import (STATE, MOUNT, DirectRead, Probe, discover,
                                          cache_observation, visible, JOB)
@@ -77,9 +77,7 @@ class ImportRemote(DirectRead):
             fail("EXTERNAL_WRITER_EXCLUSION_REQUIRED")
         self.allowed = {}
         for dest in approved:
-            parts = safe_destination(dest)
-            stage = "roms/" + parts[1] + "/.masqelec-import/" + approved[dest][0]
-            stage += "/" + c.digest(dest.encode()) + ".partial"
+            stage = staging_path(dest,approved[dest][0])
             self.allowed[stage] = dest
 
     def verify_binding(self, mount):
