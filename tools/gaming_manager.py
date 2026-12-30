@@ -21,6 +21,7 @@ from gaming_remote_qualification import (STATE, MOUNT, DirectRead, Probe, discov
                                          cache_observation, visible, JOB)
 from gaming_producer import reconcile
 from gaming_ubuntu_stage import GitBaseline, validate_baseline, StageMedia, write_file
+from lib.gaming_catalog_runtime import read_handoff
 from gaming_ubuntu_download import pinned_public, timestamp
 
 
@@ -155,15 +156,35 @@ def identities(data):
             for gid, row in data["games"].items()}
 
 
-def build_candidate(baseline, public, scanner, output, batches=(), *, key_directory=None):
+def build_candidate(baseline, public, scanner, output, batches=(), *, key_directory=None, previous_stage=None):
     old, previous, resolver = validate_baseline(baseline, public)
     live = scanner()
     before = identities(live)
+    # Keep presentation data of unchanged resources. A new inventory must never
+    # reset already published metadata (or a reviewed local candidate).
+    prior_view = None
+    if previous_stage is not None:
+        from gaming_manager_desktop_model import Library
+        prior_view = Library.load_verified(baseline, public, previous_stage)
     delta = reconcile(previous, resolver, live)
     if delta["missing"]:
         fail("MISSING_GAMES_REQUIRE_REVIEW")
+    if prior_view and not prior_view.games.keys() <= live["games"].keys():
+        fail("PREVIOUS_CANDIDATE_MISSING_GAMES")
+    raw_inventory, _ = nav.split_index(live)
+    mapping_generation = c.digest(c.encode(raw_inventory))
+    if prior_view and before == {gid:(prior_view.resolver[gid],row["resource_revision"]) for gid,row in prior_view.games.items()}:
+        mapping_generation = c.decode(read_handoff(prior_view.stage,"mapping.json",32*1024**2))["generation"]
+    prior_games = prior_view.games if prior_view else previous["games"]
+    for gid, row in live["games"].items():
+        prior = prior_games.get(gid)
+        if prior and prior.get("resource_revision") == row.get("resource_revision"):
+            for key in nav.EDITORIAL | {"title","description","images"}:
+                if key in prior:
+                    row[key] = prior[key]
+                elif key in nav.EDITORIAL:
+                    row.pop(key,None)
     indexed, _ = nav.split_index(live)
-    mapping_generation = c.digest(c.encode(indexed))
     mapping = {"library": nav.LIBRARY, "generation": mapping_generation,
                "games": {p: {"gc_id": gid, "resource_revision": rev}
                          for gid, (p, rev) in before.items()}}
@@ -210,6 +231,14 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
                      revision=old["revision"] + int(generation != old["generation"]))
     nav.validate_index(raw)
     resolved = nav.validate_resolver(candidate, indexed, nav.resolver_object(candidate, paths))
+    if prior_view:
+        from lib import gaming_media_store
+        wanted = gaming_media_store.descriptors(indexed)
+        missing = {digest: image for digest,image in wanted.items()
+                   if digest not in media.objects and c.media_path(image) not in baseline.paths}
+        media.put_media_grouped(missing,
+            lambda image: c.check_media(read_handoff(prior_view.stage,c.media_path(image),c.MEDIA_LIMIT),image),
+            lambda: None)
     media.verify_all(indexed)
     write_file(output, nav.object_path(candidate), raw)
     write_file(output, nav.resolver_path(candidate), c.encode(resolved))
@@ -266,6 +295,7 @@ def main():
         p.add_argument("--ref", required=True)
         if name == "catalog":
             p.add_argument("--batch", action="append", type=Path, default=[])
+            p.add_argument("--previous-stage", type=Path)
             p.add_argument("--preview-rw", action="store_true", help="Unsigned read-only preview; never authorizes imports")
             p.add_argument("--key-directory", type=Path)
             p.add_argument("--authorize-sign", action="store_true")
@@ -305,7 +335,7 @@ def main():
                 result = execute(doc, args.sha256, STATE, remote, authorized=True)
             else:
                 safe_output(args.output, (binding.mount, args.source) if args.action == "plan"
-                            else (binding.mount, args.dist))
+                            else (binding.mount, args.dist, *([args.previous_stage] if args.previous_stage else [])))
                 with lock(STATE):
                     if args.action == "plan":
                         result = plan(args.source, binding.mount, args.platform)
@@ -336,7 +366,7 @@ def main():
                         result = build_candidate(GitBaseline(args.dist, args.ref),
                             pinned_public(args.public_key),
                             lambda: direct_scan(DirectRead(binding)), args.output, args.batch,
-                            key_directory=args.key_directory)
+                            key_directory=args.key_directory, previous_stage=args.previous_stage)
                         binding.check()
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:

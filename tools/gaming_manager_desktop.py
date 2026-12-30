@@ -1,0 +1,723 @@
+#!/usr/bin/env python3
+"""masQelec Gaming Manager — N20 Ubuntu desktop."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import tkinter as tk
+import tempfile
+from tkinter import simpledialog
+from lib import gaming_catalog as c
+from gaming_manager_operations import image_data, edited_row
+from tkinter import ttk, filedialog, messagebox
+
+from gaming_manager_desktop_model import (Library, Jobs, STATUS, TASKS, batch_dirs,
+                                          import_review)
+
+BG = "#111923"
+PANEL = "#1b2735"
+EDGE = "#304052"
+FG = "#e9f0f8"
+MUTED = "#a3b4c8"
+ACCENT = "#52d4b8"
+PAGE = 250
+PLATFORMS = {"gba":"Game Boy Advance","gb":"Game Boy","gbc":"Game Boy Color",
+ "nes":"Nintendo NES","snes":"Super Nintendo","n64":"Nintendo 64","nds":"Nintendo DS",
+ "3ds":"Nintendo 3DS","gc":"GameCube","wii":"Wii","megadrive":"Mega Drive","genesis":"Mega Drive",
+ "mastersystem":"Master System","gamegear":"Game Gear","segacd":"Mega CD","sega32x":"Sega 32X",
+ "psx":"PlayStation","ps2":"PlayStation 2","psp":"PSP","dreamcast":"Dreamcast","saturn":"Saturn",
+ "pcengine":"PC Engine","neogeo":"Neo Geo","arcade":"Arcade","mame":"MAME","fbneo":"FBNeo","ports":"Ports"}
+LABELS={"title":"Título","description":"Descripción","developer":"Desarrollador","publisher":"Editor",
+        "genre":"Género","release_date":"Fecha","players":"Jugadores","rating":"Valoración",
+        "region":"Región","language":"Idioma del juego"}
+def platform_name(value):
+    return PLATFORMS.get(value,value.upper())
+
+JOB_LABELS = {"QUEUED": "En cola", "RUNNING": "En curso", "DONE": "Completada",
+              "FAILED": "Bloqueada", "CANCELLED": "Cancelada", "INTERRUPTED": "Interrumpida"}
+PLAN_LABELS = {"NEW": "Nuevo", "IDENTICAL": "Idéntico", "CONFLICT": "Conflicto",
+               "REVIEW_DEPENDENCIES": "Revisar dependencias", "REVIEW_FORMAT": "Revisar formato"}
+
+
+def human_bytes(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def options():
+    home = Path.home()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--dist", type=Path, default=home/"GitHub/cloud.masqelec")
+    p.add_argument("--ref", default="a03f8048529df7ecb44c88a23c1fc22c50222ae0")
+    p.add_argument("--public-key", type=Path, default=home/".config/masqelec/gaming-producer/navigation-public.pem")
+    p.add_argument("--stage", type=Path)
+    p.add_argument("--database", type=Path)
+    p.add_argument("--planner", type=Path, default=home/"GitHub/skyscraper/tools/gamingcloud-planner.py")
+    p.add_argument("--worker", type=Path, default=home/"GitHub/skyscraper/tools/gamingcloud-worker.py")
+    p.add_argument("--state", type=Path, default=home/".local/state/masqelec/gaming-manager")
+    p.add_argument("--check", action="store_true", help="Validate library and count rows without GUI")
+    return p.parse_args()
+
+
+class App:
+    def __init__(self, root, args):
+        self.root, self.args = root, args
+        self.jobs = Jobs(args.state)
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.library = None
+        self.page = 0
+        self.ids = []
+        self.pending_load = None
+        self.image_future = None
+        self.image_token = None
+        self.photo = None
+        self.closing = False
+        self.last_job = None
+        self.shown_log = None
+        self.plan_rows = []
+        self.plan_path = None
+        self.plan_sha = None
+        self.extra_batches = []
+        self.sort_column = "title"
+        self.sort_desc = False
+        root.title("masQelec Gaming Manager")
+        self.compact=root.winfo_screenwidth()<1000
+        root.geometry(f"{min(1320,root.winfo_screenwidth())}x{min(820,root.winfo_screenheight()-70)}")
+        root.minsize(600, 540)
+        root.configure(bg=BG)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.style()
+        header = tk.Frame(root, bg=BG, padx=24, pady=18)
+        header.pack(fill="x")
+        brand = tk.Frame(header, bg=BG)
+        brand.pack(side="left")
+        tk.Label(brand, text="masQelec  /  Gaming Manager", fg=FG, bg=BG,
+                 font=("Sans", 15 if self.compact else 21, "bold")).pack(anchor="w")
+        self.subtitle = tk.StringVar(value="Cargando biblioteca…")
+        tk.Label(brand, textvariable=self.subtitle, fg=MUTED, bg=BG,
+                 font=("Sans", 10)).pack(anchor="w", pady=(5, 0))
+        if not self.compact: tk.Label(header, text="OPERACIONES CONTROLADAS", bg="#234943", fg=ACCENT,
+                 font=("Sans", 10, "bold"), padx=15, pady=8).pack(side="right")
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(fill="both", expand=True, padx=20, pady=(0, 12))
+        self.library_tab = self.tab("Biblioteca")
+        self.import_tab = self.tab("Importar")
+        self.editor_tab = self.tab("Catálogo" if self.compact else "Preparar catálogo")
+        self.tasks_tab = self.tab("Tareas")
+        self.setup_tab = self.tab("Configuración")
+        self.build_library()
+        self.build_import()
+        self.build_editor()
+        self.build_tasks()
+        self.build_setup()
+        self.status = tk.StringVar(value="Publicación deshabilitada · Escrituras con autorización")
+        ttk.Label(root, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", padx=25, pady=(0, 9))
+        self.load_library()
+        self.poll()
+
+    def style(self):
+        s = ttk.Style(self.root)
+        s.theme_use("clam")
+        s.configure(".", font=("Sans", 10), background=BG, foreground=FG, bordercolor=EDGE)
+        s.configure("TFrame", background=BG)
+        s.configure("Panel.TFrame", background=PANEL)
+        s.configure("TLabel", background=BG, foreground=FG)
+        s.configure("Muted.TLabel", foreground=MUTED)
+        s.configure("TButton", background=PANEL, foreground=FG, padding=(10, 7), borderwidth=1)
+        s.map("TButton", background=[("active", EDGE), ("disabled", BG)],
+              foreground=[("disabled", MUTED)])
+        s.configure("Accent.TButton", background=ACCENT, foreground="#102721", font=("Sans", 10, "bold"))
+        s.map("Accent.TButton", background=[("active", "#80e6d0"), ("disabled", EDGE)])
+        s.configure("TEntry", fieldbackground=PANEL, foreground=FG, insertcolor=FG, padding=6)
+        s.configure("TCombobox", fieldbackground=PANEL, foreground=FG, arrowcolor=FG, padding=6)
+        s.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", FG)])
+        s.configure("TCheckbutton", background=BG, foreground=FG)
+        s.configure("TNotebook", background=BG, borderwidth=0)
+        s.configure("TNotebook.Tab", padding=(8 if self.compact else 20, 10), background=PANEL, foreground=MUTED)
+        s.map("TNotebook.Tab", background=[("selected", EDGE)], foreground=[("selected", FG)])
+        s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG,
+                    rowheight=27, borderwidth=0)
+        s.configure("Treeview.Heading", background=EDGE, foreground=FG, padding=6)
+        s.map("Treeview", background=[("selected", "#246c62")], foreground=[("selected", FG)])
+        s.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=EDGE)
+
+    def tab(self, label):
+        frame = ttk.Frame(self.notebook, padding=16)
+        self.notebook.add(frame, text=label)
+        return frame
+
+    def heading(self, frame, text, subtitle=None):
+        ttk.Label(frame, text=text, font=("Sans", 16, "bold")).pack(anchor="w", pady=(0, 4))
+        if subtitle:
+            ttk.Label(frame, text=subtitle, style="Muted.TLabel", wraplength=950).pack(anchor="w", pady=(0, 13))
+
+    def input_row(self, parent, label, var, mode=None):
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=5)
+        ttk.Label(row, text=label, width=23).pack(side="left")
+        ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
+        if mode:
+            ttk.Button(row, text="Examinar…", command=lambda: self.browse(var, mode)).pack(side="left", padx=(8, 0))
+        return row
+
+    def browse(self, var, mode):
+        dialog = filedialog.askdirectory if mode == "dir" else filedialog.askopenfilename
+        value = dialog(parent=self.root)
+        if value:
+            var.set(value)
+
+    def tree(self, parent, cols, headings, widths, select="browse"):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode=select)
+        for key, label, width in zip(cols, headings, widths):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=65, stretch=key in ("title", "path", "detail"))
+        bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        tree.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        return tree
+
+    def build_library(self):
+        frame = self.library_tab
+        summary = tk.Frame(frame, bg=BG)
+        summary.pack(fill="x", pady=(0, 12))
+        self.metric = {}
+        for label in ("Juegos", "Completos", "Incompletos", "Sin estado / otros"):
+            tile = tk.Frame(summary, bg=PANEL, padx=14, pady=10)
+            tile.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            tk.Label(tile, text=label, fg=MUTED, bg=PANEL, font=("Sans", 10)).pack(anchor="w")
+            v = tk.StringVar(value="—")
+            tk.Label(tile, textvariable=v, fg=ACCENT if label == "Completos" else FG,
+                     bg=PANEL, font=("Sans", 21, "bold")).pack(anchor="w")
+            self.metric[label] = v
+        filters = ttk.Frame(frame)
+        filters.pack(fill="x", pady=(0, 10))
+        self.query = tk.StringVar()
+        self.platform = tk.StringVar(value="Todas")
+        self.filter_state = tk.StringVar(value="Todos")
+        self.missing = tk.BooleanVar()
+        ttk.Label(filters, text="Buscar").pack(side="left")
+        ttk.Entry(filters, textvariable=self.query, width=27).pack(side="left", padx=(6, 12), fill="x", expand=True)
+        self.platform_box = ttk.Combobox(filters, textvariable=self.platform, values=["Todas"], state="readonly", width=16)
+        self.platform_box.pack(side="left", padx=(0, 8))
+        ttk.Combobox(filters, textvariable=self.filter_state, values=["Todos", *STATUS.values()],
+                     state="readonly", width=16).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(filters, text="Faltan imágenes", variable=self.missing).pack(side="left")
+        for variable in (self.query, self.platform, self.filter_state, self.missing):
+            variable.trace_add("write", lambda *_: self.filter())
+        split = ttk.Panedwindow(frame, orient="vertical" if self.compact else "horizontal")
+        split.pack(fill="both", expand=True)
+        left = ttk.Frame(split)
+        right = ttk.Frame(split, padding=(12, 0, 0, 0))
+        split.add(left, weight=3); split.add(right, weight=2)
+        self.games = self.tree(left, ("title", "system", "status", "media"),
+            ("Título", "Sistema", "Editorial", "Imágenes"), (290, 90, 110, 75), "extended")
+        self.games.bind("<<TreeviewSelect>>", self.show_game)
+        for column in ("title","system","status","media"):
+            self.games.heading(column,command=lambda col=column:self.sort(col))
+        footer = ttk.Frame(left)
+        footer.pack(fill="x", pady=(8, 0))
+        self.pagination = tk.StringVar(value="0 resultados")
+        ttk.Label(footer, textvariable=self.pagination).pack(side="left")
+        ttk.Button(footer, text="Anterior", command=lambda: self.turn_page(-1)).pack(side="right")
+        ttk.Button(footer, text="Siguiente", command=lambda: self.turn_page(1)).pack(side="right", padx=6)
+        self.game_title = tk.StringVar(value="Selecciona un juego")
+        ttk.Label(right, textvariable=self.game_title, font=("Sans", 15, "bold"), wraplength=350).pack(anchor="w")
+        self.game_meta = tk.StringVar()
+        ttk.Label(right, textvariable=self.game_meta, style="Muted.TLabel", wraplength=350).pack(anchor="w", pady=(5, 8))
+        self.image_role = tk.StringVar(value="cover")
+        roles = ttk.Frame(right)
+        roles.pack(fill="x")
+        for label, role in (("Carátula", "cover"), ("Logo", "logo"), ("Captura", "screenshot")):
+            ttk.Radiobutton(roles, text=label, value=role, variable=self.image_role,
+                            command=self.request_image).pack(side="left", padx=(0, 8))
+        self.picture = tk.Label(right, bg=PANEL, fg=MUTED, text="Sin imagen", height=11)
+        self.picture.pack(fill="x", pady=8)
+        self.description = tk.Text(right, wrap="word", height=6, bg=PANEL, fg=FG, relief="flat",
+                                   padx=10, pady=8, font=("Sans", 10))
+        self.description.pack(fill="both", expand=True)
+        self.description.configure(state="disabled")
+        ttk.Button(right, text="Editar ficha…", command=self.edit_game).pack(anchor="w", pady=(8,0))
+        ttk.Button(right, text="Preparar manifiestos seleccionados…",
+                   command=self.manifests).pack(anchor="w", pady=(8, 0))
+
+    def build_import(self):
+        frame = self.import_tab
+        self.heading(frame, "Importar juegos", "Selecciona la carpeta de una plataforma o una carpeta con subcarpetas por sistema.")
+        self.source = tk.StringVar()
+        self.import_platform = tk.StringVar()
+        self.input_row(frame, "Carpeta de origen", self.source, "dir")
+        self.input_row(frame, "Plataforma (opcional)", self.import_platform)
+        ttk.Label(frame, text="Vacío = detectar el sistema por la primera subcarpeta. No se adivina por extensión.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(3, 10))
+        bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
+        ttk.Button(bar, text="Analizar archivos", style="Accent.TButton", command=self.plan).pack(side="left")
+        ttk.Button(bar, text="Abrir plan existente…", command=self.open_plan).pack(side="left", padx=8)
+        ttk.Button(bar, text="Importar plan aprobado…", command=self.import_approved).pack(side="left", padx=8)
+        self.plan_summary = tk.StringVar(value="Sin plan. No se copiará ni sobrescribirá ningún juego.")
+        ttk.Label(frame, textvariable=self.plan_summary, wraplength=970).pack(anchor="w", pady=8)
+        self.plan_filter = tk.StringVar(value="Todos")
+        ttk.Combobox(frame, textvariable=self.plan_filter, values=["Todos", *PLAN_LABELS.values()],
+                     state="readonly", width=25).pack(anchor="w", pady=(0, 8))
+        self.plan_filter.trace_add("write", lambda *_: self.render_plan())
+        self.plan_table = self.tree(frame, ("path", "system", "size", "state"),
+                                    ("Destino previsto", "Sistema", "Tamaño", "Resultado"),
+                                    (600, 110, 100, 180))
+
+    def build_editor(self):
+        frame = self.editor_tab
+        self.heading(frame, "Preparar catálogo incremental", "Reutiliza entregas C13 existentes; no realiza peticiones a ScreenScraper.")
+        self.batch = tk.StringVar()
+        self.input_row(frame, "Carpeta de lotes C13", self.batch, "dir")
+        bar = ttk.Frame(frame); bar.pack(fill="x", pady=12)
+        ttk.Button(bar, text="Preparar catálogo sin firma", style="Accent.TButton", command=self.catalog).pack(side="left")
+        ttk.Button(bar, text="Reconciliar copia editorial", command=self.editorial).pack(side="left", padx=10)
+        nextbar=ttk.Frame(frame); nextbar.pack(fill="x",pady=6)
+        ttk.Button(nextbar,text="Scraping de juegos nuevos…",command=self.scrape).pack(side="left")
+        ttk.Button(nextbar,text="Firmar candidato local…",command=self.seal).pack(side="left",padx=8)
+        self.editor_info = tk.StringVar(value="La firma crea un commit local verificable. No se publica en GitHub. El scraping requiere un montaje de solo lectura.")
+        ttk.Label(frame, textvariable=self.editor_info, wraplength=920).pack(anchor="w", pady=12)
+        self.editor_log = tk.Text(frame, bg=PANEL, fg=FG, relief="flat", height=18, padx=12, pady=10)
+        self.editor_log.pack(fill="both", expand=True); self.editor_log.configure(state="disabled")
+
+    def build_tasks(self):
+        frame = self.tasks_tab
+        self.heading(frame, "Cola de tareas", "Se ejecuta una tarea a la vez. Las tareas interrumpidas no se reinician automáticamente.")
+        self.task_table = self.tree(frame, ("detail", "state", "created"),
+                                    ("Tarea", "Estado", "Creada"), (450, 180, 190))
+        self.task_table.bind("<<TreeviewSelect>>", lambda _: self.show_task())
+        bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
+        ttk.Button(bar, text="Cancelar seleccionada", command=self.cancel).pack(side="left")
+        ttk.Button(bar, text="Ver resultado", command=self.open_result).pack(side="left", padx=8)
+        self.activity = ttk.Progressbar(bar, mode="indeterminate", length=120)
+        self.activity.pack(side="right")
+        self.task_log = tk.Text(frame, bg=PANEL, fg=FG, height=9, relief="flat", padx=10, pady=8)
+        self.task_log.pack(fill="x"); self.task_log.configure(state="disabled")
+        self.refresh_jobs()
+
+    def build_setup(self):
+        frame = self.setup_tab
+        self.heading(frame, "Fuentes de trabajo", "El commit de distribución y la clave pública fijan la base de lectura. La vista candidata es local y no firmada.")
+        self.dist = tk.StringVar(value=str(self.args.dist))
+        self.ref = tk.StringVar(value=self.args.ref)
+        self.key = tk.StringVar(value=str(self.args.public_key))
+        self.stage = tk.StringVar(value=str(self.args.stage or ""))
+        self.db = tk.StringVar(value=str(self.args.database or ""))
+        self.planner = tk.StringVar(value=str(self.args.planner))
+        self.worker = tk.StringVar(value=str(getattr(self.args,"worker",self.args.planner.with_name("gamingcloud-worker.py"))))
+        for label, var, mode in (("Repositorio distribución", self.dist, "dir"), ("Commit de referencia", self.ref, None),
+                ("Clave pública", self.key, "file"), ("Catálogo candidato", self.stage, "dir"),
+                ("Base editorial SQLite", self.db, "file"), ("Planificador Skyscraper", self.planner, "file"), ("Worker Skyscraper N21",self.worker,"file")):
+            self.input_row(frame, label, var, mode)
+        ttk.Button(frame, text="Cargar biblioteca", style="Accent.TButton", command=self.load_library).pack(anchor="w", pady=12)
+        ttk.Label(frame, text="Carpeta de resultados: " + str(self.jobs.state), style="Muted.TLabel",
+                  wraplength=900).pack(anchor="w", pady=8)
+
+    def load_library(self):
+        if self.pending_load is not None:
+            messagebox.showinfo("Biblioteca","Espera a que termine la carga actual.",parent=self.root); return
+        self.subtitle.set("Validando catálogo…")
+        self.pending_load = self.pool.submit(Library.load, self.dist.get(), self.ref.get(), Path(self.key.get()),
+                         self.stage.get() or None, self.db.get() or None)
+
+    def loaded(self):
+        self.platform_labels={f"{platform_name(p)} [{p}]":p for p in {r["platform"] for r in self.library.games.values()}}
+        self.platform_box.configure(values=["Todas", *sorted(self.platform_labels)])
+        self.platform.set("Todas")
+        counts = self.library.counts()
+        total = len(self.library.games)
+        for label, value in (("Juegos", total), ("Completos", counts["READY"]), ("Incompletos", counts["INCOMPLETE"]),
+                             ("Sin estado / otros", total-counts["READY"]-counts["INCOMPLETE"])):
+            self.metric[label].set(f"{value:,}".replace(",", "."))
+        rev = self.library.manifest["revision"]
+        self.subtitle.set(f"Revisión {rev}  ·  " + ("Vista candidata local, no firmada" if self.library.stage else "Base Git autenticada (local o remota)"))
+        self.filter()
+
+    def filter(self):
+        if self.library is None:
+            return
+        reverse = {value: key for key, value in STATUS.items()}
+        self.ids = self.library.select(self.query.get(), getattr(self,"platform_labels",{}).get(self.platform.get(),""),
+                                      reverse.get(self.filter_state.get(), ""), self.missing.get())
+        self.page = 0
+        self.apply_sort()
+        self.render_page()
+
+    def sort(self,column):
+        self.sort_desc = not self.sort_desc if self.sort_column==column else False
+        self.sort_column=column
+        self.apply_sort(); self.page=0; self.render_page()
+
+    def apply_sort(self):
+        if self.library is None: return
+        def key(gid):
+            row=self.library.games[gid]
+            value={"title":row["title"].casefold(),"system":platform_name(row["platform"]).casefold(),"status":STATUS[self.library.state(gid)],"media":len(row["images"])}[self.sort_column]
+            return value,gid
+        self.ids.sort(key=key,reverse=self.sort_desc)
+
+    def turn_page(self, delta):
+        self.page = max(0, min(self.page+delta, max(0, (len(self.ids)-1)//PAGE)))
+        self.render_page()
+
+    def render_page(self):
+        if self.library is None:
+            return
+        self.games.delete(*self.games.get_children())
+        start = self.page*PAGE
+        for gid in self.ids[start:start+PAGE]:
+            row = self.library.games[gid]
+            self.games.insert("", "end", iid=gid, values=(row["title"], platform_name(row["platform"]),
+                        STATUS[self.library.state(gid)], f"{len(row['images'])}/3"))
+        self.pagination.set(f"{len(self.ids)} juegos · Página {self.page+1}/{max(1,(len(self.ids)+PAGE-1)//PAGE)}")
+
+    def set_text(self, widget, text):
+        widget.configure(state="normal"); widget.delete("1.0", "end"); widget.insert("1.0", text); widget.configure(state="disabled")
+
+    def show_game(self, event=None):
+        selected = self.games.selection()
+        if not selected or self.library is None:
+            self.game_title.set("Selecciona un juego")
+            self.game_meta.set(""); self.set_text(self.description, "")
+            self.picture.configure(image="", text="Sin imagen", height=11)
+            self.image_token = None
+            return
+        gid = selected[0]; row = self.library.games[gid]
+        self.game_title.set(row["title"])
+        self.game_meta.set(f"{platform_name(row['platform'])} · {STATUS[self.library.state(gid)]}\n{self.library.resolver[gid]}")
+        detail = "\n".join(f"{LABELS[key]}: {float(row[key])*10:.1f}/10" if key=="rating" else f"{LABELS[key]}: {row[key]}" for key in ("developer", "publisher", "genre", "release_date", "players", "rating", "region", "language") if key in row)
+        self.set_text(self.description, (row.get("description") or "Sin descripción") + ("\n\n"+detail if detail else ""))
+        self.request_image()
+
+    def request_image(self):
+        selected = self.games.selection()
+        if not selected or self.library is None:
+            return
+        gid, role = selected[0], self.image_role.get()
+        self.image_token = (id(self.library), gid, role)
+        self.picture.configure(image="", text="Cargando imagen…", height=11)
+        # Discard queued image requests; decoding/I/O never blocks the UI.
+        if self.image_future is not None:
+            self.image_future.cancel()
+        lib = self.library
+        self.image_future = self.pool.submit(self.decode_image, lib, gid, role, self.image_token)
+
+    @staticmethod
+    def decode_image(library, gid, role, token):
+        raw = library.image(gid, role)
+        if raw is None:
+            return token, None
+        from PIL import Image
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > 32_000_000 or getattr(image, "n_frames", 1) != 1:
+                raise ValueError("IMAGE_LIMIT")
+            image.thumbnail((350, 240))
+            return token, image.convert("RGBA")
+
+    def base_fields(self):
+        return {"dist": self.dist.get(), "ref": self.ref.get(), "public-key": self.key.get()}
+
+    def submit(self, action, fields):
+        try:
+            self.jobs.submit(action, fields)
+            self.refresh_jobs()
+            self.notebook.select(self.tasks_tab)
+            return True
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Tarea bloqueada", str(exc), parent=self.root)
+            return False
+
+    def plan(self):
+        self.submit("plan", {"source": self.source.get(), "platform": self.import_platform.get().strip().lower()})
+
+    def open_plan(self):
+        path = filedialog.askdirectory(parent=self.root)
+        if path:
+            self.load_plan(Path(path))
+
+    def load_plan(self, path):
+        self.plan_path=None; self.plan_sha=None; self.plan_rows=[]
+        self.render_plan()
+        try:
+            self.plan_rows, counts, sha = import_review(path)
+            self.plan_path, self.plan_sha = Path(path)/"plan.json", sha
+            self.plan_summary.set(" · ".join(f"{PLAN_LABELS[k]}: {v}" for k,v in sorted(counts.items())) +
+                                  f"  |  SHA-256 {sha[:16]}…")
+            self.render_plan()
+            self.notebook.select(self.import_tab)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror("Plan no válido", str(exc), parent=self.root)
+
+    def render_plan(self):
+        self.plan_table.delete(*self.plan_table.get_children())
+        wanted = self.plan_filter.get()
+        rows = [r for r in self.plan_rows if wanted == "Todos" or PLAN_LABELS[r["state"]] == wanted]
+        for r in rows[:5000]:
+            self.plan_table.insert("", "end", values=(r["destination"], r["platform"],
+                                     human_bytes(r["size"]), PLAN_LABELS[r["state"]]))
+        if len(rows) > 5000:
+            self.status.set("Vista limitada a 5.000 filas; el plan JSON conserva todas.")
+
+    def catalog(self):
+        try:
+            batches = batch_dirs(self.batch.get()) if self.batch.get() else []
+            batches=list(dict.fromkeys([*batches,*self.extra_batches]))
+            fields={**self.base_fields(),"batches":batches}
+            if self.library and self.library.stage: fields["previous-stage"]=self.library.stage
+            self.submit("catalog",fields)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Lotes inválidos", str(exc), parent=self.root)
+
+    def editorial(self):
+        if self.library is None or self.library.mapping is None or not self.db.get():
+            messagebox.showinfo("Plan editorial", "Carga un catálogo candidato y una base editorial.", parent=self.root)
+            return
+        self.submit("scraper-preview", {"planner": self.planner.get(), "database": self.db.get(),
+                                       "mapping": self.library.mapping})
+
+    def candidate_fields(self):
+        if self.library is None or self.library.stage is None:
+            raise ValueError("Carga primero un candidato local")
+        return {**self.base_fields(),"stage":self.library.stage,"generation":self.library.manifest["generation"]}
+
+    def import_approved(self):
+        if not self.plan_path or not self.plan_rows:
+            messagebox.showinfo("Importación","Analiza y revisa primero un plan.",parent=self.root); return
+        if any(row["state"] not in {"NEW","IDENTICAL"} for row in self.plan_rows):
+            messagebox.showerror("Importación","El plan tiene conflictos o formatos pendientes.",parent=self.root); return
+        probe=simpledialog.askstring("Prueba de transporte","Identificador de prueba crypt PASS del mismo acceso OneDrive:",parent=self.root)
+        if not probe: return
+        count=sum(row["state"]=="NEW" for row in self.plan_rows)
+        size=sum(row["size"] for row in self.plan_rows if row["state"]=="NEW")
+        answer=simpledialog.askstring("Confirmar escritura real",
+            f"{count} nuevos · {human_bytes(size)}\nSHA del plan: {self.plan_sha}\n"
+            "El montaje debe ser RO, caché off. Confirma que NO hay otros escritores. "
+            "Escribe IMPORTAR para autorizar este plan exacto:",parent=self.root)
+        if answer=="IMPORTAR":
+            self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"probe":probe.strip(),"approved":True})
+
+    def edit_game(self):
+        selected=self.games.selection()
+        if len(selected)!=1 or not self.library or not self.library.stage:
+            messagebox.showinfo("Editor","Selecciona un juego del candidato local.",parent=self.root); return
+        gid=selected[0]; row=self.library.games[gid]
+        fields=self.candidate_fields()
+        win=tk.Toplevel(self.root); win.title("Editar ficha · candidato local"); win.transient(self.root)
+        win.configure(bg=BG); win.geometry("590x700")
+        frame=ttk.Frame(win,padding=10); frame.pack(fill="both",expand=True)
+        variables={}
+        for key in ("title","developer","publisher","genre","release_date","players","rating","region","language"):
+            var=variables[key]=tk.StringVar(value=str(row.get(key,"")))
+            self.input_row(frame,LABELS[key]+(" (0–1)" if key=="rating" else ""),var)
+        ttk.Label(frame,text="Descripción").pack(anchor="w")
+        desc=tk.Text(frame,height=5,wrap="word"); desc.pack(fill="x"); desc.insert("1.0",row.get("description",""))
+        images={}
+        def pick(role):
+            path=filedialog.askopenfilename(parent=win,title="Seleccionar imagen",filetypes=[("Imágenes","*.png *.jpg *.jpeg *.webp")])
+            if path:
+                try:
+                    image,_=image_data(path)
+                    images[role]={"path":path,"sha256":image["sha256"]}
+                    image_status.set("Imágenes seleccionadas: "+", ".join(images))
+                except Exception as exc: messagebox.showerror("Imagen inválida",str(exc),parent=win)
+        bar=ttk.Frame(frame); bar.pack(fill="x",pady=5)
+        for label,role in (("Carátula","cover"),("Logo","logo"),("Captura","screenshot")):
+            ttk.Button(bar,text=label,command=lambda r=role:pick(r)).pack(side="left")
+        image_status=tk.StringVar(value="Conservar imágenes existentes")
+        ttk.Label(frame,textvariable=image_status).pack(anchor="w")
+        def save():
+            try:
+                changes={}
+                for k,v in variables.items():
+                    val=v.get().strip()
+                    if val==str(row.get(k,"")): continue
+                    changes[k]=(float(val) if k=="rating" and val else int(val) if k=="players" and val.isdigit() else val or None)
+                text=desc.get("1.0","end-1c")
+                if text!=row["description"]: changes["description"]=text
+                edited_row(row,changes)
+                if not changes and not images: win.destroy(); return
+                raw=c.encode({"game":gid,"changes":changes,"images":images})
+                with tempfile.NamedTemporaryFile(dir=self.jobs.state,suffix=".json") as f:
+                    f.write(raw); f.flush()
+                    submitted=self.submit("edit",{**fields,"request":Path(f.name),"request-sha256":c.digest(raw)})
+                if submitted: win.destroy()
+            except (ValueError,OSError) as exc: messagebox.showerror("Edición",str(exc),parent=win)
+        ttk.Button(frame,text="Guardar candidato revisado",style="Accent.TButton",command=save).pack(anchor="w",pady=8)
+
+    def scrape(self):
+        try: fields=self.candidate_fields()
+        except ValueError as exc: messagebox.showinfo("Scraping",str(exc),parent=self.root); return
+        n=simpledialog.askinteger("Nuevos juegos","Máximo de juegos nuevos (1–100). No repite READY ni intentos anteriores.",minvalue=1,maxvalue=100,initialvalue=10,parent=self.root)
+        if n and messagebox.askyesno("ScreenScraper","Se consumirán peticiones reales. Solo novedades, con montaje RO y caché off. ¿Continuar?",parent=self.root):
+            self.submit("scrape",{**fields,"worker":self.worker.get(),"limit":str(n),"approved":True})
+
+    def seal(self):
+        try: fields=self.candidate_fields()
+        except ValueError as exc: messagebox.showinfo("Firma",str(exc),parent=self.root); return
+        keydir=filedialog.askdirectory(title="Directorio privado de la clave de firma existente",parent=self.root)
+        if keydir and simpledialog.askstring("Firma local","Se comprobarán todos los recursos vivos. No se publicará. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
+            self.submit("seal",{**fields,"key-directory":keydir,"approved":True})
+
+    def manifests(self):
+        gids = list(self.games.selection())
+        if not gids or self.library is None:
+            return
+        if self.library.stage is not None:
+            messagebox.showinfo("Manifiestos", "Carga la base GitHub firmada (sin carpeta candidata). "
+                                "El productor exige inventario autenticado y montaje de solo lectura.", parent=self.root)
+            return
+        policy = filedialog.askopenfilename(title="Política de dependencias firmada", parent=self.root)
+        if not policy:
+            return
+        sha = simpledialog.askstring("Política", "SHA-256 aprobado de esta política:", parent=self.root)
+        if sha:
+            fields={**self.base_fields(),"policy":policy,"policy-sha256":sha,"games":gids}
+            if messagebox.askyesno("Manifiestos","¿Firmar localmente con la clave existente? No = preparar sin firma.",parent=self.root):
+                key=filedialog.askopenfilename(title="Clave privada existente",parent=self.root)
+                if not key: return
+                if simpledialog.askstring("Firma","Escribe FIRMAR para autorizar:",parent=self.root)!="FIRMAR": return
+                fields.update({"signing-key":key,"approved":True})
+            self.submit("manifest",fields)
+
+    def refresh_jobs(self):
+        selected = self.task_table.selection()
+        self.task_table.delete(*self.task_table.get_children())
+        for jid, row in sorted(self.jobs.rows.items(), key=lambda pair: pair[1]["created"], reverse=True):
+            self.task_table.insert("", "end", iid=jid, values=(TASKS[row["action"]], JOB_LABELS[row["status"]],
+                                    datetime.fromtimestamp(row["created"]).strftime("%d/%m %H:%M:%S")))
+        if selected and self.task_table.exists(selected[0]):
+            self.task_table.selection_set(selected[0])
+
+    def selected_job(self):
+        selection = self.task_table.selection()
+        return selection[0] if selection else None
+
+    def show_task(self):
+        jid = self.selected_job()
+        log = self.jobs.log(jid) if jid else ""
+        if self.shown_log != (jid, log):
+            self.set_text(self.task_log, log)
+            self.shown_log = (jid, log)
+
+    def cancel(self):
+        jid = self.selected_job()
+        if jid:
+            self.jobs.cancel(jid); self.refresh_jobs()
+
+    def open_result(self):
+        jid = self.selected_job()
+        if jid is None:
+            return
+        try:
+            action = self.jobs.rows[jid]["action"]
+            if action=="scrape" and self.jobs.rows[jid]["status"]=="FAILED":
+                output=self.jobs.state/jid/"result"
+                if not (output/"report.json").is_file(): raise ValueError("No hay informe recuperable")
+                if not messagebox.askyesno("Revisión requerida","La tarea no completó todos los juegos. ¿Revisar los lotes válidos recuperados?",parent=self.root): return
+            else:
+                output = self.jobs.result(jid)
+            if action == "plan":
+                self.load_plan(output)
+            elif action in {"catalog","edit"}:
+                self.stage.set(str(output)); self.load_library()
+                if action=="catalog":
+                    self.extra_batches.clear(); self.batch.set("")
+                self.notebook.select(self.library_tab)
+            elif action == "scraper-preview":
+                self.db.set(str(output/"editorial.sqlite3")); self.load_library()
+                self.notebook.select(self.library_tab)
+            elif action=="seal":
+                report=c.decode((output/"report.json").read_bytes())
+                self.ref.set(report["commit"]); self.stage.set(""); self.load_library()
+                self.notebook.select(self.library_tab)
+            elif action=="scrape":
+                report=c.decode((output/"report.json").read_bytes())
+                self.extra_batches.extend(Path(p) for p in report["batches"])
+                self.db.set(report["database"]); self.load_library()
+                self.editor_info.set(f"{len(self.extra_batches)} lotes pendientes. Pulsa Preparar catálogo sin firma.")
+                self.notebook.select(self.editor_tab)
+            else:
+                self.editor_info.set("Resultado local: " + str(output))
+                self.set_text(self.editor_log, self.jobs.log(jid))
+                self.notebook.select(self.editor_tab)
+        except (ValueError, OSError, KeyError) as exc:
+            messagebox.showinfo("Resultado no disponible", str(exc), parent=self.root)
+
+    def poll(self):
+        if self.pending_load is not None and self.pending_load.done():
+            future, self.pending_load = self.pending_load, None
+            try:
+                self.library = future.result()
+                self.loaded()
+            except Exception:
+                self.library = None
+                self.ids = []
+                self.games.delete(*self.games.get_children())
+                for v in self.metric.values(): v.set("—")
+                self.subtitle.set("No se pudo verificar la biblioteca")
+                self.status.set("Revisa las rutas, el commit y los archivos en Configuración.")
+        if self.image_future is not None and self.image_future.done():
+            future, self.image_future = self.image_future, None
+            try:
+                token, img = future.result()
+                if token == self.image_token:
+                    from PIL import ImageTk
+                    self.photo = ImageTk.PhotoImage(img) if img is not None else None
+                    if self.photo:
+                        self.picture.configure(image=self.photo, text="", height=img.height)
+                    else:
+                        self.picture.configure(image="", text="Imagen no disponible", height=11)
+            except Exception:
+                self.picture.configure(image="", text="Imagen no disponible o inválida", height=11)
+        if self.jobs.tick():
+            self.refresh_jobs()
+        if self.jobs.active:
+            if self.last_job != self.jobs.active:
+                self.activity.start(15)
+            self.last_job = self.jobs.active
+            self.status.set("Tarea en ejecución: " + TASKS[self.jobs.rows[self.jobs.active]["action"]])
+        elif self.last_job:
+            self.activity.stop()
+            self.status.set("Tarea terminada · consulta su estado y resultado en Tareas")
+            self.last_job = None
+        if self.selected_job():
+            self.show_task()
+        self.root.after(350, self.poll)
+
+    def close(self):
+        if self.jobs.child is not None or any(self.jobs.rows[j]["status"] == "QUEUED" for j,_ in self.jobs.pending):
+            messagebox.showinfo("Tareas activas", "Cancela o espera a que terminen las tareas antes de cerrar.", parent=self.root)
+            return
+        self.jobs.close()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.root.destroy()
+
+
+def main():
+    os.umask(0o077)
+    args = options()
+    if args.check:
+        library = Library.load(args.dist, args.ref, args.public_key, args.stage, args.database)
+        print(json.dumps({"games": len(library.games), "revision": library.manifest["revision"],
+                          "states": library.counts(), "baseline_signature": "PASS", "candidate_signed": False if library.stage else None,
+                          "publication": False}, indent=2))
+        return
+    root = tk.Tk()
+    try:
+        App(root, args)
+    except (OSError, ValueError) as exc:
+        messagebox.showerror("Gaming Manager", str(exc), parent=root)
+        root.destroy()
+        return
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
