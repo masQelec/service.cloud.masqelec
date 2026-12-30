@@ -1,5 +1,19 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R26-N23-G7 · candidato de integración nativa (2026-12-30)
+
+EmuELEC E2: `84f808d9e50a3f06239ffcc77dca3d7f9c8b4a3b`, master, 1.0.44.
+G6: candidato firmado local, revisión 17, `2ffc6bdac44635ff136fa0f0cb7115329371d84c`;
+última revisión publicada observada: 16, `c26a08fcf1329f52375310d9553d97ad077ce2af`.
+
+G7: activación atómica autenticada en laboratorio y validación de peticiones E2.
+Quedan pendientes la prueba del candidato real en Ubuntu, las reservas FUSE,
+attach, release y recuperación histórica. Capacidad nativa desactivada.
+No se autoriza instalación física, publicación, descarga nativa, homologación NE
+ni ejecución Cloud de SMG.
+
+Ver [ACK y condiciones pendientes](../../R26_N23_G7_ACK_EMUELEC.md).
+
 ## R30 · cierre funcional MASTER NG 2026-12-29 (vigente)
 
 Cloud 2.3.43 RC19 FIX1, commit funcional

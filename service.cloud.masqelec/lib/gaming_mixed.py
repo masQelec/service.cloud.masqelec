@@ -772,6 +772,9 @@ def command(request, mixed):
 def handle_request(request):
     from .gaming_arcade_cache import CacheError
     try:
+        if isinstance(request, dict) and request.get("extensions") == ["native-tree/1"]:
+            from . import gaming_native_protocol as native_protocol
+            return {"version": VERSION, **native_protocol.blocked(request)}
         validate(request)
         boot = gaming.BOOT.read_text().strip()
         result = command(request, configured(boot))

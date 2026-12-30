@@ -96,7 +96,36 @@ class Projection(pyfuse3.Operations):
         attr.entry_timeout = attr.attr_timeout = 1
         return attr
 
+    def _metadata_guard(self):
+        if hasattr(self.adapter, "check_metadata"):
+            try:
+                self.adapter.check_metadata()
+            except (OSError, ValueError, RuntimeError):
+                self.failures += 1
+                self.io_failure.set()
+                raise pyfuse3.FUSEError(errno.EIO) from None
+
+    async def statfs(self, ctx):
+        if not hasattr(self.adapter, "filesystem_info"):
+            return await super().statfs(ctx)
+        self._metadata_guard()
+        try:
+            info = self.adapter.filesystem_info()
+        except (OSError, ValueError, RuntimeError):
+            self.failures += 1
+            self.io_failure.set()
+            raise pyfuse3.FUSEError(errno.EIO) from None
+        result = pyfuse3.StatvfsData()
+        result.f_bsize = result.f_frsize = 4096
+        result.f_blocks = (info["bytes"] + 4095) // 4096
+        result.f_bfree = result.f_bavail = 0
+        result.f_files = info["entries"]
+        result.f_ffree = result.f_favail = 0
+        result.f_namemax = 255
+        return result
+
     async def lookup(self, parent_inode, name, ctx=None):
+        self._metadata_guard()
         directory = self._node(parent_inode)
         if name == b".":
             return self._attr(directory)
@@ -108,14 +137,17 @@ class Projection(pyfuse3.Operations):
         return self._attr(child)
 
     async def getattr(self, inode, ctx=None):
+        self._metadata_guard()
         return self._attr(self._node(inode))
 
     async def opendir(self, inode, ctx):
+        self._metadata_guard()
         if not self._node(inode).directory:
             raise pyfuse3.FUSEError(errno.ENOTDIR)
         return inode
 
     async def readdir(self, inode, start_id, token):
+        self._metadata_guard()
         for index, (name, child) in enumerate(self._node(inode).children.items(), 1):
             if index > start_id and not pyfuse3.readdir_reply(token, name, self._attr(child), index):
                 break

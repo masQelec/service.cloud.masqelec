@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "E2 native-tree/1 request, HOLD",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "operation", "extensions"],
+  "properties": {
+    "version": {"const": "gaming-mixed/1"},
+    "operation": {"enum": ["capabilities", "prepare", "status", "handoff", "attach", "cancel", "release", "reconcile"]},
+    "extensions": {"const": ["native-tree/1"]},
+    "boot": {"$ref": "#/$defs/uuid"},
+    "session": {"$ref": "#/$defs/uuid"},
+    "reservation": {"$ref": "#/$defs/uuid"},
+    "library": {"const": "11111111-2222-4333-8444-555555555555"},
+    "generation": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
+    "system": {"const": "ports"},
+    "game": {"type": "string", "pattern": "^gc-[0-9a-f]{32}$"},
+    "native": {"$ref": "native-selection.schema.json"}
+  },
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+  },
+  "if": {"properties": {"operation": {"const": "capabilities"}}},
+  "then": {"maxProperties": 3},
+  "else": {"required": ["boot", "session", "reservation", "library", "generation", "system", "game", "native"]}
+}

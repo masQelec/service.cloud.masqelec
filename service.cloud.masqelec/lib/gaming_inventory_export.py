@@ -30,8 +30,7 @@ def build_mapping(view):
         )
     )
 
-    nav.validate_resolver(manifest, indexed, resolver)
-    nav.authenticate_binding(manifest, resolver, view["binding"])
+    nav.validate_bound_view(view)
 
     games = {}
 

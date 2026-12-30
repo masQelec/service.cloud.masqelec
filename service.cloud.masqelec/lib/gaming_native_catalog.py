@@ -58,15 +58,38 @@ def sign(manifest, port, private, public):
     authenticate(raw, manifest, public)
     return raw
 
-def snapshot(store):
+def signed_view(store):
     view = store.read()
     native.require(view and "binding" in view and "resolver" in view, "NATIVE_NAVIGATION_UNAVAILABLE")
-    return view["manifest"]
+    return view
+
+
+def snapshot(store):
+    return signed_view(store)["manifest"]
+
+
+def embedded(view, public):
+    """Use the generation-atomic native envelope, not the legacy side cache."""
+    if "native" not in view:
+        return None
+    from . import gaming_native_navigation as nn
+    raw = native.canonical(view["native"])
+    nn.verify_parts(view["manifest"], view["index"], view["resolver"], view["binding"], raw,
+                    public=public)
+    return raw
+
 
 def sync(store, transport, guard=lambda: None, *, public=None):
     """No mutation of existing navigation. Absent sidecar is normal."""
-    manifest = snapshot(store)
+    view = signed_view(store)
+    manifest = view["manifest"]
     public = nav.navigation_key() if public is None else public
+    if "native" in view:
+        guard()
+        embedded(view, public)
+        guard()
+        native.require(snapshot(store) == manifest, "NATIVE_NAVIGATION_CHANGED")
+        return "VERIFIED"
     path = store.directory / CACHE
     _private_dir(store.directory)
     guard()
@@ -82,7 +105,13 @@ def sync(store, transport, guard=lambda: None, *, public=None):
     return "VERIFIED"
 
 def read_cached(store, *, public=None):
-    manifest = snapshot(store)
+    view = signed_view(store)
+    manifest = view["manifest"]
+    public = nav.navigation_key() if public is None else public
+    if "native" in view:
+        raw = embedded(view, public)
+        native.require(snapshot(store) == manifest, "NATIVE_NAVIGATION_CHANGED")
+        return raw
     _private_dir(store.directory)
     path = store.directory / CACHE
     try:
@@ -96,7 +125,7 @@ def read_cached(store, *, public=None):
                        and 0 < info.st_size <= LIMIT, "NATIVE_CACHE_UNSAFE")
         raw = stream.read(LIMIT+1)
         native.require(len(raw) == info.st_size, "NATIVE_CACHE_CHANGED")
-    authenticate(raw, manifest, nav.navigation_key() if public is None else public)
+    authenticate(raw, manifest, public)
     native.require(snapshot(store) == manifest, "NATIVE_NAVIGATION_CHANGED")
     return raw
 

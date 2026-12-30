@@ -72,9 +72,11 @@ class VerifiedTree:
     The guard is checked even on cache hits. Any I/O or authorization failure
     poisons the reservation; retry requires a fresh authenticated reservation.
     """
-    def __init__(self, selection, source, cache_dir, *, budget=CACHE_MAX):
+    def __init__(self, selection, source, cache_dir, *, budget=CACHE_MAX, metadata_guard=None, read_guard=None):
         native.require(type(budget) is int and 0 < budget <= CACHE_MAX, "NATIVE_CACHE_BUDGET")
         self.selection, self.source, self.budget = selection, source, budget
+        self.metadata_guard = metadata_guard or source.check
+        self.read_guard = read_guard or (lambda: None)
         entries = native.validate_entries(selection.port["entries"])
         self.files = {r["path"]: dict(r) for r in entries if r["kind"] == "file"}
         self.dirs = tuple(r["path"] for r in entries if r["kind"] == "directory")
@@ -91,6 +93,7 @@ class VerifiedTree:
 
     def _check(self):
         native.require(not self.failed and not self.closed, "NATIVE_RESERVATION_FAULTED")
+        self.read_guard()
         self.source.check()
 
     def _clear(self):
@@ -177,13 +180,25 @@ class VerifiedTree:
 
     # Adapter shape shared with the existing FUSE worker. Reservation ownership
     # remains a caller precondition, not a second session manager.
+    def check_metadata(self):
+        # Caller must supply the reservation metadata fence (PREPARED/OFFERED
+        # may inspect layout). It must never authorize bytes.
+        native.require(not self.failed and not self.closed, "NATIVE_RESERVATION_FAULTED")
+        self.metadata_guard()
+
     def directories(self):
+        self.check_metadata()
         return self.dirs
+
+    def filesystem_info(self):
+        self.check_metadata()
+        return {"bytes": sum(row["bytes"] for row in self.files.values()),
+                "entries": len(self.files) + len(self.dirs) + 1}
 
     def layout(self, version, **identity):
         self.selection.check(identity)
-        with self._operation():
-            return None, None, [(p, p, r["bytes"]) for p, r in self.files.items()]
+        self.check_metadata()
+        return None, None, [(p, p, r["bytes"]) for p, r in self.files.items()]
 
     def authorized_read(self, version, *, resource_id, offset, count, **identity):
         self.selection.check(identity)

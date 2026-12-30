@@ -70,6 +70,9 @@ class Direct(mixed.Mixed):
                 raise mixed.Denied("CATALOG_NOT_PINNED")
         groups = {}
         for gid, row in doc["index"]["games"].items():
+            # Native selection is not granted by any legacy mixed extension.
+            if row["format"] == "native":
+                continue
             entry = policy.selection(doc, gid, rules) if extended else None
             declared = rules and gid in rules["body"]["games"]
             allowed = entry is not None or (not declared and eligible(row))
@@ -106,7 +109,8 @@ class Direct(mixed.Mixed):
             raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
         row = doc["index"]["games"].get(request["game"])
         if (request["library"] != nav.LIBRARY or request["generation"] != doc["manifest"]["generation"]
-                or not row or row["platform"] != request["system"] or not (eligible(row) or entry is not None)):
+                or not row or row["platform"] != request["system"] or row["format"] == "native"
+                or not (eligible(row) or entry is not None)):
             raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
         return row
 

@@ -232,7 +232,9 @@ def activate(directory, raw):
 
 def selection(doc, gid, policy):
     row = doc["index"]["games"][gid]
-    path = doc["resolver"]["paths"][gid]
+    path = doc["resolver"]["paths"].get(gid)
+    if path is None or row.get("format") == "native":
+        return None
     entry = policy["body"]["games"].get(gid) if policy else None
     if entry and (entry["system"] == row["platform"] and entry["files"][0]["path"] == path
                   and entry["files"][0]["revision"] == row.get("resource_revision")):

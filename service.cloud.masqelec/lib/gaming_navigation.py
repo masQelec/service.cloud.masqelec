@@ -27,6 +27,8 @@ PROFILE = Path("/storage/.kodi/userdata/addon_data/service.cloud.masqelec")
 DIRECTORY = "gaming-navigation-v1"
 LIMIT = 8 * 1024**2
 MAX_ENTRIES = 85000
+# Native sidecar is included in the same journalled view, never a second floor.
+VIEW_LIMIT = 2 * LIMIT + 8192 + 2 * 1024**2
 EXCLUSIVE = fcntl.LOCK_EX | fcntl.LOCK_NB
 PLATFORM = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 MEDIA = {"cover", "logo", "screenshot"}
@@ -392,6 +394,32 @@ def validate_resolver(m, indexed, resolver):
     return resolver
 
 
+def has_native(indexed):
+    return any(row.get("format") == "native" for row in indexed["games"].values())
+
+
+def validate_bound_view(view):
+    """Validate both signed objects before any activation or recovery."""
+    keys = {"manifest", "index", "resolver", "binding"}
+    if not isinstance(view, dict) or set(view) not in (keys, keys | {"native"}):
+        raise ValueError("Invalid signed Gaming view")
+    m = manifest(c.encode(view["manifest"]))
+    indexed = validate_index(c.checked_bytes(c.encode(view["index"]), m["bytes"],
+                                             m["generation"], LIMIT))
+    if has_native(indexed):
+        if "native" not in view:
+            raise ValueError("NATIVE_CATALOG_REQUIRED")
+        from . import gaming_native_navigation as nn, native_port_manifest as native
+        nn.verify_parts(m, indexed, view["resolver"], view["binding"],
+                        native.canonical(view["native"]))
+    else:
+        if "native" in view:
+            raise ValueError("NATIVE_NAVIGATION_REQUIRED")
+        validate_resolver(m, indexed, view["resolver"])
+        authenticate_binding(m, view["resolver"], view["binding"])
+    return m
+
+
 def object_path(value):
     return BASE + "index-" + value["generation"] + ".json"
 
@@ -431,20 +459,22 @@ class Store:
     def _read_uncached(self):
         try:
             with self.path.open("rb") as stream:
-                raw = stream.read(2 * LIMIT + 8193)
+                raw = stream.read(VIEW_LIMIT + 1)
         except FileNotFoundError:
             return None
-        if len(raw) > 2 * LIMIT + 8192:
+        if len(raw) > VIEW_LIMIT:
             raise ValueError("Stored Gaming navigation is oversized")
         view = c.decode(raw)
-        if not isinstance(view, dict) or set(view) not in ({"manifest", "index"}, {"manifest", "index", "resolver", "binding"}):
+        if not isinstance(view, dict):
             raise ValueError("Invalid stored Gaming navigation view")
-        m = manifest(c.encode(view["manifest"]))
-        index_raw = c.encode(view["index"])
-        validate_index(c.checked_bytes(index_raw, m["bytes"], m["generation"], LIMIT))
-        if "resolver" in view:
-            validate_resolver(m, view["index"], view["resolver"])
-            authenticate_binding(m, view["resolver"], view["binding"])
+        if set(view) == {"manifest", "index"}:
+            m = manifest(c.encode(view["manifest"]))
+            indexed = validate_index(c.checked_bytes(c.encode(view["index"]),
+                                                     m["bytes"], m["generation"], LIMIT))
+            if has_native(indexed):
+                raise ValueError("NATIVE_CATALOG_REQUIRED")
+        else:
+            m = validate_bound_view(view)
             self.check_floor(m)
         return view
 
@@ -484,23 +514,21 @@ class Store:
         finally:
             lock.__exit__(None, None, None)
 
-    def activate(self, m, indexed, resolver, binding, *, guard=lambda: None):
+    def activate(self, m, indexed, resolver, binding, *, guard=lambda: None, native=None):
         from .rclone_two_mount_journal import _sync
 
         with self.activation_lock(guard):
             guard()
             self._recover_activation_locked()
             self.check_floor(m)
-            authenticate_binding(m, resolver, binding)
-
+            view = {"manifest": m, "index": indexed, "resolver": resolver, "binding": binding}
+            if native is not None:
+                view["native"] = native
+            validate_bound_view(view)
             pending = self.directory / "view-pending.json"
-
-            payload = c.encode({
-                "manifest": m,
-                "index": indexed,
-                "resolver": resolver,
-                "binding": binding,
-            })
+            payload = c.encode(view)
+            if len(payload) > VIEW_LIMIT:
+                raise ValueError("Oversized Gaming view")
 
             # Allocate and persist the complete candidate first.
             _replace_private(pending, payload)
@@ -526,35 +554,17 @@ class Store:
 
         try:
             raw = gaming_media_store.read_private_document(
-                pending, 2 * LIMIT + 8192,
+                pending, VIEW_LIMIT,
             )
         except FileNotFoundError:
             return False
 
-        if len(raw) > 2 * LIMIT + 8192:
+        if len(raw) > VIEW_LIMIT:
             raise ValueError("Oversized pending Gaming view")
 
         view = c.decode(raw)
 
-        if set(view) != {
-            "manifest", "index", "resolver", "binding",
-        }:
-            raise ValueError("Invalid pending Gaming view")
-
-        m = manifest(c.encode(view["manifest"]))
-
-        validate_index(c.checked_bytes(
-            c.encode(view["index"]),
-            m["bytes"],
-            m["generation"],
-            LIMIT,
-        ))
-
-        validate_resolver(m, view["index"], view["resolver"])
-
-        authenticate_binding(
-            m, view["resolver"], view["binding"],
-        )
+        m = validate_bound_view(view)
 
         floor = self.revision_floor()
 
@@ -709,11 +719,24 @@ class Store:
             indexed = complete(transport, m)
             if before and before["index"]["games"] and not indexed["games"]:
                 raise ValueError("Empty navigation update would discard the library")
-            resolver = validate_resolver(m, indexed, c.decode(c.fetch(transport, resolver_path(m), LIMIT)))
-            binding = authenticate_binding(m, resolver, c.decode(c.fetch(transport, binding_path(m), 4096)))
+            resolver = c.decode(c.fetch(transport, resolver_path(m), LIMIT))
+            binding = c.decode(c.fetch(transport, binding_path(m), 4096))
+            native_envelope = None
+            view = {"manifest": m, "index": indexed, "resolver": resolver, "binding": binding}
+            if has_native(indexed):
+                from . import gaming_native_catalog as nc, native_port_manifest as native
+                raw = c.fetch(transport, nc.object_path(m), nc.LIMIT)
+                native_envelope = native.decode(raw)
+                if native.canonical(native_envelope) != raw:
+                    raise ValueError("NATIVE_CATALOG_ENVELOPE")
+                view["native"] = native_envelope
+            validate_bound_view(view)
             self.images(indexed, transport, guard=guard)
             guard()
-            self.activate(m, indexed, resolver, binding, guard=guard)
+            if native_envelope is None:
+                self.activate(m, indexed, resolver, binding, guard=guard)
+            else:
+                self.activate(m, indexed, resolver, binding, guard=guard, native=native_envelope)
             return "ACTIVATED"
 
     def publish(self, transport, data, guard=lambda: None, *, now=time.time, preserve_metadata=False,
@@ -738,6 +761,8 @@ class Store:
                     old_data = cached["index"]
             if old and old_data is None:
                 old_data = complete(transport, old)
+            if has_native(data) or (old_data and has_native(old_data)):
+                raise Deferred("gaming_native_publication_requires_ubuntu")
             remote_resolver = remote_binding = None
             if editorial_mode and old:
                 if cached and cached["manifest"] == old and "binding" in cached:
@@ -968,6 +993,8 @@ def resolve(session, boot, system, identity, generation):
     row = view["index"]["games"].get(identity)
     if generation != view["manifest"]["generation"] or not row or row["platform"] != system:
         return {"result": "BLOCKED", "reason": "NAVIGATION_CHANGED"}
+    if row["format"] == "native":
+        return {"result": "BLOCKED", "reason": "NATIVE_RUNTIME_HOLD"}
     mixed = gaming_mixed.configured(boot)
     if mixed is None:
         return {"result": "BLOCKED", "reason": "MIXED_DISABLED"}

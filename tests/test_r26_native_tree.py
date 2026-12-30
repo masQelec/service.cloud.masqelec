@@ -48,6 +48,22 @@ class NativeTree(unittest.TestCase):
         self.assertEqual(self.source.opens,["gamedata/a"])
         self.tree.verify_open("gamedata/zero")
         self.assertIn("gamedata/zero",self.source.opens)
+    def test_metadata_before_attach_never_reads_payload(self):
+        self.tree.close()
+        def deny():
+            raise PermissionError("NATIVE_NOT_RUNNING")
+        tree = VerifiedTree(self.tree.selection, self.source, self.tmp.name, budget=8,
+                            metadata_guard=lambda: None, read_guard=deny)
+        self.addCleanup(tree.close)
+        self.assertIn("embedded/empty", tree.directories())
+        self.assertEqual(len(tree.layout(None)[2]), 4)
+        self.assertEqual(tree.filesystem_info()["entries"], 8)
+        self.assertEqual(self.source.opens, [])
+        with self.assertRaises(PermissionError):
+            tree.verify_open("gamedata/zero")
+        self.assertEqual(self.source.opens, [])
+        self.assertTrue(tree.failed)
+
     def test_lru(self):
         self.tree.read("gamedata/a",0,1)
         self.tree.read("gamedata/b",0,1)
@@ -136,6 +152,7 @@ class FUSELab(unittest.TestCase):
                 code="""import os,sys,pathlib
 root=pathlib.Path(sys.argv[1])
 assert (root/'embedded/empty').is_dir()
+assert os.statvfs(root).f_bavail == 0
 assert (root/'gamedata/zero').read_bytes()==b''
 with (root/'gamedata/a').open('rb') as f:
     f.seek(2)
