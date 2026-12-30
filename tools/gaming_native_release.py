@@ -39,7 +39,10 @@ def prepare(lib, inventory, key, output, scanner, parent, guard=lambda: None, fi
     base = lib.baseline
     native.require(base.ref == parent, "NATIVE_BASE_NOT_REMOTE_HEAD")
     old, oldindex, oldresolver = validate_baseline(base,public)
-    wanted = {gid:(lib.resolver[gid],row["resource_revision"]) for gid,row in lib.games.items()}
+    if nav.has_native(oldindex):
+        from gaming_ubuntu_stage import native_port
+        native.require(native_port(base,old,public)==port,"NATIVE_MANIFEST_CHANGED")
+    wanted = {gid:(path,lib.games[gid]["resource_revision"]) for gid,path in lib.resolver.items()}
     native.require(oldindex["games"].keys() <= lib.games.keys()
                    and all(lib.resolver[g]==p for g,p in oldresolver["paths"].items()),
                    "NATIVE_IDENTITY_CHANGED")

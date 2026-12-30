@@ -5,7 +5,7 @@ from pathlib import Path
 import os
 import tempfile
 from lib import gaming_navigation as nav, gaming_catalog as c
-from gaming_ubuntu_stage import GitBaseline, validate_baseline
+from gaming_ubuntu_stage import GitBaseline, validate_baseline, ordinary_index
 
 
 def reconcile(previous, resolver, live):
@@ -41,7 +41,7 @@ def scan(mount):
 def prepare(baseline, public, mount):
     manifest, old, resolver = validate_baseline(baseline, public)
     live = scan(mount)
-    delta = reconcile(old, resolver, live)
+    delta = reconcile(ordinary_index(old), resolver, live)
     observed = scan(mount)
     def identity(data):
         return {gid: (row['relative_path'], row['resource_revision']) for gid, row in data['games'].items()}

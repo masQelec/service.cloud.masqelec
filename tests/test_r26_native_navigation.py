@@ -44,13 +44,12 @@ class NativeNavigation(unittest.TestCase):
         candidate=GitBaseline(self.repo,r["commit"])
         m,new,paths,port,raw=nn.verify(candidate,self.public)
         self.assertEqual(m["revision"],17)
-        self.assertEqual(new["games"].pop(r["game"]),nn.row(port))
-        self.assertEqual(new,index)
+        self.assertEqual(new["games"][r["game"]],nn.row(port))
+        self.assertEqual(dict(new,games={gid:row for gid,row in new["games"].items() if gid!=r["game"]}),index)
         self.assertEqual(paths["paths"],resolver["paths"])
         self.assertEqual(r["manifest_digest"],native.sha(raw))
         self.assertFalse(r["published"] or r["launch"] or r["download"])
-        with self.assertRaises(ValueError):
-            validate_baseline(candidate,self.public)
+        self.assertEqual(validate_baseline(candidate,self.public),(m,new,paths))
         self.assertEqual(self.git("rev-parse","HEAD").decode().strip(),self.ref)
         self.assertEqual(self.db.read_bytes(),self.before)
 

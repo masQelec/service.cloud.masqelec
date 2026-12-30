@@ -16,7 +16,7 @@ from gaming_manager import (ImportRemote, direct_scan, identities, require_stabl
                             safe_output)
 from gaming_import_transfer import validate, fingerprint, execute, private_dir, lock, record
 from gaming_remote_qualification import discover, STATE, MOUNT, JOB, DirectRead
-from gaming_ubuntu_stage import write_file, validate_baseline
+from gaming_ubuntu_stage import write_file, validate_baseline, preview_resolver, carried_native
 from gaming_ubuntu_download import pinned_public
 
 EDITABLE = nav.EDITORIAL | {"title", "description"}
@@ -94,6 +94,7 @@ def edit_candidate(lib, gid, expected, changes, images, output):
     require(lib.stage is not None and lib.manifest["generation"]==expected, "CANDIDATE_CHANGED")
     require(gid in lib.games and set(images)<=nav.MEDIA,"GAME_OR_IMAGE_INVALID")
     safe_output(output,(MOUNT,lib.stage,lib.baseline.repo))
+    require(lib.games[gid].get("format") != "native", "NATIVE_EDITORIAL_REQUIRES_MANIFEST_WORKFLOW")
     row=edited_row(lib.games[gid],changes)
     row["images"]=dict(row["images"])
     replacements={}
@@ -106,11 +107,11 @@ def edit_candidate(lib, gid, expected, changes, images, output):
     indexed={"schema":nav.VERSION,"library":nav.LIBRARY,"games":{**lib.games,gid:row}}
     raw=c.encode(indexed)
     nav.validate_index(raw)
-    old,_,_=validate_baseline(lib.baseline,pinned_public_for(lib))
+    old,previous,_=validate_baseline(lib.baseline,pinned_public_for(lib))
     generation=c.digest(raw)
     manifest=dict(old, generation=generation,bytes=len(raw),
                   revision=old["revision"]+int(old["generation"]!=generation))
-    resolver=nav.validate_resolver(manifest,indexed,nav.resolver_object(manifest,lib.resolver))
+    resolver=preview_resolver(manifest,indexed,nav.resolver_object(manifest,lib.resolver),previous)
     private_dir(output)
     new_media=copy_media(lib,indexed,output,replacements)
     for path,payload in ((nav.object_path(manifest),raw),(nav.resolver_path(manifest),c.encode(resolver)),
@@ -132,10 +133,10 @@ def signed_commit(lib, expected, keys, output, scanner):
     require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     baseline=lib.baseline
     public=pinned_public_for(lib)
-    old,_,_=validate_baseline(baseline,public)
+    old,previous,_=validate_baseline(baseline,public)
     m=lib.manifest
     require(m["revision"]==old["revision"]+1,"NOT_A_NEW_GENERATION")
-    wanted={gid:(lib.resolver[gid],row["resource_revision"]) for gid,row in lib.games.items()}
+    wanted={gid:(path,lib.games[gid]["resource_revision"]) for gid,path in lib.resolver.items()}
     require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     keys=Path(keys).resolve(strict=True)
     private_dir(keys)
@@ -148,13 +149,14 @@ def signed_commit(lib, expected, keys, output, scanner):
     nav.validate_index(raw)
     require(all(nav.editorial_fields(row)=={k:row[k] for k in nav.EDITORIAL if k in row} for row in lib.games.values()),"EDITORIAL_FIELDS_INVALID")
     c.checked_bytes(raw,m["bytes"],m["generation"],nav.LIMIT)
-    resolver=nav.validate_resolver(m,indexed,nav.resolver_object(m,lib.resolver))
+    resolver=preview_resolver(m,indexed,nav.resolver_object(m,lib.resolver),previous)
     fresh=copy_media(lib,indexed,output)
     binding=nav.sign_binding(m,resolver,keys,public_key=public)
     nav.authenticate_binding(m,resolver,binding,public_key=public)
     require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     payloads={nav.object_path(m):raw,nav.resolver_path(m):c.encode(resolver),
               nav.binding_path(m):c.encode(binding),nav.MANIFEST:c.encode(m)}
+    payloads.update(carried_native(baseline,old,previous,m,indexed,resolver,binding,keys,public))
     for path, data in payloads.items():
         write_file(output,path,data)
     media={c.media_path(image):image for image in gaming_media_store.descriptors(indexed).values()
@@ -200,7 +202,7 @@ def scrape_new(lib, expected, worker, limit, platform, output):
     require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(1<=limit<=100 and (platform is None or nav.PLATFORM.fullmatch(platform)),"SCRAPE_LIMIT")
     _, historical, _ = validate_baseline(lib.baseline,pinned_public_for(lib))
-    eligible=sorted(gid for gid,row in lib.games.items() if gid not in historical["games"]
+    eligible=sorted(gid for gid,row in lib.games.items() if gid in lib.resolver and gid not in historical["games"]
                     and not row["images"] and not any(k in row for k in nav.EDITORIAL))
     require(eligible,"NO_NEW_UNEDITED_GAMES")
     home=Path.home()

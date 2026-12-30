@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_editorial as ed
+from lib import gaming_native_navigation as nn, gaming_native_catalog as nc
 from lib import gaming_github as github, gaming_media_store
 from lib.gaming_catalog_runtime import read_handoff
 from lib.rclone_two_mount_journal import _private_dir
@@ -65,10 +66,49 @@ class GitBaseline:
 def validate_baseline(transport, public):
     m = nav.manifest(c.fetch(transport, nav.MANIFEST, 4096))
     indexed = nav.complete(transport, m)
-    resolver = nav.validate_resolver(m, indexed, c.decode(c.fetch(transport, nav.resolver_path(m), nav.LIMIT)))
-    nav.authenticate_binding(m, resolver, c.decode(c.fetch(transport, nav.binding_path(m), 4096)),
-                             public_key=public)
+    resolver = c.decode(c.fetch(transport, nav.resolver_path(m), nav.LIMIT))
+    binding = c.decode(c.fetch(transport, nav.binding_path(m), 4096))
+    if nav.has_native(indexed):
+        nn.verify_parts(m, indexed, resolver, binding,
+                        c.fetch(transport, nc.object_path(m), nc.LIMIT), public=public)
+    else:
+        nav.validate_resolver(m, indexed, resolver)
+        nav.authenticate_binding(m, resolver, binding, public_key=public)
     return m, indexed, resolver
+
+
+def native_rows(indexed):
+    return {gid: row for gid, row in indexed["games"].items() if nn.is_native(row)}
+
+
+def ordinary_index(indexed):
+    return dict(indexed, games={gid: row for gid, row in indexed["games"].items()
+                                if not nn.is_native(row)})
+
+
+def preview_resolver(manifest, indexed, resolver, previous):
+    """Unsigned candidate: inherit the authenticated native selection unchanged."""
+    require(native_rows(indexed) == native_rows(previous), "NATIVE_SELECTION_CHANGED")
+    return nav.validate_resolver(manifest, ordinary_index(indexed), resolver)
+
+
+def native_port(transport, manifest, public):
+    """An optional legacy sidecar is also generation-bound; never silently drop it."""
+    raw = transport.read(nc.object_path(manifest), nc.LIMIT)
+    return None if raw is None else nc.authenticate(raw, manifest, public)["port"]
+
+
+def carried_native(baseline, old, previous, manifest, indexed, resolver, binding, keys, public):
+    """Re-sign the same authenticated port for the new generation, not its payload."""
+    preview_resolver(manifest, indexed, resolver, previous)
+    port = native_port(baseline, old, public)
+    if port is None:
+        require(not nav.has_native(indexed), "NATIVE_CATALOG_MISSING")
+        return {}
+    raw = nc.sign(manifest, port, Path(keys) / "navigation-signing.pem", public)
+    if nav.has_native(indexed):
+        nn.verify_parts(manifest, indexed, resolver, binding, raw, public=public)
+    return {nc.object_path(manifest): raw}
 
 
 class StageMedia:

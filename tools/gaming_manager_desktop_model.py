@@ -18,7 +18,7 @@ import uuid
 from lib import gaming_catalog as c, gaming_navigation as nav
 from lib.gaming_catalog_runtime import read_handoff
 from lib.rclone_two_mount_journal import _replace_private
-from gaming_ubuntu_stage import GitBaseline, validate_baseline
+from gaming_ubuntu_stage import preview_resolver, GitBaseline, validate_baseline
 from gaming_ubuntu_download import pinned_public
 from gaming_import_transfer import fingerprint, private_dir
 from gaming_import import safe_destination, destination_platform
@@ -91,7 +91,7 @@ class Library:
                 fail("PREVIEW_REVISION_MISMATCH")
             raw = read_handoff(root, nav.object_path(candidate), nav.LIMIT)
             new = nav.validate_index(c.checked_bytes(raw, candidate["bytes"], candidate["generation"], nav.LIMIT))
-            resolver = nav.validate_resolver(candidate, new, json_at(root, nav.resolver_path(candidate)))
+            resolver = preview_resolver(candidate, new, json_at(root, nav.resolver_path(candidate)), indexed)
             if not indexed["games"].keys() <= new["games"].keys():
                 fail("PREVIEW_MISSING_IDENTITIES")
             if any(resolver["paths"][gid] != path for gid, path in resolved["paths"].items()):
@@ -132,7 +132,7 @@ class Library:
                 continue
             if missing_media and set(row["images"]) == nav.MEDIA:
                 continue
-            if query and query not in (row["title"] + " " + self.resolver[gid] + " " + gid).casefold():
+            if query and query not in (row["title"] + " " + self.resolver.get(gid, "Port nativo") + " " + gid).casefold():
                 continue
             rows.append(gid)
         return sorted(rows, key=lambda gid: (self.games[gid]["title"].casefold(), gid))

@@ -85,6 +85,7 @@ def prepare(baseline, public, rules, source, gids, output, *, private=None):
     report = {"generation": baseline_manifest["generation"], "signed": private is not None,
               "published": False, "games": {}}
     for gid in gids:
+        m.require(gid in resolver["paths"], "NATIVE_DOWNLOAD_UNSUPPORTED")
         selected = m.closure(doc, gid, rules)
         body = m.build(gid, selected, source)
         m.matches(body, selected)

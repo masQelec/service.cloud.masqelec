@@ -21,7 +21,8 @@ from gaming_import_transfer import execute, fingerprint, lock, private_dir, reco
 from gaming_remote_qualification import (STATE, MOUNT, DirectRead, Probe, discover,
                                          cache_observation, visible, JOB)
 from gaming_producer import reconcile
-from gaming_ubuntu_stage import GitBaseline, validate_baseline, StageMedia, write_file
+from gaming_ubuntu_stage import (GitBaseline, validate_baseline, StageMedia, write_file,
+                                 native_rows, ordinary_index, preview_resolver, carried_native)
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_ubuntu_download import pinned_public, timestamp
 
@@ -169,14 +170,14 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
     if previous_stage is not None:
         from gaming_manager_desktop_model import Library
         prior_view = Library.load_verified(baseline, public, previous_stage)
-    delta = reconcile(previous, resolver, live)
+    delta = reconcile(ordinary_index(previous), resolver, live)
     if delta["missing"]:
         fail("MISSING_GAMES_REQUIRE_REVIEW")
-    if prior_view and not prior_view.games.keys() <= live["games"].keys():
+    if prior_view and not prior_view.resolver.keys() <= live["games"].keys():
         fail("PREVIOUS_CANDIDATE_MISSING_GAMES")
     raw_inventory, _ = nav.split_index(live)
     mapping_generation = c.digest(c.encode(raw_inventory))
-    if prior_view and before == {gid:(prior_view.resolver[gid],row["resource_revision"]) for gid,row in prior_view.games.items()}:
+    if prior_view and before == {gid:(path,prior_view.games[gid]["resource_revision"]) for gid,path in prior_view.resolver.items()}:
         mapping_generation = c.decode(read_handoff(prior_view.stage,"mapping.json",32*1024**2))["generation"]
     prior_games = prior_view.games if prior_view else previous["games"]
     for gid, row in live["games"].items():
@@ -228,12 +229,13 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
     if identities(live) != before or identities(scanner()) != before:
         fail("RESOURCE_CHANGED")
     indexed, paths = nav.split_index(live)
+    indexed["games"].update(native_rows(previous))
     raw = c.encode(indexed)
     generation = c.digest(raw)
     candidate = dict(old, generation=generation, bytes=len(raw),
                      revision=old["revision"] + int(generation != old["generation"]))
     nav.validate_index(raw)
-    resolved = nav.validate_resolver(candidate, indexed, nav.resolver_object(candidate, paths))
+    resolved = preview_resolver(candidate, indexed, nav.resolver_object(candidate, paths), previous)
     if prior_view:
         from lib import gaming_media_store
         wanted = gaming_media_store.descriptors(indexed)
@@ -252,6 +254,9 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
         nav.authenticate_binding(candidate, resolved, binding, public_key=public)
         if identities(scanner()) != before:
             fail("RESOURCE_CHANGED")
+        for path, payload in carried_native(baseline, old, previous, candidate, indexed, resolved,
+                                            binding, key_directory, public).items():
+            write_file(output, path, payload)
         write_file(output, nav.binding_path(candidate), c.encode(binding))
         write_file(output, nav.MANIFEST, c.encode(candidate))
     result = {"baseline": old, "candidate": candidate, "counts": {k: len(v) for k,v in delta.items()},

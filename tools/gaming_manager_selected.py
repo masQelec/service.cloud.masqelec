@@ -28,6 +28,7 @@ def selected_scrape(lib, expected, gid, query, worker, output):
     require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(gid in lib.games,"GAME_NOT_FOUND")
     row=lib.games[gid]
+    require(gid in lib.resolver,"NATIVE_SCRAPE_UNSUPPORTED")
     path=lib.resolver[gid]
     require(path.startswith("roms/") and row["platform"]!="ports","SCRAPE_SELECTED_ROM_REQUIRED")
     home=Path.home()
@@ -119,6 +120,7 @@ def withdrawal_plan(lib, expected, gids, output):
     require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(isinstance(gids,list) and 0<len(gids)<=nav.MAX_ENTRIES and len(set(gids))==len(gids)
             and all(g in lib.games for g in gids),"INVALID_GAME_SELECTION")
+    require(all(g in lib.resolver for g in gids),"NATIVE_WITHDRAWAL_REQUIRES_MANIFEST_WORKFLOW")
     binding=discover()
     safe_output(output,(binding.mount,lib.stage,lib.baseline.repo))
     # No resource may be inferred solely from its filename. Shared archive

@@ -449,7 +449,7 @@ class App:
             return
         gid = selected[0]; row = self.library.games[gid]
         self.game_title.set(row["title"])
-        self.game_meta.set(f"{platform_name(row['platform'])} · {STATUS[self.library.state(gid)]}\n{self.library.resolver[gid]}")
+        self.game_meta.set(f"{platform_name(row['platform'])} · {STATUS[self.library.state(gid)]}\n{self.library.resolver.get(gid, 'Port nativo · manifiesto independiente')}")
         detail = "\n".join(f"{LABELS[key]}: {float(row[key])*10:.1f}/10" if key=="rating" else f"{LABELS[key]}: {row[key]}" for key in ("developer", "publisher", "genre", "release_date", "players", "rating", "region", "language") if key in row)
         self.set_text(self.description, (row.get("description") or "Sin descripción") + ("\n\n"+detail if detail else ""))
         self.request_image()
@@ -622,6 +622,8 @@ class App:
         if len(selected)!=1 or not self.library or not self.library.stage:
             messagebox.showinfo("Editor","Selecciona un juego del candidato local.",parent=self.root); return
         gid=selected[0]; row=self.library.games[gid]
+        if row.get("format") == "native":
+            messagebox.showinfo("Editor", "La ficha nativa está vinculada al manifiesto firmado.", parent=self.root); return
         fields=self.candidate_fields()
         win=tk.Toplevel(self.root); win.title("Editar ficha · candidato local"); win.transient(self.root)
         win.configure(bg=BG); win.geometry("590x700")
@@ -901,7 +903,13 @@ class App:
             try:
                 snapshot,report=future.result()
                 if self.library and snapshot==self.workspace:
-                    self.native_info.set(("Firmado y verificado · candidato local "+report["commit"]+" · sin publicar") if report else "Pendiente de firma para la biblioteca activa · sin publicar")
+                    if report:
+                        self.native_info.set("Firmado y verificado · candidato local "+report["commit"]+" · sin publicar")
+                    elif any(row.get("format") == "native" for row in self.library.games.values()):
+                        self.native_info.set("Manifiesto nativo heredado · candidato sin firmar" if self.library.stage
+                                             else "Catálogo nativo autenticado · base Git")
+                    else:
+                        self.native_info.set("Pendiente de firma para la biblioteca activa · sin publicar")
             except Exception:
                 self.native_info.set("No se pudo verificar el candidato nativo")
         if self.native_refresh and self.native_future is None and self.library is not None:

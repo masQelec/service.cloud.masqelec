@@ -48,6 +48,8 @@ def batch(baseline, public, rules, source, output, *, gids=None, private=None, c
     counts = Counter()
     for i, gid in enumerate(selected, 1):
         try:
+            if index["games"][gid].get("format") == "native":
+                raise ValueError("DEPENDENCIES_UNVERIFIED")
             closure = m.closure(doc,gid,rules)
         except ValueError as exc:
             if str(exc) != "DEPENDENCIES_UNVERIFIED":
