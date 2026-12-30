@@ -22,6 +22,24 @@ class RuntimeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     fuse.install(root, arch)
 
+    def test_mount_alone_is_not_readiness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            q.write_state(root, mixed.GAME, {"native":{"port_id":"test"}, "reservation":rid})
+            obj = projection.SystemProjection(root)
+            with patch.object(obj, "native_runtime_root", return_value=root), \
+                 patch.object(fuse, "install", return_value=root / "private"), \
+                 patch.object(obj, "mounted", return_value=True), \
+                 patch.object(projection.subprocess, "run", return_value=Mock(returncode=3)):
+                with self.assertRaisesRegex(ValueError, "FUSE_PROJECTION_NOT_READY"):
+                    obj.start(rid)
+            with patch.object(obj, "mounted", return_value=True), \
+                 patch.object(projection.subprocess, "run") as run:
+                q.write_state(root, "projection-fault-" + rid, {"reservation":rid})
+                self.assertTrue(obj.faulted(rid))
+                run.assert_not_called()
+
     def test_bad_tar_and_digest(self):
         raw = fuse.archive("NG")
         with self.assertRaises(ValueError):
@@ -49,10 +67,10 @@ class RuntimeTests(unittest.TestCase):
             with patch.object(obj, "native_runtime_root", return_value=root), \
                  patch.object(fuse, "install", return_value=root / "private") as install, \
                  patch.object(obj, "mounted", return_value=True), \
-                 patch.object(projection.subprocess, "run") as run:
+                 patch.object(projection.subprocess, "run", return_value=Mock(returncode=0)) as run:
                 obj.start(rid)
             install.assert_called_once_with(root)
-            args = run.call_args.args[0]
+            args = run.call_args_list[0].args[0]
             self.assertIn("--setenv=LD_LIBRARY_PATH=" + str(root / "private/lib"), args)
             self.assertIn("--setenv=PATH=" + str(root / "private/bin") + ":/usr/bin:/bin", args)
 

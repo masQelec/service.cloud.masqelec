@@ -250,6 +250,11 @@ class MixedRangeAdapter:
         self._authorize(version, identity)
         return self.ranges.layout(**identity)
 
+    def check_metadata(self):
+        # The layout already pins the range session. Do not wait on its
+        # payload lock from the FUSE event loop; enforce the live journal.
+        self._authorize(VERSION, self.identity)
+
     def authorized_read(self, version, **request):
         self._authorize(version, request)
         return partial(self.ranges.read, **request)

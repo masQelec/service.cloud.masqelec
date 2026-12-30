@@ -82,6 +82,51 @@ class OwnerTests(TestCase):
             self.call("handoff")
         self.assertEqual(self.call("reconcile")["result"],"CANCELLED")
 
+    def test_offered_cancel_requires_exit_and_preserves_exact_identity(self):
+        self.call("prepare")
+        self.call("handoff")
+        self.unit = ("RUNNING", uuid4().hex)
+        with self.assertRaisesRegex(mixed.Denied, "GAME_EXIT_UNVERIFIED"):
+            self.call("cancel")
+        self.projection.stop.assert_not_called()
+        self.unit = ("EXITED", self.unit[1])
+        self.request["native"]["manifest_digest"] = "d" * 64
+        with self.assertRaises(mixed.Denied):
+            self.call("cancel")
+        self.request["native"]["manifest_digest"] = "c" * 64
+        done = self.call("cancel")
+        self.assertEqual(done["result"], "CANCELLED")
+        self.assertEqual(self.call("cancel"), done)
+        self.projection.stop.assert_called_once()
+
+    def test_offered_cancel_cleanup_failure_retains_fence(self):
+        self.call("prepare")
+        self.call("handoff")
+        self.projection.absent.return_value = False
+        with self.assertRaisesRegex(mixed.Denied, "NATIVE_RECOVERY_PENDING"):
+            self.call("cancel")
+        state = q.read_state(self.root, mixed.GAME)
+        self.assertEqual(state["state"], "OFFERED")
+        self.assertTrue(state["native_revoked"])
+
+    def test_mount_dies_between_start_and_prepared(self):
+        self.controller.descriptor = Mock(side_effect=[self.proof, mixed.Denied("NATIVE_PROJECTION_UNVERIFIED")])
+        with self.assertRaisesRegex(mixed.Denied, "NATIVE_PROJECTION_UNVERIFIED"):
+            self.call("prepare")
+        self.assertIsNone(q.read_state(self.root, mixed.GAME))
+        self.assertEqual(self.call("status")["result"], "CANCELLED")
+        self.projection.stop.assert_called_once()
+
+    def test_attached_game_cannot_cancel_even_after_exit(self):
+        self.call("prepare")
+        self.call("handoff")
+        self.unit = ("RUNNING", uuid4().hex)
+        self.call("attach")
+        self.unit = ("EXITED", self.unit[1])
+        with self.assertRaisesRegex(mixed.Denied, "GAME_EXIT_UNVERIFIED"):
+            self.call("cancel")
+        self.assertEqual(self.call("release")["result"], "RELEASED")
+
     def test_worker_guards_and_identity(self):
         self.call("prepare")
         state=q.read_state(self.root,mixed.GAME)

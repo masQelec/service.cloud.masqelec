@@ -265,6 +265,7 @@ class NativeOwner:
                 current = self._preparing(request, stopping)
                 require(self.authorize(request) == pin and current == state)
                 require(self.owner.receipts() == receipt, "MOUNT_CHANGED")
+                require(self.descriptor(self.owner, state) == proof, "NATIVE_PROJECTION_UNVERIFIED")
                 state.update(state="PREPARED", expires_at=self.owner.clock() + LEASE,
                              native_projection=proof)
                 self.write(state)
@@ -361,7 +362,12 @@ class NativeOwner:
                     require(restored and restored != current["kodi_invocation"]
                             and observed[0] == "EXITED", "GAME_EXIT_UNVERIFIED")
                 elif op == "cancel":
-                    require(phase in ("PREPARING", "PREPARED") and observed[0] == "EXITED",
+                    # OFFERED is only an offer, not an attached consumer. A
+                    # fresh EXITED proof includes empty cgroup/no pending job,
+                    # even if a failed launch created a new invocation.
+                    require(phase in ("PREPARING", "PREPARED", "OFFERED")
+                            and observed[0] == "EXITED"
+                            and not state.get("invocation") and not state.get("native_attachment"),
                             "GAME_EXIT_UNVERIFIED")
                 else:
                     require(False)
@@ -372,7 +378,7 @@ class NativeOwner:
             self.cleanup(state)
             with self.lock("admission"):
                 require(self.state() == state)
-                return self.terminal(state, "RELEASED" if phase in ("OFFERED", "RUNNING") else "CANCELLED")
+                return self.terminal(state, "RELEASED" if op != "cancel" and phase in ("OFFERED", "RUNNING") else "CANCELLED")
 
 
 def guard(owner, state, *, read=False):
@@ -415,9 +421,9 @@ def serve(owner, state, ready, document):
                                 metadata_guard=lambda: guard(owner, state),
                                 read_guard=lambda: guard(owner, state, read=True))
 
-    def fault():
+    def fault(reason):
         q.write_state(owner.root, "projection-fault-" + state["reservation"],
-                      {"reservation": state["reservation"]})
+                      {"reservation": state["reservation"], "reason": reason})
 
     async def run():
         view = Projection(adapter, state["native"], scoped_bind=True)

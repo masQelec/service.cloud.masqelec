@@ -3,7 +3,7 @@ from copy import deepcopy
 from threading import Event, Thread
 from urllib.parse import urlsplit
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import test_gaming_catalog_v2 as fixtures
@@ -187,6 +187,56 @@ class MixedTests(TestCase):
         self.restored = "new-kodi"
         self.assertEqual(self.call("reconcile", reservation=self.rid)["result"], "RELEASED")
         self.assertEqual(self.finish()["result"], "RELEASED")
+
+    def projected_rom(self):
+        # A signed conventional ROM with range integrity and content-set pin.
+        edited = deepcopy(self.publication)
+        edited["resources"]["rom"].update(strategy="REMOTE_READ",
+            range_integrity={"chunk_bytes": 65536, "digests": [self.resource["sha256"]]})
+        self.generation = self.publish(2, edited)
+        self.service.can_project = lambda: True
+        self.service.projector = Mock()
+        self.service.projector.faulted.return_value = False
+        self.service.projector.absent.return_value = True
+        self.service.projector.path.return_value = self.root / "projection"
+        self.service.projector.identity.return_value = "fixture"
+        self.call("open", extensions=[mixed.content.CAPABILITY])
+
+    def test_offered_projected_rom_cancel_requires_proved_empty_game_unit(self):
+        self.projected_rom()
+        self.assertEqual(self.prepare()["result"], "PREPARED")
+        self.assertEqual(self.call("handoff", reservation=self.rid)["result"], "OFFERED")
+        self.unit = ("RUNNING", uuid4().hex)
+        with self.assertRaisesRegex(mixed.Denied, "GAME_EXIT_UNVERIFIED"):
+            self.call("cancel", reservation=self.rid)
+        self.service.projector.stop.assert_not_called()
+        self.unit = ("EXITED", self.unit[1])
+        self.assertEqual(self.call("cancel", reservation=self.rid)["result"], "CANCELLED")
+        self.assertEqual(self.call("cancel", reservation=self.rid)["result"], "CANCELLED")
+        self.service.projector.stop.assert_called_once_with(self.rid)
+        self.assertEqual(self.finish()["result"], "RELEASED")
+
+    def test_projected_rom_cancel_retains_fence_on_uncertain_cleanup(self):
+        self.projected_rom()
+        self.prepare()
+        self.call("handoff", reservation=self.rid)
+        self.service.projector.absent.return_value = False
+        with self.assertRaisesRegex(mixed.Denied, "PROJECTION_IO_FAILED"):
+            self.call("cancel", reservation=self.rid)
+        self.assertTrue(quiesce.read_state(self.root, mixed.GAME)["cancel_requested"])
+        self.assertEqual(self.call("status", reservation=self.rid)["result"], "CANCELLING")
+        self.unit = ("RUNNING", uuid4().hex)
+        with self.assertRaisesRegex(mixed.Denied, "PROJECTION_IO_FAILED"):
+            self.call("attach", reservation=self.rid)
+
+    def test_projected_rom_failure_does_not_prepare_or_offer(self):
+        self.projected_rom()
+        self.service.projector.faulted.return_value = True
+        with self.assertRaisesRegex(mixed.Denied, "PROJECTION_IO_FAILED"):
+            self.prepare()
+        self.assertIsNone(quiesce.read_state(self.root, mixed.GAME))
+        self.assertEqual(self.call("status", reservation=self.rid)["result"], "CANCELLED")
+        self.service.projector.stop.assert_called_once_with(self.rid)
 
     def test_cancel_during_read_keeps_pin_until_preparer_exits(self):
         self.call("open")

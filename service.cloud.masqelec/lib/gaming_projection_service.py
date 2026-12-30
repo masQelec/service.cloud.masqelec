@@ -11,6 +11,15 @@ from .rclone_two_mount_journal import _private_dir
 
 SYSTEMCTL = "/usr/bin/systemctl"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
+FAILURE_CODES = frozenset({"FUSE_INIT_FAILED", "FUSE_LOOP_EXITED", "FUSE_LOOP_FAILED",
+                           "FUSE_METADATA_TIMEOUT", "FUSE_METADATA_UNVERIFIED",
+                           "FUSE_READY_NOTIFY_FAILED", "FUSE_IO_FAILED",
+                           "FUSE_START_FAILED", "FUSE_PROJECTION_NOT_READY"})
+
+
+def failure_code(error):
+    code = str(error)
+    return code if code in FAILURE_CODES else type(error).__name__
 
 
 def available():
@@ -33,14 +42,23 @@ class SystemProjection:
     def mounted(self, reservation):
         mount = self.path(reservation)
         records = []
-        for line in Path("/proc/self/mountinfo").read_text().splitlines():
-            left, _, right = line.partition(" - ")
+        lines = Path("/proc/self/mountinfo").read_text().splitlines()
+        if not lines:
+            raise ValueError("Projection mount inventory unverified")
+        identity = self.identity(reservation)
+        for line in lines:
+            left, sep, right = line.partition(" - ")
             fields, filesystem = left.split(), right.split()
-            if len(fields) >= 6 and fields[4] == str(mount):
+            if not sep or len(fields) < 6 or len(filesystem) < 3:
+                raise ValueError("Projection mount inventory unverified")
+            if (fields[4] == str(mount)
+                    or fields[4].startswith(str(mount) + "/")
+                    or filesystem[1] == identity):
                 records.append((fields, filesystem))
         if not records:
             return False
         if (len(records) != 1 or len(records[0][1]) < 2 or not records[0][1][0].startswith("fuse")
+                or records[0][0][4] != str(mount) or records[0][0][3] != "/"
                 or records[0][1][1] != self.identity(reservation)
                 or not {"ro", "nosuid", "nodev", "noexec"} <= set(records[0][0][5].split(","))):
             raise ValueError("Foreign or unsafe Gaming projection")
@@ -129,13 +147,30 @@ class SystemProjection:
             "-m", "lib.gaming_projection_service", reservation,
         ]
         # -E ignores Python environment variables but the linker still uses LD_LIBRARY_PATH.
-        subprocess.run(command, check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if not self.mounted(reservation):
-            raise ValueError("Gaming projection failed to become ready")
+        try:
+            subprocess.run(command, check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            reason = self.failure_reason(reservation, "FUSE_START_FAILED")
+            print("GAMING_PROJECTION_START_FAILED=" + reason, file=sys.stderr, flush=True)
+            raise ValueError(reason) from error
+        if self.faulted(reservation):
+            reason = self.failure_reason(reservation, "FUSE_PROJECTION_NOT_READY")
+            print("GAMING_PROJECTION_START_FAILED=" + reason, file=sys.stderr, flush=True)
+            raise ValueError(reason)
+
+    def failure_reason(self, reservation, fallback):
+        record = q.read_state(self.root, "projection-fault-" + reservation)
+        if record and record.get("reservation") == reservation:
+            code = record.get("reason")
+            if isinstance(code, str) and code in FAILURE_CODES:
+                return code
+        return fallback
 
     def stop(self, reservation):
         path = self.path(reservation)
         unit = self.identity(reservation) + ".service"
+        # Refuse foreign/aliased mounts before stopping any worker.
+        self.mounted(reservation)
         result = subprocess.run([SYSTEMCTL, "show", "-p", "LoadState", "--value", unit],
                                 capture_output=True, text=True, timeout=3)
         load = result.stdout.strip()
@@ -163,8 +198,18 @@ class SystemProjection:
         (self.root / ("projection-fault-" + reservation)).unlink(missing_ok=True)
 
     def faulted(self, reservation):
-        return (q.read_state(self.root, "projection-fault-" + reservation) is not None
-                or not self.mounted(reservation))
+        if (q.read_state(self.root, "projection-fault-" + reservation) is not None
+                or not self.mounted(reservation)):
+            return True
+        # A dead worker can leave an apparently valid FUSE mount behind.
+        try:
+            result = subprocess.run([SYSTEMCTL, "is-active", "--quiet",
+                                     self.identity(reservation) + ".service"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1)
+            return (result.returncode != 0 or
+                    q.read_state(self.root, "projection-fault-" + reservation) is not None)
+        except (OSError, subprocess.SubprocessError):
+            return True
 
 
 def notify():
@@ -190,7 +235,10 @@ def main():
         else:
             gaming_dependencies.enable()
         mixed.serve_projection(sys.argv[1], notify)
-    except (OSError, ValueError, RuntimeError, ImportError, KeyError):
+    except (OSError, ValueError, RuntimeError, ImportError, KeyError) as error:
+        # Startup codes are fixed by hold_projected; other errors are classified
+        # without printing paths, catalog data or external command arguments.
+        print("GAMING_PROJECTION_FAILED=" + failure_code(error), file=sys.stderr, flush=True)
         return 2
     return 0
 

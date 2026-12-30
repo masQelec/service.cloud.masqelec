@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import signal
 import stat
+import subprocess
+import sys
 from time import monotonic_ns
 
 import pyfuse3
@@ -200,18 +202,81 @@ class Projection(pyfuse3.Operations):
             self.max_ns = max(self.max_ns, elapsed)
 
 
+# The worker must receive real kernel FUSE replies before sd_notify(READY).
+# Do not open a resource: native bytes are forbidden before attach.
+METADATA_TIMEOUT = 15
+_METADATA_PROBE = """
+import os, stat, sys
+root, relative, inode, size, mode = sys.argv[1:]
+base = os.lstat(root)
+if not stat.S_ISDIR(base.st_mode) or base.st_ino != 1:
+    raise SystemExit(1)
+if relative.split('/')[0] not in os.listdir(root):
+    raise SystemExit(1)
+info = os.lstat(os.path.join(root, relative))
+if (info.st_dev != base.st_dev or info.st_ino != int(inode)
+        or stat.S_IFMT(info.st_mode) != int(mode) or info.st_size != int(size)):
+    raise SystemExit(1)
+"""
+
+
+class ProjectionStartupError(ValueError):
+    """Fixed diagnostic codes, never filenames or credentials."""
+
+
+def projection_options(source):
+    # libfuse3 negotiates max_read with INIT; forcing a value on the session
+    # while pyfuse3 leaves conn.max_read at zero breaks the NG 3.16.2 runtime.
+    flags = {flag for flag in pyfuse3.default_options
+             if flag != "max_read" and not flag.startswith("max_read=")}
+    return flags | {"ro", "noexec", "nosuid", "nodev", "default_permissions",
+                    "allow_other", f"fsname={source}"}
+
+
+async def probe_metadata(view, mount):
+    # Descend one deterministic branch, preferring the actual launch file
+    # (ROM/playlist), or a native leaf. Root readdir + leaf lookup/getattr
+    # prove a live projection, not merely an entry in mountinfo.
+    root = view.entries[pyfuse3.ROOT_INODE]
+    node, names = root, []
+    if view.entrypoint:
+        for name in view.entrypoint.split("/"):
+            names.append(name)
+            node = node.children[os.fsencode(name)]
+    else:
+        pending = [(root, [])]
+        while pending:
+            node, names = pending.pop()
+            if not node.directory:
+                break
+            pending.extend((child, names + [os.fsdecode(name)])
+                           for name, child in sorted(node.children.items(), reverse=True))
+        if node.directory:
+            raise ProjectionStartupError("FUSE_METADATA_UNVERIFIED")
+    if not names:
+        raise ProjectionStartupError("FUSE_METADATA_UNVERIFIED")
+    mode = stat.S_IFDIR if node.directory else stat.S_IFREG
+    try:
+        # A separate, cancellable process avoids blocking the Trio FUSE loop
+        # and unlike an abandoned thread cannot leave a metadata reader alive.
+        with trio.fail_after(METADATA_TIMEOUT):
+            await trio.run_process(
+                [sys.executable, "-EB", "-c", _METADATA_PROBE, str(mount),
+                 "/".join(names), str(node.inode), str(node.size), str(mode)],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except trio.TooSlowError as error:
+        raise ProjectionStartupError("FUSE_METADATA_TIMEOUT") from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ProjectionStartupError("FUSE_METADATA_UNVERIFIED") from error
+
+
 async def hold_projected(view, mount, *, source, ready, fault, watchdog=None):
     """Expose the exact closure until systemd stops the reservation worker."""
     if mount.is_symlink() or not mount.is_dir() or any(mount.iterdir()) or mount.stat().st_mode & 0o077:
         raise ValueError("Gaming projection requires an empty private mountpoint")
-    flags = set(pyfuse3.default_options) | {
-        "ro", "noexec", "nosuid", "nodev", "default_permissions", "allow_other",
-        "max_read=131072", f"fsname={source}",
-    }
-
-    async def report_fault():
-        await view.io_failure.wait()
-        fault()
+    failure = None
+    stopping = False
+    initialized = False
 
     async def monitor():
         while not view.io_failure.is_set():
@@ -221,22 +286,74 @@ async def hold_projected(view, mount, *, source, ready, fault, watchdog=None):
                 return
 
     with trio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as stop:
-        pyfuse3.init(view, str(mount), flags)
         try:
+            try:
+                pyfuse3.init(view, str(mount), projection_options(source))
+                initialized = True
+            except Exception as error:
+                raise ProjectionStartupError("FUSE_INIT_FAILED") from error
             async with trio.open_nursery() as nursery:
-                nursery.start_soon(pyfuse3.main)
+                async def run_fuse():
+                    nonlocal failure
+                    try:
+                        await pyfuse3.main()
+                        if not stopping:
+                            failure = "FUSE_LOOP_EXITED"
+                    except Exception:
+                        if not stopping:
+                            failure = "FUSE_LOOP_FAILED"
+                    if failure:
+                        view.io_failure.set()
+                        nursery.cancel_scope.cancel()
+
+                async def report_fault():
+                    nonlocal failure
+                    await view.io_failure.wait()
+                    if failure is None:
+                        failure = "FUSE_IO_FAILED"
+                    # Preserve the reservation fence; the owner retires the
+                    # mount after game exit. A failed startup must exit now.
+                    fault(failure)
+                    if not notified:
+                        nursery.cancel_scope.cancel()
+
+                notified = False
+                nursery.start_soon(run_fuse)
                 nursery.start_soon(report_fault)
                 if watchdog is not None:
                     nursery.start_soon(monitor)
-                ready()
                 try:
-                    async for _ in stop:
-                        break
+                    try:
+                        await probe_metadata(view, mount)
+                        # Give the loop a chance to report immediate INIT exit.
+                        await trio.lowlevel.checkpoint()
+                        if failure or view.io_failure.is_set():
+                            failure = failure or "FUSE_METADATA_UNVERIFIED"
+                        else:
+                            try:
+                                ready()
+                                notified = True
+                            except (OSError, ValueError, RuntimeError):
+                                failure = "FUSE_READY_NOTIFY_FAILED"
+                    except ProjectionStartupError as error:
+                        failure = failure or str(error)
+                    if failure is None:
+                        async for _ in stop:
+                            break
                 finally:
+                    stopping = True
                     pyfuse3.terminate()
                     nursery.cancel_scope.cancel()
+            if failure:
+                raise ProjectionStartupError(failure)
+            if not notified:
+                raise ProjectionStartupError("FUSE_METADATA_UNVERIFIED")
+        except ProjectionStartupError as error:
+            fault(str(error))
+            raise
         finally:
-            pyfuse3.close(unmount=True)
+            if initialized:
+                pyfuse3.close(unmount=True)
 
 
 async def run_projected(view, mount, argv, *, env=None, cwd=None, timeout):

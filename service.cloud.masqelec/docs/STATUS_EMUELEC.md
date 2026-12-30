@@ -1,5 +1,17 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R26-N23-G11-C-FIX1 — readiness FUSE real
+
+MASTER NG con EmuELEC 1.0.46 llegó a handoff, pero INIT abortó por
+max_read 0 vs 131072. Cloud deja negociar el runtime, exige metadata
+POSIX antes de READY/PREPARED y revalida worker/mount antes del handoff.
+OFFERED sin attach se puede cancelar con prueba de salida y retiro seguro;
+si cleanup falla se conserva el journal. Base 21 GM-R01-C1-FIX2.
+Sin nuevo contrato, runtime, catálogo ni cambios EmuELEC. No se reclama
+ejecución física Galaxy; repetir piloto MASTER NG, NE y clientes HOLD.
+Ver [R26-N23-G11-C-FIX1](../../R26_N23_G11_C_FIX1.md).
+
+
 ## R26-N23-G9D/G10 — candidato MASTER NG, sin distribución
 
 Runtimes NG/NE G9B6 reutilizados por SHA256; NG FUSE sintético físico G9B7

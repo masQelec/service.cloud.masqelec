@@ -375,6 +375,8 @@ class Mixed:
             self.interface(session)
             self.pin(session)
             self.check_cancel(rid)
+            if state.get("projected") and self.projector.faulted(rid):
+                raise Denied("PROJECTION_IO_FAILED")
             state.update(state="PREPARED", expires_at=self.clock() + PREPARED_AGE)
             q.write_state(self.root, GAME, state)
         return self.result(state)
@@ -461,8 +463,8 @@ class Mixed:
             raise Denied("CLOUD_RESOURCE_UNVERIFIED")
         adapter = MixedRangeAdapter(readers, identity, permit)
 
-        def fault():
-            q.write_state(self.root, "projection-fault-" + rid, {"reservation": rid})
+        def fault(reason):
+            q.write_state(self.root, "projection-fault-" + rid, {"reservation": rid, "reason": reason})
 
         async def run():
             view = Projection(adapter, identity, scoped_bind=True)
@@ -486,7 +488,7 @@ class Mixed:
 
     def result(self, state):
         result = state["state"]
-        if result == "PREPARING" and state.get("cancel_requested"):
+        if result in ("PREPARING", "OFFERED") and state.get("cancel_requested"):
             result = "CANCELLING"
         if result == "PREPARED" and self.clock() >= state["expires_at"]:
             result = "EXPIRED"
@@ -521,9 +523,17 @@ class Mixed:
                     q.write_state(self.root, GAME, state)
             try:
                 with q._lock("mixed-work", EXCLUSIVE, self.root):
+                    # Only an unconsumed offer needs a fresh game-unit exit
+                    # proof; in-flight PREPARING keeps its existing fence.
+                    pending = q.read_state(self.root, GAME)
+                    observed = None
+                    if pending and pending.get("projected") and not pending.get("native") and (
+                            pending["session"], pending["boot"], pending["reservation"], pending["state"]) == (
+                            session, self.boot, rid, "OFFERED"):
+                        observed = self.probe()
                     with q._lock("admission", EXCLUSIVE, self.root):
                         self.interface(session)
-                        return self._control(op, session, rid)
+                        return self._control(op, session, rid, observed)
             except BlockingIOError:
                 if state and state.get("cancel_requested") and state["reservation"] == rid:
                     return self.result(state)
@@ -586,6 +596,8 @@ class Mixed:
             q.write_state(self.root, GAME, state)
             return {**self.result(state), **(offer if offer is not None else {"source": state["source"]})}
         if op == "attach":
+            if state.get("projected") and (state.get("cancel_requested") or self.projector.faulted(rid)):
+                raise Denied("PROJECTION_IO_FAILED")
             if (phase not in ("OFFERED", "RUNNING") or observed[0] != "RUNNING"
                     or observed[1] == state["previous_invocation"]
                     or (phase == "RUNNING" and observed[1] != state["invocation"])):
@@ -601,10 +613,23 @@ class Mixed:
             current = self.interface(session, recovery=True)
             if not restored or restored == current["kodi_invocation"] or observed[0] != "EXITED":
                 raise Denied("GAME_EXIT_UNVERIFIED")
-        elif op != "cancel" or phase not in ("PREPARING", "PREPARED"):
+        elif op == "cancel":
+            if phase not in ("PREPARING", "PREPARED") and not (
+                    phase == "OFFERED" and state.get("projected") and observed and observed[0] == "EXITED"
+                    and not state.get("invocation")):
+                raise Denied("GAME_EXIT_UNVERIFIED")
+        else:
             raise Denied("GAME_EXIT_UNVERIFIED")
+        cancel_offer = op == "cancel" and phase == "OFFERED"
+        if cancel_offer:
+            # Fence reads before stopping the worker. If cleanup is uncertain,
+            # keep the journal and reject attach instead of losing ownership.
+            state["cancel_requested"] = True
+            q.write_state(self.root, GAME, state)
         self.release_content(state)
-        result = "RELEASED" if phase in ("OFFERED", "RUNNING") else "CANCELLED"
+        if cancel_offer and not self.projector.absent(rid):
+            raise Denied("PROJECTION_IO_FAILED")
+        result = "RELEASED" if op != "cancel" and phase in ("OFFERED", "RUNNING") else "CANCELLED"
         self.retire(state, result)
         return {"result": result}
 
