@@ -1304,3 +1304,10 @@ piloto R22.
   port; signed v1 manifest/catalogue remain SMG-only, pending joint
   multi-port schema. No catalogue or device changes.
 - Contract, run instructions and remaining gates: R26_N23_G8C_IPC.md.
+
+### PACK-R01-F2 (experimental Cloud transport)
+Same native-tree/1 wire contract and signed file verification. PACK is an
+explicit root/boot/selection-bound laboratory transport beneath the existing
+projection. Native download, CLIENT rollout, NE physical qualification and
+production remain HOLD. No EmuELEC modification required for this comparison.
+See PACK_R01_F2.md in the source repository.

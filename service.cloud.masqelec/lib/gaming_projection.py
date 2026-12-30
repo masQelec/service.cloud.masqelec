@@ -160,10 +160,13 @@ class Projection(pyfuse3.Operations):
         if flags & os.O_ACCMODE != os.O_RDONLY:
             raise pyfuse3.FUSEError(errno.EROFS)
         if hasattr(self.adapter, "verify_open"):
+            began = monotonic_ns()
             try:
                 await trio.to_thread.run_sync(self.adapter.verify_open, self._node(inode).resource,
                                               limiter=self.worker)
                 self.adapter.finish_read(VERSION, **self.identity)
+                if hasattr(self.adapter, "trace"):
+                    self.adapter.trace("fuse_open_ok", self._node(inode).resource, duration_ns=monotonic_ns()-began)
             except (OSError, ValueError, RuntimeError):
                 self.failures += 1
                 self.io_failure.set()
@@ -200,6 +203,8 @@ class Projection(pyfuse3.Operations):
             self.reads += 1
             self.elapsed_ns += elapsed
             self.max_ns = max(self.max_ns, elapsed)
+            if elapsed >= 50_000_000 and hasattr(self.adapter, "trace"):
+                self.adapter.trace("fuse_slow_read", node.resource, duration_ns=elapsed, offset=offset, count=count)
 
 
 # The worker must receive real kernel FUSE replies before sd_notify(READY).

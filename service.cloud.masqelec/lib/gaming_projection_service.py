@@ -14,7 +14,12 @@ SYSTEMD_RUN = "/usr/bin/systemd-run"
 FAILURE_CODES = frozenset({"FUSE_INIT_FAILED", "FUSE_LOOP_EXITED", "FUSE_LOOP_FAILED",
                            "FUSE_METADATA_TIMEOUT", "FUSE_METADATA_UNVERIFIED",
                            "FUSE_READY_NOTIFY_FAILED", "FUSE_IO_FAILED",
-                           "FUSE_START_FAILED", "FUSE_PROJECTION_NOT_READY"})
+                           "FUSE_START_FAILED", "FUSE_PROJECTION_NOT_READY",
+                           "PACK_PILOT_MARKER", "PACK_IDENTITY", "PACK_REVISION",
+                           "PACK_FILES", "PACK_DIRS", "PACK_SOURCE_CHANGED", "PACK_SIZE",
+                           "PACK_CACHE_DIRECTORY", "PACK_PRIVATE_FILE", "PACK_CACHE_ENTRY",
+                           "PACK_DISK_HASH", "PACK_CACHE_SPACE", "PACK_HASH",
+                           "PACK_SHORT", "INDEX_DIGEST", "NATIVE_CACHE_SPACE"})
 
 
 def failure_code(error):
@@ -124,7 +129,12 @@ class SystemProjection:
 
     def start(self, reservation):
         private = self.native_state(reservation)
+        memory = "128M"
         if private:
+            from . import gaming_pack_pilot as pack, gaming_mixed as mixed
+            state = q.read_state(self.root, mixed.GAME)
+            if pack.marker(self.root, state.get("boot"), state["native"]):
+                memory = "384M"
             runtime = gaming_native_fuse.install(self.native_runtime_root())
             native = runtime / "lib"
         else:
@@ -139,7 +149,7 @@ class SystemProjection:
             "--service-type=notify", "--property=NotifyAccess=main",
             "--property=TimeoutStartSec=40s", "--property=TimeoutStopSec=10s",
             "--property=KillMode=control-group", "--property=UMask=0077",
-            "--property=NoNewPrivileges=yes", "--property=MemoryMax=128M",
+            "--property=NoNewPrivileges=yes", "--property=MemoryMax=" + memory,
             "--working-directory=" + str(Path(__file__).resolve().parents[1]),
             "--setenv=LD_LIBRARY_PATH=" + str(native),
             *(["--setenv=PATH=" + str(runtime / "bin") + ":/usr/bin:/bin"] if private else []),

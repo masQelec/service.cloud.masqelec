@@ -416,10 +416,27 @@ def serve(owner, state, ready, document):
     reserve = max(owner.limits["reserve_bytes"], PILOT_RESERVE)
     space = os.statvfs(cache)
     require(space.f_bavail * space.f_frsize >= reserve + tree.CACHE_MAX, "NATIVE_CACHE_SPACE")
-    source = tree.FencedSource(owner, selected, state["receipt"], lambda: guard(owner, state, read=True))
-    adapter = tree.VerifiedTree(selected, source, cache, reserve=reserve,
-                                metadata_guard=lambda: guard(owner, state),
-                                read_guard=lambda: guard(owner, state, read=True))
+    from . import gaming_pack_pilot as pack
+    from .gaming_pack_source import DISK_MAX
+    fenced = tree.FencedSource(owner, selected, state["receipt"], lambda: guard(owner, state, read=True))
+    pilot = pack.marker(owner.root, owner.boot, selected.identity)
+    source = fenced
+    if pilot:
+        require(space.f_bavail * space.f_frsize >= reserve + tree.CACHE_MAX + DISK_MAX,
+                "NATIVE_CACHE_SPACE")
+        source = pack.source(owner, selected, fenced, pilot, reserve)
+    try:
+        adapter = tree.VerifiedTree(selected, source, cache, reserve=reserve,
+                                    metadata_guard=lambda: guard(owner, state),
+                                    read_guard=lambda: guard(owner, state, read=True),
+                                    trace_enabled=bool(pilot) or q.read_state(owner.root, "native-trace-v1") ==
+                                        {"boot": owner.boot, "native": selected.identity})
+    except BaseException:
+        if pilot:
+            source.close()
+        raise
+    if pilot:
+        source.cache.progress = adapter._progress
 
     def fault(reason):
         q.write_state(owner.root, "projection-fault-" + state["reservation"],
@@ -434,3 +451,8 @@ def serve(owner, state, ready, document):
         trio.run(run)
     finally:
         adapter.close()
+        if pilot:
+            try:
+                pack.report(source)
+            finally:
+                source.close()

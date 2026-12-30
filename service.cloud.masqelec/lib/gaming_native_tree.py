@@ -6,6 +6,8 @@ its admission guard and pinned source. No executable is included in the tree.
 from collections import OrderedDict
 from contextlib import contextmanager
 import hashlib
+import json
+import sys
 import os
 from pathlib import Path
 import stat
@@ -74,7 +76,7 @@ class VerifiedTree:
     poisons the reservation; retry requires a fresh authenticated reservation.
     """
     def __init__(self, selection, source, cache_dir, *, budget=CACHE_MAX, metadata_guard=None, read_guard=None,
-                 reserve=CHUNK, clock=time.monotonic):
+                 reserve=CHUNK, clock=time.monotonic, trace_enabled=False):
         native.require(type(budget) is int and 0 < budget <= CACHE_MAX, "NATIVE_CACHE_BUDGET")
         native.require(type(reserve) is int and reserve >= CHUNK, "NATIVE_CACHE_SPACE")
         self.selection, self.source, self.budget = selection, source, budget
@@ -97,6 +99,27 @@ class VerifiedTree:
         self.used = 0
         self.failed = False
         self.closed = False
+        self.trace_enabled = trace_enabled
+        self.trace_lock = threading.Lock()
+        self.trace_count = 0
+        self.trace_seen = set()
+        self.trace_start = time.monotonic_ns()
+
+    def trace(self, event, name, **fields):
+        # Bounded diagnostic only; never authorizes or changes a read.
+        if not self.trace_enabled or name not in self.files:
+            return
+        with self.trace_lock:
+            if self.trace_count >= 8192:
+                return
+            self.trace_count += 1
+            row = dict(event=event, path=name, seq=self.trace_count,
+                       elapsed_ns=time.monotonic_ns()-self.trace_start, **fields)
+            try:
+                print("MQPACK_TRACE " + json.dumps(row, ensure_ascii=True),
+                      file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass
 
     def _progress(self):
         with self.progress_lock:
@@ -149,6 +172,8 @@ class VerifiedTree:
             self.cache.move_to_end(name)
             return self.cache[name]
         size = row["bytes"]
+        started = time.monotonic_ns()
+        self.trace("fetch_start", name, size=size)
         while self.cache and (self.used + size > self.budget or len(self.cache) >= CACHE_FILES):
             old, stream = self.cache.popitem(last=False)
             stream.close()
@@ -175,13 +200,16 @@ class VerifiedTree:
             stream.flush()
             self.cache[name] = stream
             self.used += size
+            self.trace("fetch_ok", name, size=size, duration_ns=time.monotonic_ns()-started)
             return stream
         except BaseException:
+            self.trace("fetch_error", name, duration_ns=time.monotonic_ns()-started)
             stream.close()
             raise
 
     def verify_open(self, name):
         # Necessary even for zero-byte resources, for which FUSE may never read.
+        self.trace("open", name)
         with self._operation():
             self._file(name)
             self.source.verify(name, self.files[name]["bytes"])
@@ -190,6 +218,9 @@ class VerifiedTree:
         with self._operation():
             native.require(type(offset) is int and type(count) is int and
                            offset >= 0 and 0 <= count <= READ_MAX, "NATIVE_READ_RANGE")
+            if self.trace_enabled and name in self.files and name not in self.trace_seen:
+                self.trace_seen.add(name)
+                self.trace("first_read", name, offset=offset, count=count)
             stream = self._file(name)
             size = self.files[name]["bytes"]
             if offset >= size:
