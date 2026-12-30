@@ -9,7 +9,7 @@ from .gaming_catalog import MANIFEST, decode, encode
 
 API = "https://api.github.com/repos/masQelec/cloud.masqelec/contents/"
 CONTENT_PATH = re.compile(
-    r"gaming/(?:download/v1/gc-[a-f0-9]{32}\.json|manifest\.json|catalogs/signatures/r[0-9]+\.json|"
+    r"gaming/(?:native/v1/smg-[1-9][0-9]{0,15}-[a-f0-9]{64}\.json|download/v1/gc-[a-f0-9]{32}\.json|manifest\.json|catalogs/signatures/r[0-9]+\.json|"
     r"navigation/v1/(?:manifest\.json|(?:(?:index|resolver)-[a-f0-9]{64}|binding-(?:[1-9][0-9]{0,15}-)?[a-f0-9]{64})\.json)|"
     r"catalogs/[a-z0-9_-]+/[a-z0-9_-]+_[0-9]{8}_r[0-9]+\.zip|"
     r"ports/[A-Za-z0-9_-]{1,48}/[0-9][A-Za-z0-9._-]{0,62}/(?:ng|ne)\.json|"

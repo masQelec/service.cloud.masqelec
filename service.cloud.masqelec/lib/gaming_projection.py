@@ -48,6 +48,9 @@ class Projection(pyfuse3.Operations):
         self.io_failure = trio.Event()
         self.worker = trio.CapacityLimiter(1)
         self.entrypoint, playlist, files = adapter.layout(VERSION, **self.identity)
+        if hasattr(adapter, "directories"):
+            for path in adapter.directories():
+                self._insert(path)
         for path, resource, size in files:
             self._insert(path, resource=resource, size=size)
         if playlist is not None:
@@ -122,6 +125,15 @@ class Projection(pyfuse3.Operations):
             raise pyfuse3.FUSEError(errno.EISDIR)
         if flags & os.O_ACCMODE != os.O_RDONLY:
             raise pyfuse3.FUSEError(errno.EROFS)
+        if hasattr(self.adapter, "verify_open"):
+            try:
+                await trio.to_thread.run_sync(self.adapter.verify_open, self._node(inode).resource,
+                                              limiter=self.worker)
+                self.adapter.finish_read(VERSION, **self.identity)
+            except (OSError, ValueError, RuntimeError):
+                self.failures += 1
+                self.io_failure.set()
+                raise pyfuse3.FUSEError(errno.EIO) from None
         result = pyfuse3.FileInfo(fh=inode)
         result.direct_io = True
         result.keep_cache = False

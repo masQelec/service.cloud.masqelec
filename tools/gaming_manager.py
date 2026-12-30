@@ -35,20 +35,24 @@ def safe_output(path, roots):
     return path
 
 
-def require_readonly(binding):
+def require_stable_mount(binding):
+    """Mode-independent integrity gate; no forced remount.
+
+    Dirty/unverifiable VFS metadata is not evidence of stable resources.
+    Direct backend reads and operation-specific revision fences still apply.
+    """
     binding.check()
-    if not binding.readonly or binding.cache_mode != "off":
-        fail("MOUNT_MUST_BE_RO_CACHE_OFF")
-    # Old VFS metadata can survive a mount restart. Never proceed on dirt.
     from dataclasses import replace
-    if (binding.cache_dir / "vfsMeta").exists():
-        state, _ = cache_observation(replace(binding, cache_mode="full"))
-        if state != "NO_DIRTY_METADATA_OBSERVED":
-            fail("OLD_VFS_CACHE_UNVERIFIED")
+    metadata = binding.cache_dir / "vfsMeta"
+    if binding.cache_mode != "off" or metadata.exists() or metadata.is_symlink():
+        observed, dirty = cache_observation(binding if binding.cache_mode != "off" else replace(binding, cache_mode="full"))
+        if observed != "NO_DIRTY_METADATA_OBSERVED" or dirty != 0:
+            fail("VFS_WRITES_PENDING_OR_UNVERIFIED")
+    binding.check()
 
 
 def qualified(binding, job):
-    require_readonly(binding)
+    require_stable_mount(binding)
     if not JOB.fullmatch(job or ""):
         fail("PROBE_ID_REQUIRED")
     directory = private_dir(STATE / job)
@@ -113,13 +117,13 @@ class ImportRemote(DirectRead):
     def upload(self, snapshot, staging):
         if staging not in self.allowed:
             fail("IMPORT_PATH_DENIED")
-        require_readonly(self.binding)
+        require_stable_mount(self.binding)
         self.command("copyto", snapshot, self.path(staging), "--ignore-existing", "--immutable")
 
     def promote(self, staging, destination):
         if self.allowed.get(staging) != destination:
             fail("IMPORT_PATH_DENIED")
-        require_readonly(self.binding)
+        require_stable_mount(self.binding)
         self.command("moveto", self.path(staging), self.path(destination),
                      "--ignore-existing", "--immutable")
 
@@ -343,6 +347,7 @@ def main():
                         result = {"sha256": fingerprint(result), "counts": dict(Counter(
                             r["state"] for r in result["files"]))}
                     else:
+                        require_stable_mount(binding)
                         if args.preview_rw:
                             if args.authorize_sign or args.key_directory:
                                 fail("RW_PREVIEW_CANNOT_SIGN")
@@ -351,8 +356,6 @@ def main():
                             if not pre["inventory_match"] or pre["cache_observation"] not in (
                                     "NO_DIRTY_METADATA_OBSERVED", "OFF_NO_DISK_CACHE"):
                                 fail("RW_PREVIEW_PREFLIGHT_BLOCKED")
-                        else:
-                            require_readonly(binding)
                         if bool(args.key_directory) != args.authorize_sign:
                             fail("SIGNING_APPROVAL_REQUIRED")
                         if args.key_directory:
@@ -365,7 +368,7 @@ def main():
                             pinned_public(args.public_key),
                             lambda: direct_scan(DirectRead(binding)), args.output, args.batch,
                             key_directory=args.key_directory, previous_stage=args.previous_stage)
-                        binding.check()
+                        require_stable_mount(binding)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         # Redact subprocess errors, key material and paths.

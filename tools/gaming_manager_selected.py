@@ -11,7 +11,7 @@ from lib import gaming_catalog as c, gaming_navigation as nav
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_import_transfer import private_dir, lock, lease_fds
 from gaming_remote_qualification import discover, STATE, DirectRead
-from gaming_manager import safe_output, require_readonly, direct_scan, identities, build_candidate
+from gaming_manager import safe_output, require_stable_mount, direct_scan, identities, build_candidate
 from gaming_ubuntu_stage import write_file
 from gaming_manager_operations import WORKER_FILES, require, pinned_public_for
 
@@ -37,7 +37,7 @@ def selected_scrape(lib, expected, gid, query, worker, output):
     worker=Path(worker).resolve(strict=True)
     require(worker.name=="gamingcloud-worker.py","WORKER_PATH")
     binding=discover()
-    require_readonly(binding)
+    require_stable_mount(binding)
     safe_output(output,(binding.mount,base,lib.stage,lib.baseline.repo,worker.parent))
     private_dir(output)
     tools=private_dir(output/"worker-tools")
@@ -66,7 +66,7 @@ def selected_scrape(lib, expected, gid, query, worker, output):
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             fds=(*lease_fds(),fd)
             def scanner():
-                require_readonly(binding)
+                require_stable_mount(binding)
                 return direct_scan(DirectRead(binding))
             def fence():
                 require(identities(scanner())=={g:(p,lib.games[g]["resource_revision"]) for g,p in lib.resolver.items()},"RESOURCE_CHANGED")
@@ -123,7 +123,7 @@ def withdrawal_plan(lib, expected, gids, output):
     safe_output(output,(binding.mount,lib.stage,lib.baseline.repo))
     # No resource may be inferred solely from its filename. Shared archive
     # dependencies and historical generations remain protected.
-    require_readonly(binding)
+    require_stable_mount(binding)
     private_dir(STATE)
     with lock(STATE):
         live=direct_scan(DirectRead(binding))
@@ -134,7 +134,8 @@ def withdrawal_plan(lib, expected, gids, output):
                "resource_revision":lib.games[g]["resource_revision"],
                "media":[{"role":role,"sha256":i["sha256"],"shared":i["sha256"] in retained}
                         for role,i in sorted(lib.games[g]["images"].items())]} for g in sorted(gids)]
-        require_readonly(binding)
+        require_stable_mount(binding)
+        require(identities(direct_scan(DirectRead(binding)))==identities(live),"RESOURCE_CHANGED")
         report={"generation":expected,"selected":rows,"status":"REVIEW_ONLY",
                 "blocker":"SIGNED_TOMBSTONES_AND_DEPENDENCY_CLOSURE_REQUIRED",
                 "deleted":0,"published":False}

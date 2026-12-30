@@ -35,10 +35,38 @@ class Archives(unittest.TestCase):
         self.assertFalse((self.root/'Game.gba').exists())
     def test_multigame(self):
         self.zip([('a.gba',b'rom'),('b.gba',b'rom')])
-        with self.assertRaisesRegex(ValueError,'ARCHIVE_AMBIGUOUS'): prepare(self.source,self.mount,'gba',self.output)
+        doc=prepare(self.source,self.mount,'gba',self.output)
+        validate(doc)
+        self.assertEqual(len(doc['files']),2)
     def test_dependency(self):
         self.zip([('a.iso',b'rom'),('a.bin',b'rom')])
-        with self.assertRaisesRegex(ValueError,'ARCHIVE_DEPENDENCIES'): prepare(self.source,self.mount,'psx',self.output)
+        doc=prepare(self.source,self.mount,'psx',self.output)
+        self.assertEqual(doc["files"],[])
+        self.assertIn("ARCHIVE_DEPENDENCIES_REVIEW",(self.output/"review.json").read_text())
+    def test_psp_zip_multiple_and_review_other_archive(self):
+        self.zip([('A.iso',b'one'),('B.cso',b'two'),('cover.jpg',b'image')])
+        self.zip([('track.bin',b'unknown')], 'review.zip')
+        doc=prepare(self.source,self.mount,'psp',self.output)
+        validate(doc)
+        self.assertEqual({row['destination'] for row in doc['files']},
+                         {'roms/psp/A.iso','roms/psp/B.cso'})
+        import json
+        review=json.loads((self.output/'review.json').read_text())
+        self.assertEqual(review['items'][0]['source'],'review.zip')
+    def test_auto_mixed_platform_and_ambiguous_iso(self):
+        self.zip([('A.gba',b'one'),('B.sfc',b'two')])
+        self.zip([('Unknown.iso',b'unknown')], 'review.zip')
+        doc=prepare(self.source,self.mount,None,self.output)
+        validate(doc)
+        self.assertEqual({row['destination'] for row in doc['files']},
+                         {'roms/gba/A.gba','roms/snes/B.sfc'})
+        self.assertIn('review.zip',(self.output/'review.json').read_text())
+    def test_psp_folder_and_eboot(self):
+        (self.source/'psp').mkdir()
+        self.zip([('Example/EBOOT.PBP',b'one')], 'psp/test.zip')
+        doc=prepare(self.source,self.mount,None,self.output)
+        validate(doc)
+        self.assertEqual(doc['files'][0]['destination'],'roms/psp/Example/EBOOT.PBP')
     def test_collision(self):
         self.zip([('a.gba',b'rom')])
         (self.source/'a.gba').write_bytes(b'other')
@@ -111,8 +139,8 @@ class Withdrawal(unittest.TestCase):
         lib=f.load()
         versions={}
         live=nav.index(nav.walk_slot(f.mount,versions=versions),versions=versions,resolver=True)
-        binding=SimpleNamespace(mount=f.mount)
-        with patch("gaming_manager_selected.discover",return_value=binding), patch("gaming_manager_selected.require_readonly"), patch("gaming_manager_selected.DirectRead"), patch("gaming_manager_selected.direct_scan",return_value=live), patch("gaming_manager_selected.STATE",f.root/"lease"):
+        binding=SimpleNamespace(mount=f.mount,readonly=False,cache_mode="full",check=lambda: None)
+        with patch("gaming_manager_selected.discover",return_value=binding), patch("gaming_manager_selected.require_stable_mount"), patch("gaming_manager_selected.DirectRead"), patch("gaming_manager_selected.direct_scan",return_value=live), patch("gaming_manager_selected.STATE",f.root/"lease"):
             report=withdrawal_plan(lib,lib.manifest["generation"],[f.gid],f.root/"withdraw")
         self.assertEqual(report["deleted"],0)
         self.assertEqual(report["selected"][0]["game"],f.gid)
@@ -166,7 +194,7 @@ class Withdrawal(unittest.TestCase):
               "EXCLUDED":set(),"revision":lambda root,p:(lib.games[f.gid]["resource_revision"],"stamp"),
               "run":fake_run,"module":lambda *a:SimpleNamespace(prepare=adapter_prepare),
               "read_json":lambda p:c.decode(p.read_bytes()),"validate_delivery":delivery}
-        with patch("gaming_manager_selected.discover",return_value=binding), patch("gaming_manager_selected.require_readonly"), patch("gaming_manager_selected.DirectRead"), patch("gaming_manager_selected.direct_scan",return_value=live), patch("gaming_manager_selected.STATE",f.root/"lease"), patch("gaming_manager_selected.Path.home",return_value=home), patch("gaming_manager_selected.WORKER_FILES",pins), patch.object(runpy,"run_path",return_value=fake), patch("gaming_manager_selected.subprocess.run", wraps=__import__("subprocess").run) as proc:
+        with patch("gaming_manager_selected.discover",return_value=binding), patch("gaming_manager_selected.require_stable_mount"), patch("gaming_manager_selected.DirectRead"), patch("gaming_manager_selected.direct_scan",return_value=live), patch("gaming_manager_selected.STATE",f.root/"lease"), patch("gaming_manager_selected.Path.home",return_value=home), patch("gaming_manager_selected.WORKER_FILES",pins), patch.object(runpy,"run_path",return_value=fake), patch("gaming_manager_selected.subprocess.run", wraps=__import__("subprocess").run) as proc:
             # Patch only scraper help; Git/openssl use the original subprocess functions.
             import subprocess
             original=proc._mock_wraps

@@ -12,7 +12,7 @@ import tempfile
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_media_store
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_manager_desktop_model import Library, json_at
-from gaming_manager import (ImportRemote, direct_scan, identities, require_readonly,
+from gaming_manager import (ImportRemote, direct_scan, identities, require_stable_mount,
                             safe_output)
 from gaming_import_transfer import validate, fingerprint, execute, private_dir, lock, record
 from gaming_remote_qualification import discover, STATE, MOUNT, JOB, DirectRead
@@ -191,7 +191,7 @@ def signed_commit(lib, expected, keys, output, scanner):
     return report
 
 WORKER_FILES = {
-    "gamingcloud-worker.py":"7c45c6a0d00662ed56d7e38ba36f548960900e41613e15e5a39ebf775d786154",
+    "gamingcloud-worker.py":"b901ffd899fe3abb95e57ec19d1792ab35346b4112647f446134ee0497460b37",
     "gamingcloud-planner.py":"28daf3b7dd0a305e9dee1f103938f119537666e910d131ac00d1a07d37960432",
     "prepare-skyscraper-editorial.py":"baf66fd7878aa1cc3e0a086096a346b00dd5c6833da3d92b59c5443c7eefc64b",
 }
@@ -210,7 +210,7 @@ def scrape_new(lib, expected, worker, limit, platform, output):
     worker=Path(worker).resolve(strict=True)
     require(worker.name=="gamingcloud-worker.py","WORKER_PATH")
     binding=discover()
-    require_readonly(binding)
+    require_stable_mount(binding)
     safe_output(output,(binding.mount,base,lib.stage,lib.baseline.repo,worker.parent))
     private_dir(output)
     private_dir(STATE)
@@ -235,7 +235,7 @@ def scrape_new(lib, expected, worker, limit, platform, output):
     # Provider stderr may contain credentials, keep private; never show raw logs.
     with (output/"worker.log").open("xb") as log:
         proc=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=False)
-    binding.check()
+    require_stable_mount(binding)
     batches=[]
     for run in sorted(set(runs.glob("run-*"))-before):
         if (run/"receipt.json").is_file():
@@ -306,12 +306,12 @@ def main():
                 binding=discover()
                 private_dir(STATE)
                 with lock(STATE):
-                    require_readonly(binding)
+                    require_stable_mount(binding)
                     def scan():
-                        require_readonly(binding)
+                        require_stable_mount(binding)
                         return direct_scan(DirectRead(binding))
                     result=signed_commit(lib,a.generation,a.key_directory,a.output,scan)
-                    binding.check()
+                    require_stable_mount(binding)
         print(json.dumps(result,indent=2))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as e:
         print("BLOCKED="+(str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__))

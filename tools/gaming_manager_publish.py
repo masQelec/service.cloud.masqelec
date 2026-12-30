@@ -12,7 +12,7 @@ from lib.gaming_catalog_runtime import read_handoff
 from gaming_ubuntu_stage import GitBaseline, validate_baseline
 from gaming_ubuntu_download import pinned_public, verified_policy, manifest_path, Source
 from gaming_manager_batch import live_matches
-from gaming_manager import direct_scan, identities, require_readonly, safe_output
+from gaming_manager import direct_scan, identities, require_stable_mount, safe_output
 from gaming_remote_qualification import STATE, discover, DirectRead
 from gaming_import_transfer import private_dir, lock, record
 
@@ -159,15 +159,15 @@ def main():
         binding=discover()
         private_dir(STATE)
         with lock(STATE):
-            require_readonly(binding)
+            require_stable_mount(binding)
             safe_output(a.output,(a.dist,binding.mount,STATE))
             private_dir(a.output)
             source=Source(DirectRead(binding))
             def scan():
-                require_readonly(binding)
+                require_stable_mount(binding)
                 return direct_scan(source.remote)
             report=prepare_commit(a.dist,a.parent,a.ref,public,rules,source,scan,a.output,a.batch)
-            require_readonly(binding)
+            require_stable_mount(binding)
             report=publish(a.dist,report)
             record(a.output,report,"report.json")
         print("PUBLISHED="+report["commit"])

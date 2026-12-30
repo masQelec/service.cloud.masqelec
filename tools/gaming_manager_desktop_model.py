@@ -34,7 +34,7 @@ TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "import": "Importar a GamingCloud", "edit": "Corrección editorial",
          "seal": "Firmar candidato local", "scrape": "Scraping de novedades",
          "scrape-one": "Scraping individual", "withdraw-plan": "Plan de retirada",
-         "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
+         "native-draft": "Preparar port nativo SMG", "native-seal": "Firmar catálogo nativo local", "native-release": "Preparar catálogo firmado con SMG", "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
 TERMINAL = {"DONE", "FAILED", "CANCELLED", "INTERRUPTED"}
 PLAN_STATES = {"NEW", "IDENTICAL", "CONFLICT", "REVIEW_DEPENDENCIES", "REVIEW_FORMAT"}
 
@@ -241,6 +241,26 @@ def command(action, fields, output, *, executable=sys.executable):
                 if not re.fullmatch(r"gc-[a-f0-9]{32}", gid):
                     fail("INVALID_GAME_SELECTION")
                 cmd.extend(["--game", gid])
+    elif action == "native-draft":
+        cmd[1] = str(Path(__file__).with_name("gaming_native_prepare.py"))
+        option("inventory")
+    elif action == "native-release":
+        cmd[1] = str(Path(__file__).with_name("gaming_native_release.py"))
+        if fields.pop("approved",False) is not True: fail("EXPLICIT_SIGN_APPROVAL_REQUIRED")
+        for key in ("dist","ref","public-key","generation","state","inventory","signing-key"): option(key)
+        if fields.get("stage"):
+            option("stage")
+        else:
+            fields.pop("stage",None)
+        if not re.fullmatch(r"[a-f0-9]{40}", cmd[cmd.index("--ref")+1]) or not c.SHA.fullmatch(cmd[cmd.index("--generation")+1]):
+            fail("INVALID_BASELINE_REF")
+        cmd.append("--authorize-sign")
+    elif action == "native-seal":
+        cmd[1] = str(Path(__file__).with_name("gaming_native_catalog_prepare.py"))
+        if fields.pop("approved",False) is not True: fail("EXPLICIT_SIGN_APPROVAL_REQUIRED")
+        for key in ("dist","ref","public-key","inventory","signing-key"): option(key)
+        if not re.fullmatch(r"[a-f0-9]{40}", cmd[cmd.index("--ref")+1]): fail("INVALID_BASELINE_REF")
+        cmd.append("--authorize-sign")
     elif action in {"batch","publish"}:
         cmd[1] = str(Path(__file__).with_name("gaming_manager_"+action+".py"))
         # These entry points accept options only, not a subcommand.
@@ -310,7 +330,7 @@ def command(action, fields, output, *, executable=sys.executable):
             result.append(cmd[i]); i += 1
         else:
             result.append(cmd[i] + "=" + cmd[i+1]); i += 2
-    if action in {"batch","publish"}: result.pop(2)
+    if action in {"batch","publish","native-draft","native-seal","native-release"}: result.pop(2)
     return result + ["--output=" + str(output)]
 
 
@@ -367,8 +387,19 @@ class Jobs:
     def submit(self, action, fields):
         jid = "job-" + uuid.uuid4().hex
         root = self.state / jid
+        from gaming_manager_workspace import check_submission
+        workspace = check_submission(self.state, action, fields)
         cmd = command(action, fields, root / "result")
         private_dir(root)
+        if action in {"native-draft","native-seal","native-release"}:
+            from native_port_manifest import inventory
+            index=next(i for i,v in enumerate(cmd) if v.startswith("--inventory="))
+            path=Path(cmd[index].split("=",1)[1])
+            raw=read_handoff(path.parent,path.name,2*1024**2)
+            inventory(raw)
+            snapshot=root/"native-inventory.json"
+            _replace_private(snapshot,raw)
+            cmd[index]="--inventory="+str(snapshot)
         if action in {"import","edit"}:
             field = "plan" if action=="import" else "request"
             index=next(i for i,v in enumerate(cmd) if v.startswith("--"+field+"="))
@@ -390,6 +421,8 @@ class Jobs:
             cmd[planner_arg] = "--planner=" + str(planner_copy)
         row = {"id": jid, "action": action, "status": "QUEUED", "created": time.time(),
                "returncode": None}
+        if workspace is not None:
+            row["workspace"] = workspace
         if self.persistent:
             _replace_private(root/"command.json", c.encode(cmd))
         self.save(row)
@@ -419,7 +452,7 @@ class Jobs:
                     if item["status"]=="QUEUED" and not any(j==jid for j,_ in self.pending):
                         cmd=json_at(path,"command.json",4*1024**2)
                         # No generic command executor; fixed executable/script and output.
-                        names={"batch":"gaming_manager_batch.py","publish":"gaming_manager_publish.py",
+                        names={"native-release":"gaming_native_release.py","native-seal":"gaming_native_catalog_prepare.py","native-draft":"gaming_native_prepare.py","batch":"gaming_manager_batch.py","publish":"gaming_manager_publish.py",
                                "import":"gaming_manager_operations.py","edit":"gaming_manager_operations.py",
                                "seal":"gaming_manager_operations.py","scrape":"gaming_manager_operations.py",
                                "scrape-one":"gaming_manager_operations.py","withdraw-plan":"gaming_manager_operations.py"}
@@ -428,6 +461,28 @@ class Jobs:
                                 or not all(isinstance(s,str) for s in cmd)
                                 or cmd[-1]!="--output="+str(path/"result")):
                             fail("QUEUE_COMMAND_INVALID")
+                        if item["action"]=="native-draft" and cmd[2:]!=[
+                                "--inventory="+str(path/"native-inventory.json"),
+                                "--output="+str(path/"result")]:
+                            fail("QUEUE_COMMAND_INVALID")
+                        if item["action"]=="native-seal":
+                            keys=["--dist=","--ref=","--public-key=","--inventory=","--signing-key="]
+                            if (len(cmd)!=9 or not all(v.startswith(k) and len(v)>len(k)
+                                     for k,v in zip(keys,cmd[2:7]))
+                                    or cmd[5]!="--inventory="+str(path/"native-inventory.json")
+                                    or cmd[7]!="--authorize-sign"):
+                                fail("QUEUE_COMMAND_INVALID")
+                        if item["action"]=="native-release":
+                            keys=["--dist=","--ref=","--public-key=","--generation=","--state=","--inventory=","--signing-key="]
+                            snapshot=item.get("workspace")
+                            if (not snapshot or len(cmd) not in (11,12) or
+                                    not all(v.startswith(k) and len(v)>len(k) for k,v in zip(keys,cmd[2:9])) or
+                                    cmd[6]!="--state="+str(self.state) or
+                                    cmd[7]!="--inventory="+str(path/"native-inventory.json") or
+                                    cmd[-2]!="--authorize-sign" or
+                                    any(cmd[i]!="--"+k+"="+snapshot[k] for i,k in ((2,"dist"),(3,"ref"),(4,"public-key"),(5,"generation"))) or
+                                    cmd[9:-2]!=(["--stage="+snapshot["stage"]] if snapshot["stage"] else [])):
+                                fail("QUEUE_COMMAND_INVALID")
                         self.pending.append((jid,cmd))
                     if (path/"cancel").exists():
                         self.cancel(jid)
@@ -448,6 +503,14 @@ class Jobs:
                     except ProcessLookupError:
                         pass
                 row = self.rows[self.active]
+                if code == 0 and self.cancel_at is None and row["action"] == "edit":
+                    from gaming_manager_workspace import complete_edit
+                    try:
+                        complete_edit(self.state,row,self.state / row["id"] / "result")
+                    except (OSError,ValueError,KeyError,TypeError):
+                        code = 1
+                        with (self.state / row["id"] / "output.log").open("ab") as log:
+                            log.write(b"\nBLOCKED=WORKSPACE_CHANGED_OR_INVALID; RESULT_PRESERVED\n")
                 row["status"] = "CANCELLED" if self.cancel_at is not None else "DONE" if code == 0 else "FAILED"
                 row["returncode"] = code
                 self.save(row)
@@ -459,12 +522,20 @@ class Jobs:
             if row["status"] != "QUEUED":
                 return True
             try:
+                from gaming_manager_workspace import read
+                current=read(self.state)
+                if row["action"] in {"edit","seal","scrape","scrape-one","withdraw-plan","catalog","publish","native-release"} and current!=row.get("workspace"):
+                    with (self.state / jid / "output.log").open("ab") as log:
+                        log.write(b"BLOCKED=WORKSPACE_CHANGED\n")
+                    row["status"]="FAILED"
+                    self.save(row)
+                    return True
                 with (self.state / jid / "output.log").open("ab" if self.persistent else "xb") as log:
                     self.child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log,
                         stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(self.fd,))
                 self.active = jid
                 row["status"] = "RUNNING"
-            except OSError:
+            except (OSError,ValueError,TypeError,KeyError):
                 row["status"] = "FAILED"
             self.save(row)
             changed = True

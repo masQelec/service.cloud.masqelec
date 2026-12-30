@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proposed native-tree/1 selection (not advertised)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["port_id", "variant", "resource_revision", "manifest_digest"],
+  "properties": {
+    "port_id": {"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,63}$"},
+    "variant": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
+    "resource_revision": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+    "manifest_digest": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+  }
+}

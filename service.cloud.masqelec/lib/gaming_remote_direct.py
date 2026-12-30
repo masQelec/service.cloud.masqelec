@@ -157,7 +157,7 @@ class Direct(mixed.Mixed):
                         return value
         raise mixed.Denied("MOUNT_UNVERIFIED")
 
-    def remote_identity(self, source, expected_mount_id, *, read_limit=None):
+    def remote_identity(self, source, expected_mount_id, *, read_limit=None, allow_empty=False):
         parts = source.relative_to(self.mount).parts
         if not parts or any(part in (".", "..") for part in parts):
             raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
@@ -188,7 +188,7 @@ class Direct(mixed.Mixed):
                     info = os.fstat(leaf)
                     if self.mount_id(leaf) != mount_id:
                         raise mixed.Denied("MOUNT_CHANGED")
-                    if not stat.S_ISREG(info.st_mode) or info.st_dev != device or info.st_size <= 0:
+                    if not stat.S_ISREG(info.st_mode) or info.st_dev != device or (info.st_size == 0 and not allow_empty):
                         raise mixed.Denied("CLOUD_RESOURCE_UNVERIFIED")
                 identity = [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns]
                 if read_limit is None:

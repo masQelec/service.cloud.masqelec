@@ -78,3 +78,11 @@ class CatalogMaintenance:
                 gaming_direct_policy.sync(schedule, self.profile, stopping)
             except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
                 self.log("Cloud: dependencias Gaming aplazadas: " + type(error).__name__)
+
+        if not stopping():
+            from . import gaming_native_catalog
+            try:
+                gaming_native_catalog.tick(schedule, self.profile, stopping,
+                                           storage_retry.link_available())
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, ImportError) as error:
+                self.log("Cloud: catálogo nativo aplazado: " + type(error).__name__)

@@ -48,7 +48,7 @@ class AdapterTests(unittest.TestCase):
     def test_native_dispatcher_capabilities(self):
         dispatcher = gaming_ipc.native_dispatcher("2.3.42")
         caps = dispatcher.capabilities()
-        self.assertEqual(set(caps["protocols"]), {"transport/1", "gaming/1", "gaming-mixed/1", "gaming-navigation/1", "gaming-media-ro/1"})
+        self.assertEqual(set(caps["protocols"]), {"transport/1", "gaming/1", "gaming-mixed/1", "gaming-navigation/1", "gaming-media-ro/1", "gaming-native-catalog/1"})
         self.assertEqual(caps["protocols"]["gaming-media-ro/1"], ["pin", "release"])
         self.assertEqual(caps["features"], ["independent-bulk-control", "authenticated-navigation-cache", "prepare-resolves-direct"])
 

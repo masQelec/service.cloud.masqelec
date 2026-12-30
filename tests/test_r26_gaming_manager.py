@@ -13,7 +13,7 @@ from unittest.mock import patch, Mock
 
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_download_manifest as m
 from lib import gaming_direct_policy as policy, gaming_github
-from gaming_manager import (ImportRemote, direct_scan, build_candidate, require_readonly,
+from gaming_manager import (ImportRemote, direct_scan, build_candidate, require_stable_mount,
                             scraper_preview)
 from gaming_import import plan
 from gaming_import_transfer import execute, fingerprint
@@ -203,8 +203,13 @@ class CryptTests(unittest.TestCase):
 
     def test_writer_conditions_and_collision(self):
         self.binding.readonly=False
-        with self.assertRaisesRegex(ValueError,"RO_CACHE_OFF"):
-            require_readonly(self.binding)
+        self.binding.cache_mode="full"
+        with patch("gaming_manager.cache_observation",return_value=("NO_DIRTY_METADATA_OBSERVED",0)):
+            require_stable_mount(self.binding)
+        with patch("gaming_manager.cache_observation",return_value=("DIRTY",1)):
+            with self.assertRaisesRegex(ValueError,"VFS_WRITES_PENDING"):
+                require_stable_mount(self.binding)
+        self.binding.cache_mode="off"
         with self.assertRaises(ValueError):
             ImportRemote(self.binding,"a"*32,{self.dest:(self.sha,)},False)
         self.binding.readonly=True

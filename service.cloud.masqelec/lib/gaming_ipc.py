@@ -34,13 +34,14 @@ OPS = {
                        "status", "handoff", "attach", "cancel", "release", "reconcile"),
     "gaming-navigation/1": ("editorial-capabilities", "view", "image", "resolve"),
     "gaming-media-ro/1": ("pin", "release"),
+    "gaming-native-catalog/1": ("capabilities", "manifest"),
     "gaming-download/1": ("capabilities", "manifest", "start", "read", "status",
                           "pause", "resume", "cancel", "reconcile", "complete",
                           "navigation-enter", "navigation-status", "launch-pause", "navigation-return"),
 }
 BULK = {("gaming-mixed/1", op) for op in ("open", "view", "image")} | {
     ("gaming-navigation/1", op) for op in ("view", "image")} | {
-    ("gaming-media-ro/1", "pin"), ("gaming-download/1", "read")}
+    ("gaming-media-ro/1", "pin"), ("gaming-download/1", "read"), ("gaming-native-catalog/1", "manifest")}
 LIGHT = {"capabilities", "status", "cancel", "editorial-capabilities", "role"}
 
 class FrameError(ValueError):
@@ -359,13 +360,14 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
 def native_dispatcher(version, *, download=None):
     # No production provider: FUSE cancellation/quiescence is not accredited.
     from . import gaming, gaming_mixed, gaming_navigation, gaming_editorial
-    from . import gaming_media_pins
+    from . import gaming_media_pins, gaming_native_catalog
     from .gaming_snapshot_cache import SnapshotCache
     dispatcher = Dispatcher({
         "gaming/1": gaming.handle_request,
         "gaming-mixed/1": gaming_mixed.handle_request,
         "gaming-navigation/1": gaming_navigation.handle_request,
         "gaming-media-ro/1": gaming_media_pins.handle_request,
+        "gaming-native-catalog/1": gaming_native_catalog.handle_request,
     }, version, role_reader=gaming_editorial.role, download=download)
     dispatcher.cache = SnapshotCache()
     from .gaming_arcade_runtime import Worker

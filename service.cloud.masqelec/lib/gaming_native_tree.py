@@ -1,0 +1,195 @@
+"""Experimental native-tree verifier for the existing projection worker.
+
+Not an IPC endpoint. A caller must own a live mixed reservation and furnish
+its admission guard and pinned source. No executable is included in the tree.
+"""
+from collections import OrderedDict
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import stat
+import tempfile
+import threading
+
+from . import gaming_native_catalog as catalog
+from . import native_port_manifest as native
+
+VERSION = "native-tree/1"
+READ_MAX = 131072
+CHUNK = 1024 * 1024
+CACHE_MAX = 512 * 1024 * 1024
+CACHE_FILES = 128
+
+
+class Selection:
+    """Bind the exact signed envelope to the authenticated navigation snapshot."""
+    def __init__(self, raw, navigation, public):
+        body = catalog.authenticate(raw, navigation, public)
+        self.navigation = dict(body["navigation"])
+        self.port = body["port"]
+        self.digest = native.sha(raw)
+        self.identity = {
+            "port_id": self.port["port_id"], "variant": self.port["variant"],
+            "resource_revision": self.port["revision"], "manifest_digest": self.digest,
+        }
+
+    def check(self, identity):
+        native.require(identity == self.identity, "NATIVE_SELECTION_CHANGED")
+
+
+class FencedSource:
+    """Reuse the direct transport's descriptor and mount ownership fences."""
+    def __init__(self, direct, selection, receipts, guard):
+        self.direct, self.selection, self.receipts, self.guard = direct, selection, receipts, guard
+        self.identities = {}
+
+    def check(self):
+        self.guard()
+        native.require(self.direct.online(self.direct.root)["route"] == "AVAILABLE", "OFFLINE")
+        native.require(self.direct.receipts() == self.receipts, "MOUNT_CHANGED")
+
+    def verify(self, name, size):
+        self.check()
+        path = self.direct.mount / self.selection.port["remote_root"] / name
+        mount_id = self.receipts[1]["id"]
+        identity = self.direct.remote_identity(path, mount_id, allow_empty=True)
+        native.require(identity[2] == size, "NATIVE_SOURCE_SIZE")
+        native.require(self.identities.setdefault(name, identity) == identity, "NATIVE_SOURCE_CHANGED")
+        return path, mount_id, identity
+
+    @contextmanager
+    def open(self, name, size):
+        path, mount_id, identity = self.verify(name, size)
+        with self.direct.remote_stream(path, mount_id, identity) as stream:
+            yield stream
+        self.check()
+
+
+class VerifiedTree:
+    """Only fully verified files may enter a bounded anonymous-file LRU.
+
+    The guard is checked even on cache hits. Any I/O or authorization failure
+    poisons the reservation; retry requires a fresh authenticated reservation.
+    """
+    def __init__(self, selection, source, cache_dir, *, budget=CACHE_MAX):
+        native.require(type(budget) is int and 0 < budget <= CACHE_MAX, "NATIVE_CACHE_BUDGET")
+        self.selection, self.source, self.budget = selection, source, budget
+        entries = native.validate_entries(selection.port["entries"])
+        self.files = {r["path"]: dict(r) for r in entries if r["kind"] == "file"}
+        self.dirs = tuple(r["path"] for r in entries if r["kind"] == "directory")
+        native.require(max(r["bytes"] for r in self.files.values()) <= budget, "NATIVE_FILE_BUDGET")
+        self.cache_dir = Path(cache_dir)
+        info = self.cache_dir.lstat()
+        native.require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                       and stat.S_IMODE(info.st_mode) == 0o700, "NATIVE_CACHE_DIRECTORY")
+        self.lock = threading.RLock()
+        self.cache = OrderedDict()
+        self.used = 0
+        self.failed = False
+        self.closed = False
+
+    def _check(self):
+        native.require(not self.failed and not self.closed, "NATIVE_RESERVATION_FAULTED")
+        self.source.check()
+
+    def _clear(self):
+        for stream in self.cache.values():
+            stream.close()
+        self.cache.clear()
+        self.used = 0
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self._clear()
+
+    @contextmanager
+    def _operation(self):
+        with self.lock:
+            try:
+                self._check()
+                yield
+                self._check()
+            except (OSError, ValueError, RuntimeError):
+                self.failed = True
+                self._clear()
+                raise
+
+    def _file(self, name):
+        native.require(name in self.files, "NATIVE_RESOURCE_NOT_IN_MANIFEST")
+        row = self.files[name]
+        if name in self.cache:
+            self.source.verify(name, row["bytes"])
+            self.cache.move_to_end(name)
+            return self.cache[name]
+        size = row["bytes"]
+        while self.cache and (self.used + size > self.budget or len(self.cache) >= CACHE_FILES):
+            old, stream = self.cache.popitem(last=False)
+            stream.close()
+            self.used -= self.files[old]["bytes"]
+        fs = os.statvfs(self.cache_dir)
+        native.require(fs.f_bavail * fs.f_frsize >= size + CHUNK, "NATIVE_CACHE_SPACE")
+        stream = tempfile.TemporaryFile(dir=self.cache_dir)
+        try:
+            digest = hashlib.sha256()
+            remaining = size
+            with self.source.open(name, size) as remote:
+                while remaining:
+                    self._check()
+                    raw = remote.read(min(remaining, CHUNK))
+                    native.require(isinstance(raw, bytes) and 0 < len(raw) <= remaining,
+                                   "NATIVE_SHORT_READ")
+                    digest.update(raw)
+                    stream.write(raw)
+                    remaining -= len(raw)
+                native.require(remote.read(1) == b"", "NATIVE_SOURCE_GREW")
+            native.require(digest.hexdigest() == row["sha256"], "NATIVE_HASH_MISMATCH")
+            self._check()
+            stream.flush()
+            self.cache[name] = stream
+            self.used += size
+            return stream
+        except BaseException:
+            stream.close()
+            raise
+
+    def verify_open(self, name):
+        # Necessary even for zero-byte resources, for which FUSE may never read.
+        with self._operation():
+            self._file(name)
+            self.source.verify(name, self.files[name]["bytes"])
+
+    def read(self, name, offset, count):
+        with self._operation():
+            native.require(type(offset) is int and type(count) is int and
+                           offset >= 0 and 0 <= count <= READ_MAX, "NATIVE_READ_RANGE")
+            stream = self._file(name)
+            size = self.files[name]["bytes"]
+            if offset >= size:
+                return b""
+            stream.seek(offset)
+            length = min(count, size-offset)
+            data = stream.read(length)
+            self.source.verify(name, size)
+            native.require(len(data) == length, "NATIVE_CACHE_SHORT_READ")
+            return data
+
+    # Adapter shape shared with the existing FUSE worker. Reservation ownership
+    # remains a caller precondition, not a second session manager.
+    def directories(self):
+        return self.dirs
+
+    def layout(self, version, **identity):
+        self.selection.check(identity)
+        with self._operation():
+            return None, None, [(p, p, r["bytes"]) for p, r in self.files.items()]
+
+    def authorized_read(self, version, *, resource_id, offset, count, **identity):
+        self.selection.check(identity)
+        return lambda: self.read(resource_id, offset, count)
+
+    def finish_read(self, version, **identity):
+        self.selection.check(identity)
+        with self._operation():
+            pass

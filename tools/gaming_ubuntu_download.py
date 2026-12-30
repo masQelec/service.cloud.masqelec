@@ -124,12 +124,12 @@ def run(args):
     elif args.authorize_sign:
         m.require(False, "SIGNING_KEY_REQUIRED")
     binding = discover()
-    from gaming_manager import require_readonly, safe_output
+    from gaming_manager import require_stable_mount, safe_output
     safe_output(args.output, (binding.mount, args.dist))
     private_dir(STATE)
     with lock(STATE):
-        require_readonly(binding)
+        require_stable_mount(binding)
         result = prepare(baseline, public, rules, Source(DirectRead(binding)),
                          args.game, args.output, private=private)
-        binding.check()
+        require_stable_mount(binding)
     return result

@@ -12,7 +12,9 @@ import tkinter as tk
 import tempfile
 from tkinter import simpledialog
 from lib import gaming_catalog as c
+from lib.gaming_catalog_runtime import read_handoff
 from gaming_manager_operations import image_data, edited_row
+import gaming_manager_workspace as workspace
 from tkinter import ttk, filedialog, messagebox
 
 from gaming_manager_desktop_model import (Library, Jobs, STATUS, TASKS, batch_dirs,
@@ -74,11 +76,15 @@ class App:
             self.jobs=PersistentJobs(args.state)
         else:
             self.jobs = Jobs(args.state)
+        self.workspace = workspace.read(self.jobs.state)
+        self.loading_workspace = None
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.library = None
         self.page = 0
         self.ids = []
         self.pending_load = None
+        self.native_future = None
+        self.native_refresh = True
         self.image_future = None
         self.image_token = None
         self.photo = None
@@ -112,17 +118,21 @@ class App:
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=20, pady=(0, 12))
         self.library_tab = self.tab("Biblioteca")
+        self.native_tab = self.tab("Ports nativos")
         self.import_tab = self.tab("Importar")
         self.editor_tab = self.tab("Catálogo" if self.compact else "Preparar catálogo")
         self.tasks_tab = self.tab("Tareas")
         self.setup_tab = self.tab("Configuración")
         self.build_library()
+        self.build_native()
         self.build_import()
         self.build_editor()
         self.build_tasks()
         self.build_setup()
         self.status = tk.StringVar(value="Publicación deshabilitada · Escrituras con autorización")
         ttk.Label(root, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", padx=25, pady=(0, 9))
+        if self.workspace is not None:
+            self.show_workspace(self.workspace)
         self.load_library()
         self.poll()
 
@@ -268,6 +278,8 @@ class App:
                   style="Muted.TLabel").pack(anchor="w", pady=(3, 10))
         bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
         ttk.Button(bar,text="Importar port (analizar)",command=self.plan_port).pack(side="left",padx=4)
+        ttk.Button(frame,text="Preparar manifiesto nativo SMG…",command=self.native_draft).pack(anchor="w",pady=4)
+        ttk.Button(frame,text="Preparar catálogo firmado con SMG…",command=self.native_release).pack(anchor="w",pady=4)
         ttk.Button(bar, text="Analizar archivos", style="Accent.TButton", command=self.plan).pack(side="left")
         ttk.Button(bar, text="Abrir plan existente…", command=self.open_plan).pack(side="left", padx=8)
         ttk.Button(bar, text="Importar plan aprobado…", command=self.import_approved).pack(side="left", padx=8)
@@ -293,7 +305,7 @@ class App:
         ttk.Button(nextbar,text="Scraping de juegos nuevos…",command=self.scrape).pack(side="left")
         ttk.Button(nextbar,text="Firmar candidato local…",command=self.seal).pack(side="left",padx=8)
         ttk.Button(nextbar,text="Publicar en GitHub…",command=self.publish_catalog).pack(side="left",padx=8)
-        self.editor_info = tk.StringVar(value="La firma crea un commit local verificable. No se publica en GitHub. El scraping requiere un montaje de solo lectura.")
+        self.editor_info = tk.StringVar(value="La firma crea un commit local verificable. No se publica en GitHub. El scraping acepta RW; verifica la estabilidad de los recursos.")
         ttk.Label(frame, textvariable=self.editor_info, wraplength=920).pack(anchor="w", pady=12)
         self.editor_log = tk.Text(frame, bg=PANEL, fg=FG, relief="flat", height=18, padx=12, pady=10)
         self.editor_log.pack(fill="both", expand=True); self.editor_log.configure(state="disabled")
@@ -333,12 +345,45 @@ class App:
         ttk.Label(frame, text="Carpeta de resultados: " + str(self.jobs.state), style="Muted.TLabel",
                   wraplength=900).pack(anchor="w", pady=8)
 
+    def show_workspace(self, doc):
+        for var, key in ((self.dist,"dist"),(self.ref,"ref"),(self.key,"public-key"),
+                         (self.stage,"stage"),(self.db,"database")):
+            var.set(doc[key])
+
     def load_library(self):
         if self.pending_load is not None:
             messagebox.showinfo("Biblioteca","Espera a que termine la carga actual.",parent=self.root); return
+        current = workspace.read(self.jobs.state)
+        fields = (self.dist.get(),self.ref.get(),self.key.get(),self.stage.get(),self.db.get())
+        if current != self.workspace:
+            self.workspace = current
+            if current is not None:
+                self.show_workspace(current)
+                fields = (current["dist"],current["ref"],current["public-key"],current["stage"],current["database"])
+        if current is not None and fields != tuple(current[k] for k in ("dist","ref","public-key","stage","database")):
+            if not messagebox.askyesno("Cambiar biblioteca activa",
+                    "Se conservará el candidato anterior en disco. ¿Activar explícitamente estas otras rutas?",
+                    parent=self.root):
+                self.show_workspace(current)
+                return
         self.subtitle.set("Validando catálogo…")
-        self.pending_load = self.pool.submit(Library.load, self.dist.get(), self.ref.get(), Path(self.key.get()),
-                         self.stage.get() or None, self.db.get() or None)
+        self.loading_workspace = current
+        def verify():
+            lib = Library.load(*fields[:3], fields[3] or None, fields[4] or None)
+            wanted = (current is None or fields != tuple(current[k] for k in ("dist","ref","public-key","stage","database")))
+            active = workspace.activate(self.jobs.state,current,*fields) if wanted else current
+            if workspace.read(self.jobs.state) != active or lib.manifest["generation"] != active["generation"]:
+                raise ValueError("WORKSPACE_CHANGED")
+            return lib, active
+        self.pending_load = self.pool.submit(verify)
+
+    def use_job_result(self, jid, **changes):
+        previous = self.jobs.rows[jid].get("workspace")
+        if previous is None:
+            raise ValueError("Resultado anterior a la persistencia; usa recuperación explícita.")
+        self.workspace = workspace.choose(self.jobs.state,previous,**changes)
+        self.show_workspace(self.workspace)
+        self.load_library()
 
     def loaded(self):
         self.platform_labels={f"{platform_name(p)} [{p}]":p for p in {r["platform"] for r in self.library.games.values()}}
@@ -439,6 +484,8 @@ class App:
 
     def submit(self, action, fields):
         try:
+            if self.pending_load is not None:
+                raise ValueError("Espera a que se valide la biblioteca activa.")
             self.jobs.submit(action, fields)
             self.refresh_jobs()
             self.notebook.select(self.tasks_tab)
@@ -449,6 +496,44 @@ class App:
 
     def plan(self):
         self.submit("plan", {"source": self.source.get(), "platform": self.import_platform.get().strip().lower()})
+
+    def build_native(self):
+        frame=self.native_tab
+        self.heading(frame,"Ports nativos","Biblioteca complementaria · no altera los juegos existentes.")
+        self.native_info=tk.StringVar(value="Pendiente de validar biblioteca")
+        ttk.Label(frame,text="Super Mario Galaxy",font=("Sans",18,"bold")).pack(anchor="w",pady=(12,8))
+        ttk.Label(frame,text="RMGE01 · ARM64 · NG acreditado desde USB · 3,39 GB de datos").pack(anchor="w")
+        ttk.Label(frame,textvariable=self.native_info,wraplength=680).pack(anchor="w",pady=16)
+        ttk.Button(frame,text="Preparar catálogo firmado (local)…",command=self.native_release).pack(anchor="w",pady=4)
+        ttk.Button(frame,text="Preparar manifiesto sin firma…",command=self.native_draft).pack(anchor="w",pady=4)
+        ttk.Label(frame,text="La ejecución remota y la descarga en EmuELEC requieren el contrato definitivo y la validación física.",wraplength=680,style="Muted.TLabel").pack(anchor="w",pady=12)
+
+    def native_release(self):
+        if self.library is None or self.workspace is None:
+            messagebox.showinfo("Firma nativa","Carga primero la biblioteca activa.",parent=self.root)
+            return
+        inventory=filedialog.askopenfilename(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],initialdir=str(Path.home()/"Downloads"),parent=self.root)
+        if not inventory: return
+        key=filedialog.askopenfilename(title="Clave existente navigation-signing.pem",initialdir=str(Path.home()/".config/masqelec/gaming-producer"),parent=self.root)
+        if key and simpledialog.askstring("Firma nativa","Firmar el catálogo activo y SMG en un candidato Git local. No se publicará ni cambiará la biblioteca activa. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
+            self.submit("native-release",{**self.base_fields(),"inventory":inventory,"signing-key":key,
+                       "state":self.jobs.state,"stage":self.library.stage or "",
+                       "generation":self.library.manifest["generation"],"approved":True})
+
+    def native_draft(self):
+        path=filedialog.askopenfilename(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
+        if path:
+            self.submit("native-draft",{"inventory":path})
+
+    def native_seal(self):
+        if self.library is None or self.library.stage is not None:
+            messagebox.showinfo("Firma nativa","Selecciona primero una base autenticada sin candidato editorial pendiente.",parent=self.root)
+            return
+        inventory=filedialog.askopenfilename(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
+        if not inventory: return
+        key=filedialog.askopenfilename(title="Clave privada existente",parent=self.root)
+        if key and simpledialog.askstring("Firma nativa","Candidato Git local; sin publicar ni habilitar juego. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
+            self.submit("native-seal",{**self.base_fields(),"inventory":inventory,"signing-key":key,"approved":True})
 
     def plan_port(self):
         path=filedialog.askdirectory(title="Carpeta con ports/ y ports_scripts/",parent=self.root)
@@ -470,6 +555,15 @@ class App:
                                   f"  |  SHA-256 {sha[:16]}…")
             self.render_plan()
             self.notebook.select(self.import_tab)
+            review=Path(path)/"review.json"
+            if review.is_file():
+                report=c.decode(read_handoff(Path(path),"review.json",8*1024**2))
+                items=report["items"]
+                details="\n".join(f"{r['source']}: {r['reason']}" for r in items[:20])
+                self.plan_summary.set(self.plan_summary.get()+f" · {len(items)} pendientes de revisar")
+                messagebox.showwarning("Archivos sin importar",f"{len(items)} archivos quedaron fuera del plan. "
+                    "Los demás se pueden importar por separado si no tienen conflictos. "
+                    "Resuelve la plataforma o dependencias y vuelve a planificar.\n\n"+details,parent=self.root)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             messagebox.showerror("Plan no válido", str(exc), parent=self.root)
 
@@ -518,7 +612,7 @@ class App:
         size=sum(row["size"] for row in self.plan_rows if row["state"]=="NEW")
         answer=simpledialog.askstring("Confirmar escritura real",
             f"{count} nuevos · {human_bytes(size)}\nSHA del plan: {self.plan_sha}\n"
-            "El montaje debe ser RO, caché off. Confirma que NO hay otros escritores. "
+            "RW permitido. Confirma que NO hay otros escritores ni cargas pendientes. "
             "Escribe IMPORTAR para autorizar este plan exacto:",parent=self.root)
         if answer=="IMPORTAR":
             self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"probe":probe.strip(),"approved":True})
@@ -594,7 +688,7 @@ class App:
         try: fields=self.candidate_fields()
         except ValueError as exc: messagebox.showinfo("Scraping",str(exc),parent=self.root); return
         n=simpledialog.askinteger("Nuevos juegos","Máximo de juegos nuevos (1–100). No repite READY ni intentos anteriores.",minvalue=1,maxvalue=100,initialvalue=10,parent=self.root)
-        if n and messagebox.askyesno("ScreenScraper","Se consumirán peticiones reales. Solo novedades, con montaje RO y caché off. ¿Continuar?",parent=self.root):
+        if n and messagebox.askyesno("ScreenScraper","Se consumirán peticiones reales. Solo novedades, con recursos estables. ¿Continuar?",parent=self.root):
             self.submit("scrape",{**fields,"worker":self.worker.get(),"limit":str(n),"approved":True})
 
     def seal(self):
@@ -610,7 +704,7 @@ class App:
             return
         if self.library.stage is not None:
             messagebox.showinfo("Manifiestos", "Carga la base GitHub firmada (sin carpeta candidata). "
-                                "El productor exige inventario autenticado y montaje de solo lectura.", parent=self.root)
+                                "El productor exige inventario autenticado y recursos estables.", parent=self.root)
             return
         policy = filedialog.askopenfilename(title="Política de dependencias firmada", parent=self.root)
         if not policy:
@@ -688,7 +782,7 @@ class App:
             "ARCHIVE_CORRUPT_OR_ENCRYPTED":"Archivo corrupto, cifrado o no compatible.",
             "ARCHIVE_DESTINATION_COLLISION":"Dos archivos producirían el mismo destino. Revisa los nombres.",
             "LIBARCHIVE_MISSING":"Instala libarchive13t64 (o la versión disponible en Ubuntu).",
-            "MOUNT_MUST_BE_RO_CACHE_OFF":"Se requiere montaje de solo lectura y caché desactivada.",
+            "VFS_WRITES_PENDING_OR_UNVERIFIED":"Hay escrituras pendientes o no se puede certificar la caché VFS. Espera a que se estabilice; RW está permitido.",
             "SCRAPER_NO_MATCH":"No hay ficha válida para esa consulta. Cambia el título o prueba un ID.",
             "SCRAPER_PLATFORM_NOT_QUALIFIED":"Plataforma no homologada en el scraper existente.",
             "MISSING_GAMES_REQUIRE_REVIEW":"Faltan juegos ya publicados; no se elimina nada automáticamente.",
@@ -719,32 +813,40 @@ class App:
             if action == "plan":
                 self.load_plan(output)
             elif action in {"catalog","edit"}:
-                self.stage.set(str(output)); self.load_library()
+                if action=="edit":
+                    current=workspace.read(self.jobs.state)
+                    if current is None or current["stage"] != str(output):
+                        raise ValueError("Edición histórica: no se restaura sobre el candidato activo.")
+                    self.workspace=current
+                    self.show_workspace(current)
+                    self.load_library()
+                else:
+                    self.use_job_result(jid,stage=str(output))
                 if action=="catalog":
                     self.extra_batches.clear(); self.batch.set("")
                 self.notebook.select(self.library_tab)
             elif action == "scraper-preview":
-                self.db.set(str(output/"editorial.sqlite3")); self.load_library()
+                self.use_job_result(jid,database=str(output/"editorial.sqlite3"))
                 self.notebook.select(self.library_tab)
             elif action=="seal":
                 report=c.decode((output/"report.json").read_bytes())
-                self.ref.set(report["commit"]); self.stage.set(""); self.load_library()
+                self.use_job_result(jid,ref=report["commit"],stage="")
                 self.notebook.select(self.library_tab)
             elif action=="publish":
                 report=c.decode((output/"report.json").read_bytes())
                 if report["published"]:
-                    self.ref.set(report["commit"]); self.stage.set(""); self.load_library()
+                    self.use_job_result(jid,ref=report["commit"],stage="")
             elif action=="scrape-one":
                 report=c.decode((output/"report.json").read_bytes())
                 if (not self.library or self.library.manifest["generation"]!=report["previous_generation"]):
                     raise ValueError("El candidato ha cambiado; repite la búsqueda sobre el actual.")
                 if messagebox.askyesno("Elegir ficha",f'Actual: {report["previous_title"]}\nResultado: {report["result_title"]}\n\n{report["description"][:700]}\n\n¿Incorporar esta ficha al candidato local?',parent=self.root):
-                    self.stage.set(str(output/"candidate")); self.load_library()
+                    self.use_job_result(jid,stage=str(output/"candidate"))
                     self.notebook.select(self.library_tab)
             elif action=="scrape":
                 report=c.decode((output/"report.json").read_bytes())
                 self.extra_batches.extend(Path(p) for p in report["batches"])
-                self.db.set(report["database"]); self.load_library()
+                self.use_job_result(jid,database=report["database"])
                 self.editor_info.set(f"{len(self.extra_batches)} lotes pendientes. Pulsa Preparar catálogo sin firma.")
                 self.notebook.select(self.editor_tab)
             else:
@@ -758,8 +860,10 @@ class App:
         if self.pending_load is not None and self.pending_load.done():
             future, self.pending_load = self.pending_load, None
             try:
-                self.library = future.result()
+                self.library, self.workspace = future.result()
+                self.show_workspace(self.workspace)
                 self.loaded()
+                self.native_refresh=True
             except Exception:
                 self.library = None
                 self.ids = []
@@ -767,6 +871,15 @@ class App:
                 for v in self.metric.values(): v.set("—")
                 self.subtitle.set("No se pudo verificar la biblioteca")
                 self.status.set("Revisa las rutas, el commit y los archivos en Configuración.")
+        if self.pending_load is None:
+            try:
+                current=workspace.read(self.jobs.state)
+                if current is not None and current != self.workspace:
+                    self.workspace=current
+                    self.show_workspace(current)
+                    self.load_library()
+            except (OSError,ValueError):
+                self.status.set("Estado de biblioteca inválido · no se ha restaurado una versión anterior.")
         if self.image_future is not None and self.image_future.done():
             future, self.image_future = self.image_future, None
             try:
@@ -782,6 +895,24 @@ class App:
                 self.picture.configure(image="", text="Imagen no disponible o inválida", height=11)
         if self.jobs.tick():
             self.refresh_jobs()
+            self.native_refresh=True
+        if self.native_future is not None and self.native_future.done():
+            future,self.native_future=self.native_future,None
+            try:
+                snapshot,report=future.result()
+                if self.library and snapshot==self.workspace:
+                    self.native_info.set(("Firmado y verificado · candidato local "+report["commit"]+" · sin publicar") if report else "Pendiente de firma para la biblioteca activa · sin publicar")
+            except Exception:
+                self.native_info.set("No se pudo verificar el candidato nativo")
+        if self.native_refresh and self.native_future is None and self.library is not None:
+            from gaming_native_release import latest
+            lib=self.library
+            snapshot=dict(self.workspace)
+            key=Path(snapshot["public-key"])
+            rows=dict(self.jobs.rows)
+            state=self.jobs.state
+            self.native_refresh=False
+            self.native_future=self.pool.submit(lambda: (snapshot,latest(state,lib,key.read_bytes(),rows)))
         if self.jobs.active:
             if self.last_job != self.jobs.active:
                 self.activity.start(15)
@@ -808,7 +939,14 @@ def main():
     os.umask(0o077)
     args = options()
     if args.check:
-        library = Library.load(args.dist, args.ref, args.public_key, args.stage, args.database)
+        active=workspace.read(args.state)
+        if active is not None:
+            library=Library.load(active["dist"],active["ref"],active["public-key"],
+                                 active["stage"] or None,active["database"] or None)
+            if library.manifest["generation"]!=active["generation"]:
+                raise ValueError("WORKSPACE_CHANGED")
+        else:
+            library = Library.load(args.dist, args.ref, args.public_key, args.stage, args.database)
         print(json.dumps({"games": len(library.games), "revision": library.manifest["revision"],
                           "states": library.counts(), "baseline_signature": "PASS", "candidate_signed": False if library.stage else None,
                           "publication": False}, indent=2))

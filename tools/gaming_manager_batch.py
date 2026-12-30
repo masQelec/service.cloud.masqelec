@@ -12,7 +12,7 @@ from lib.gaming_storage import read_private
 from lib.rclone_two_mount_journal import _replace_private
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_import_transfer import private_dir, record, lock
-from gaming_manager import require_readonly, safe_output
+from gaming_manager import require_stable_mount, safe_output
 from gaming_remote_qualification import discover, STATE, DirectRead
 from gaming_ubuntu_stage import GitBaseline, validate_baseline
 from gaming_ubuntu_download import pinned_public, verified_policy, Source, manifest_path
@@ -140,7 +140,7 @@ def main():
                 (a.dist,a.output,STATE,binding.mount,Path(__file__).parents[1])),"KEY_LOCATION_UNSAFE")
             private=read_private(key)
         with lock(STATE):
-            require_readonly(binding)
+            require_stable_mount(binding)
             if not a.output.exists():
                 safe_output(a.output,(binding.mount,a.dist,STATE))
             else:
@@ -149,7 +149,7 @@ def main():
                           (binding.mount,a.dist,STATE)),"INVALID_BATCH_RESUME")
             report=batch(GitBaseline(a.dist,a.ref),public,rules,Source(DirectRead(binding)),a.output,
                          gids=a.game,private=private,cache=STATE/"manifest-cache",pending=a.pending)
-            binding.check()
+            require_stable_mount(binding)
         print(json.dumps(report["counts"],sort_keys=True))
     except (OSError,ValueError,RuntimeError,TypeError,KeyError) as exc:
         print("BLOCKED="+(str(exc) if str(exc).replace("_","").isalnum() and str(exc).isupper() else type(exc).__name__))

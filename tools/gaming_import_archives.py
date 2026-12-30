@@ -2,6 +2,7 @@
 import ctypes as C
 import ctypes.util
 import os
+import json
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -13,7 +14,45 @@ ARCADE = {"arcade","mame","mame2000","mame2003","mame2003plus","mame2010","fbneo
 MAX_BYTES = 32 * 1024**3
 MAX_MEMBERS = 10000
 MAX_STAGE = 64 * 1024**3
-IGNORE = {".txt", ".nfo", ".diz"}
+IGNORE = {".txt", ".nfo", ".diz", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf", ".md"}
+# Only unambiguous conventional cartridge/container extensions. ISO, BIN,
+# CHD, PBP, ZIP etc. need a declared platform; no inference from a game title.
+EXT_PLATFORM = {ext: system for system, exts in {
+    "nes":"nes fds unf unif", "snes":"sfc smc fig swc", "gba":"gba",
+    "gb":"gb", "gbc":"gbc", "n64":"z64 n64 v64", "nds":"nds dsi",
+    "3ds":"3ds cia", "megadrive":"md gen smd", "sega32x":"32x",
+    "gamegear":"gg", "mastersystem":"sms", "pcengine":"pce",
+    "atari2600":"a26", "atari5200":"a52", "atari7800":"a78",
+    "lynx":"lnx", "jaguar":"j64 jag", "wonderswan":"ws wsc",
+    "ngp":"ngp ngc", "amiga":"adf adz dms ipf", "wii":"wbfs",
+}.items() for ext in exts.split()}
+PROFILE = {"psp":{"iso","cso","chd","pbp"},
+           "psx":{"iso","chd","pbp"}, "ps2":{"iso","chd","cso"},
+           "gc":{"iso","rvz","gcz"}, "wii":{"iso","wbfs","rvz","gcz"},
+           "dreamcast":{"cdi","chd","iso"}, "saturn":{"chd","iso"}}
+ALIASES={"genesis":"megadrive","sms":"mastersystem","gamecube":"gc"}
+KNOWN=set(EXT_PLATFORM.values())|set(PROFILE)|set(ALIASES)|ARCADE
+
+def declared_platform(rel, explicit):
+    if explicit:
+        return explicit
+    if len(rel.parts)>1:
+        name=rel.parts[0].lower()
+        if name in KNOWN:
+            return name
+    return None
+
+def standalone(path, system):
+    suffix=path.suffix.lower().lstrip(".")
+    if classify(path)!="NEW":
+        return False
+    profile=ALIASES.get(system,system)
+    if profile in PROFILE:
+        return suffix in PROFILE[profile]
+    # Do not silently route a known foreign cartridge into the wrong system.
+    owner=EXT_PLATFORM.get(suffix)
+    return not owner or owner==ALIASES.get(system,system)
+
 def require(ok, code):
     if not ok:
         raise ValueError(code)
@@ -118,6 +157,8 @@ def prepare(source, mount, platform, output):
     separate(source,mount)
     separate(source,output.absolute())
     separate(mount,output.absolute())
+    if platform is not None:
+        require(nav.PLATFORM.fullmatch(platform),"IMPORT_PLATFORM_REQUIRED")
     paths=[]
     def walk_error(exc): raise exc
     for directory, dirs, names in os.walk(source,followlinks=False,onerror=walk_error):
@@ -126,7 +167,7 @@ def prepare(source, mount, platform, output):
         dirs[:]=sorted(d for d in dirs if not d.startswith(".") and d.casefold() not in nav.REDACTED_DIRS)
         paths.extend(Path(directory)/n for n in sorted(names) if not n.startswith(".") and n.casefold() not in nav.REDACTED_DIRS)
         require(len(paths)<=nav.MAX_ENTRIES,"IMPORT_FILE_LIMIT")
-    if platform=="ports" or not any(p.suffix.lower() in ARCHIVES for p in paths):
+    if platform=="ports" or (platform and not any(p.suffix.lower() in ARCHIVES for p in paths)):
         result=plan(source,mount,platform)
         output.mkdir(mode=0o700)
         return result
@@ -137,6 +178,9 @@ def prepare(source, mount, platform, output):
     work.mkdir(mode=0o700)
     occupied=set()
     total=0
+    reviews=[]
+    def review(rel,reason,members=()):
+        reviews.append({"source":str(rel),"reason":reason,"members":[str(p) for p in members][:100]})
     def put(src, rel):
         nonlocal total
         key=str(rel).casefold()
@@ -148,34 +192,68 @@ def prepare(source, mount, platform, output):
         dest.parent.mkdir(parents=True,exist_ok=True)
         with open_source(src.parent,(src.name,)) as f, dest.open("xb") as target:
             hash_stream(f,target)
+    def target(rel,system,name):
+        if platform:
+            return rel.parent/name
+        # Preserve subdirectories within a recognized platform folder.
+        folder=rel.parent
+        if declared_platform(rel,None):
+            folder=Path(*rel.parts[1:-1])
+        return Path(system)/folder/name
     try:
         for i,path in enumerate(paths):
             rel=path.relative_to(source)
+            system=declared_platform(rel,platform)
             if path.suffix.lower() not in ARCHIVES:
-                put(path,rel)
+                if path.suffix.lower() in IGNORE:
+                    continue
+                chosen=system or EXT_PLATFORM.get(path.suffix.lower().lstrip("."))
+                if not chosen or not standalone(path,chosen):
+                    review(rel,"IMPORT_PLATFORM_OR_DEPENDENCIES_REVIEW")
+                else:
+                    put(path,target(rel,chosen,path.name))
                 continue
-            system=platform or (rel.parts[0] if len(rel.parts)>1 else "")
-            require(system,"ARCHIVE_PLATFORM_REQUIRED")
             snapshot=work/("input"+path.suffix.lower())
             require(path.stat().st_size<=MAX_BYTES and shutil.disk_usage(work).free>=path.stat().st_size+256*1024**2,"ARCHIVE_SIZE_LIMIT")
             with open_source(source,rel.parts) as f, snapshot.open("xb") as out:
                 hash_stream(f,out)
             if system in ARCADE:
                 archive_members(snapshot)
-                put(snapshot,rel)
+                put(snapshot,target(rel,system,path.name))
             else:
                 extracted=work/"members"
                 extracted.mkdir()
                 members=archive_members(snapshot,extracted)
-                candidates=[p for p in members if classify(p)=="NEW"]
-                require(len(candidates)==1,"ARCHIVE_AMBIGUOUS_OR_UNSUPPORTED")
-                require(all(p in candidates or p.suffix.lower() in IGNORE for p in members),"ARCHIVE_DEPENDENCIES_REVIEW")
-                chosen=candidates[0]
-                put(extracted.joinpath(*chosen.parts),rel.parent/chosen.name)
+                candidates=[]
+                unresolved=[]
+                for member in members:
+                    if member.suffix.lower() in IGNORE:
+                        continue
+                    chosen=system or EXT_PLATFORM.get(member.suffix.lower().lstrip("."))
+                    if not chosen or not standalone(member,chosen):
+                        unresolved.append(member)
+                    else:
+                        candidates.append((member,chosen))
+                # Never extract a partial compound game: if a member is
+                # ambiguous or a dependency, the entire archive needs review.
+                if unresolved or not candidates:
+                    review(rel,"ARCHIVE_DEPENDENCIES_REVIEW" if unresolved else "ARCHIVE_AMBIGUOUS_OR_UNSUPPORTED",members)
+                else:
+                    for member,chosen in candidates:
+                        # EBOOT.PBP is a generic filename; keep its enclosing
+                        # directory (or archive stem) to avoid merging titles.
+                        name=Path(member.name)
+                        if member.name.casefold()=="eboot.pbp":
+                            name=Path(member.parent.name or path.stem)/member.name
+                        put(extracted.joinpath(*member.parts),target(rel,chosen,name))
                 shutil.rmtree(extracted)
             snapshot.unlink()
         work.rmdir()
-        return plan(stage,mount,platform, verified_archives=True)
+        result=plan(stage,mount,platform, verified_archives=True)
+        if reviews:
+            with (output/"review.json").open("x",encoding="utf-8") as f:
+                json.dump({"schema":1,"items":reviews},f,ensure_ascii=False,indent=2)
+        return result
     except BaseException:
         shutil.rmtree(work,ignore_errors=True)
         shutil.rmtree(stage,ignore_errors=True)
