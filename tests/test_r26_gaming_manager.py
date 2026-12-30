@@ -1,5 +1,5 @@
 """Synthetic crypt and genuine C13/R30 integration; no physical account."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -130,7 +130,7 @@ class ManagerTests(unittest.TestCase):
         db = self.root / "baseline.sqlite"
         subprocess.run(["python3", path, "--mapping", str(out/"mapping.json"),
                         "--database", str(db)], check=True, stdout=subprocess.DEVNULL)
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             conn.execute("UPDATE jobs SET status='READY', processed_revision=resource_revision")
         before = db.read_bytes()
         other = self.mount / "roms/newplatform/B.gba"

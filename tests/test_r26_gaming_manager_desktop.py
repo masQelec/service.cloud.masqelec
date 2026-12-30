@@ -1,5 +1,6 @@
 """Desktop adapters exercised against the genuine N19 engine."""
 from collections import Counter
+from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
@@ -31,7 +32,7 @@ class LibraryTests(unittest.TestCase):
         self.report = build_candidate(self.baseline, self.public, scan, self.stage,
                                       batch_dirs(self.base / "batches"))
         self.db = self.root / "editorial.sqlite"
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("CREATE TABLE jobs (gc_id, resource_revision, processed_revision, status)")
             rev = c.decode((self.stage/"mapping.json").read_bytes())["games"]["roms/gba/A.gba"]["resource_revision"]
             db.execute("INSERT INTO jobs VALUES (?,?,?,?)", (self.gid, rev, rev, "READY"))
@@ -68,7 +69,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_stale_status(self):
         self.prepare()
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE jobs SET processed_revision='old'")
         self.assertEqual(self.load().counts(), {"STALE": 1})
 

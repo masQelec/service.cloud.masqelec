@@ -4,6 +4,7 @@ No automatic publication or device mutation. Explicit approval for import/sign.
 """
 import argparse
 from collections import Counter
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -264,12 +265,12 @@ def scraper_preview(planner, database, mapping, output):
     """Actual Skyscraper planner, on a consistent SQLite copy; never scrape."""
     output.mkdir(mode=0o700, exist_ok=False)
     copy = output / "editorial.sqlite3"
-    with sqlite3.connect(database.resolve(strict=True).as_uri()+"?mode=ro", uri=True) as src:
-        with sqlite3.connect(copy) as dst:
+    with closing(sqlite3.connect(database.resolve(strict=True).as_uri()+"?mode=ro", uri=True)) as src:
+        with closing(sqlite3.connect(copy)) as dst, dst:
             src.backup(dst)
     result = subprocess.run([sys.executable, str(planner), "--mapping", str(mapping),
                              "--database", str(copy)], capture_output=True, check=True, timeout=120)
-    with sqlite3.connect(copy) as db:
+    with closing(sqlite3.connect(copy)) as db:
         if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
             fail("SQLITE_INTEGRITY")
         counts = dict(db.execute("SELECT status,count(*) FROM jobs GROUP BY status"))
