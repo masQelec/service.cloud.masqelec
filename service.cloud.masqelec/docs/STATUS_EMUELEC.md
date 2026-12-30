@@ -1,5 +1,15 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R26-N23-G8B · candidato asíncrono (2026-12-30)
+
+G8A integrado: preparación/cancelación en trabajador compartido, vista
+nativa interna autenticada, prueba candidata PID/namespace y watchdog de
+lecturas, reserva de espacio existente. 183 pruebas distintas superadas,
+2 FUSE omitidas. Sin grant público. Pendientes contrato explícito de vista,
+IPC conjunto, namespace/FUSE físico, recuperación por bloqueo de kernel
+y aislamiento de caché frente a DVR. No instalar ni publicar.
+Ver [G8B, evidencia y límites](../../R26_N23_G8B_RUNTIME.md).
+
 ## R26-N23-G8A · candidato interno owner nativo (2026-12-30)
 
 G7 activación firmada real Ubuntu PASS, revisión 17 (3490/3489 ROM).

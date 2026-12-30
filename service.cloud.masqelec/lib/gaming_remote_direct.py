@@ -45,8 +45,11 @@ class Direct(mixed.Mixed):
 
     def native_candidate(self):
         # Internal joint-lab entry only; the public IPC remains HOLD.
-        from . import gaming_native_runtime
-        return gaming_native_runtime.NativeOwner(self, document=document)
+        from . import gaming_native_runtime, gaming_arcade_runtime
+        worker = gaming_arcade_runtime.active()
+        if worker is None:
+            raise mixed.Denied("NATIVE_CAPABILITY_UNAVAILABLE")
+        return gaming_native_runtime.NativeOwner(self, document=document, worker=worker)
 
     def serve_projection(self, rid, ready):
         state = q.read_state(self.root, mixed.GAME)

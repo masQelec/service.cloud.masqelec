@@ -11,6 +11,7 @@ from pathlib import Path
 import stat
 import tempfile
 import threading
+import time
 
 from . import gaming_native_catalog as catalog
 from . import native_port_manifest as native
@@ -72,9 +73,15 @@ class VerifiedTree:
     The guard is checked even on cache hits. Any I/O or authorization failure
     poisons the reservation; retry requires a fresh authenticated reservation.
     """
-    def __init__(self, selection, source, cache_dir, *, budget=CACHE_MAX, metadata_guard=None, read_guard=None):
+    def __init__(self, selection, source, cache_dir, *, budget=CACHE_MAX, metadata_guard=None, read_guard=None,
+                 reserve=CHUNK, clock=time.monotonic):
         native.require(type(budget) is int and 0 < budget <= CACHE_MAX, "NATIVE_CACHE_BUDGET")
+        native.require(type(reserve) is int and reserve >= CHUNK, "NATIVE_CACHE_SPACE")
         self.selection, self.source, self.budget = selection, source, budget
+        self.reserve, self.clock = reserve, clock
+        self.progress_lock = threading.Lock()
+        self.activity = None
+        self.stall_fault = threading.Event()
         self.metadata_guard = metadata_guard or source.check
         self.read_guard = read_guard or (lambda: None)
         entries = native.validate_entries(selection.port["entries"])
@@ -91,8 +98,19 @@ class VerifiedTree:
         self.failed = False
         self.closed = False
 
+    def _progress(self):
+        with self.progress_lock:
+            self.activity = self.clock()
+
+    def stalled(self, seconds):
+        # Independent lock: a remote read may be holding the file-cache lock.
+        with self.progress_lock:
+            if self.activity is not None and self.clock() - self.activity >= seconds:
+                self.stall_fault.set()
+            return self.stall_fault.is_set()
+
     def _check(self):
-        native.require(not self.failed and not self.closed, "NATIVE_RESERVATION_FAULTED")
+        native.require(not self.failed and not self.closed and not self.stall_fault.is_set(), "NATIVE_RESERVATION_FAULTED")
         self.read_guard()
         self.source.check()
 
@@ -111,6 +129,7 @@ class VerifiedTree:
     def _operation(self):
         with self.lock:
             try:
+                self._progress()
                 self._check()
                 yield
                 self._check()
@@ -118,6 +137,9 @@ class VerifiedTree:
                 self.failed = True
                 self._clear()
                 raise
+            finally:
+                with self.progress_lock:
+                    self.activity = None
 
     def _file(self, name):
         native.require(name in self.files, "NATIVE_RESOURCE_NOT_IN_MANIFEST")
@@ -132,7 +154,7 @@ class VerifiedTree:
             stream.close()
             self.used -= self.files[old]["bytes"]
         fs = os.statvfs(self.cache_dir)
-        native.require(fs.f_bavail * fs.f_frsize >= size + CHUNK, "NATIVE_CACHE_SPACE")
+        native.require(fs.f_bavail * fs.f_frsize >= size + self.reserve, "NATIVE_CACHE_SPACE")
         stream = tempfile.TemporaryFile(dir=self.cache_dir)
         try:
             digest = hashlib.sha256()
@@ -146,6 +168,7 @@ class VerifiedTree:
                     digest.update(raw)
                     stream.write(raw)
                     remaining -= len(raw)
+                    self._progress()
                 native.require(remote.read(1) == b"", "NATIVE_SOURCE_GREW")
             native.require(digest.hexdigest() == row["sha256"], "NATIVE_HASH_MISMATCH")
             self._check()
@@ -183,7 +206,7 @@ class VerifiedTree:
     def check_metadata(self):
         # Caller must supply the reservation metadata fence (PREPARED/OFFERED
         # may inspect layout). It must never authorize bytes.
-        native.require(not self.failed and not self.closed, "NATIVE_RESERVATION_FAULTED")
+        native.require(not self.failed and not self.closed and not self.stall_fault.is_set(), "NATIVE_RESERVATION_FAULTED")
         self.metadata_guard()
 
     def directories(self):

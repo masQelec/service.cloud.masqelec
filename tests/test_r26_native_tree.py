@@ -64,6 +64,36 @@ class NativeTree(unittest.TestCase):
         self.assertEqual(self.source.opens, [])
         self.assertTrue(tree.failed)
 
+    def test_watchdog_fault_is_sticky_during_blocked_read(self):
+        from threading import Event, Thread
+        entered, unblock = Event(), Event()
+        now = [0]
+        self.tree.close()
+        @contextmanager
+        def delayed(name,size):
+            entered.set()
+            unblock.wait(3)
+            yield io.BytesIO(b"abcdef")
+        self.source.open = delayed
+        tree = VerifiedTree(self.tree.selection, self.source, self.tmp.name, budget=8, clock=lambda:now[0])
+        outcome = []
+        def read():
+            try:
+                outcome.append(tree.read("gamedata/a",0,1))
+            except ValueError as error:
+                outcome.append(str(error))
+        thread=Thread(target=read)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            now[0] = 31
+            self.assertTrue(tree.stalled(30))
+        finally:
+            unblock.set()
+            thread.join(3)
+            tree.close()
+        self.assertEqual(outcome,["NATIVE_RESERVATION_FAULTED"])
+
     def test_lru(self):
         self.tree.read("gamedata/a",0,1)
         self.tree.read("gamedata/b",0,1)

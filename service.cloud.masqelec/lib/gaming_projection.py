@@ -200,7 +200,7 @@ class Projection(pyfuse3.Operations):
             self.max_ns = max(self.max_ns, elapsed)
 
 
-async def hold_projected(view, mount, *, source, ready, fault):
+async def hold_projected(view, mount, *, source, ready, fault, watchdog=None):
     """Expose the exact closure until systemd stops the reservation worker."""
     if mount.is_symlink() or not mount.is_dir() or any(mount.iterdir()) or mount.stat().st_mode & 0o077:
         raise ValueError("Gaming projection requires an empty private mountpoint")
@@ -213,12 +213,21 @@ async def hold_projected(view, mount, *, source, ready, fault):
         await view.io_failure.wait()
         fault()
 
+    async def monitor():
+        while not view.io_failure.is_set():
+            await trio.sleep(1)
+            if watchdog():
+                view.io_failure.set()
+                return
+
     with trio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as stop:
         pyfuse3.init(view, str(mount), flags)
         try:
             async with trio.open_nursery() as nursery:
                 nursery.start_soon(pyfuse3.main)
                 nursery.start_soon(report_fault)
+                if watchdog is not None:
+                    nursery.start_soon(monitor)
                 ready()
                 try:
                     async for _ in stop:

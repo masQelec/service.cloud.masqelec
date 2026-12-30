@@ -3,17 +3,23 @@
 The public capability remains HOLD. No alternate daemon, socket or journal.
 Only the existing projection service can serve a native worker.
 """
+from contextlib import ExitStack
+import fcntl
 from pathlib import Path
 import subprocess
 
 from . import gaming_mixed as mixed, quiesce as q
 from . import gaming_native_protocol as protocol, gaming_native_tree as tree
 from . import gaming_native_catalog as nc, gaming_navigation as nav
+from . import gaming_native_attach as attachment
+from . import gaming_catalog as catalog, gaming_native_navigation as nn
 from . import native_port_manifest as native
 from .rclone_two_mount_journal import _private_dir
 
 PHASES = ("PREPARING", "PREPARED", "OFFERED", "RUNNING")
 LEASE = 120
+PREPARE_TIMEOUT = 90
+STALL_TIMEOUT = 30
 CACHE = "native-tree-cache-v1"
 
 
@@ -82,10 +88,12 @@ def response(state, result=None):
 
 class NativeOwner:
     """Candidate controller for direct Mixed; invoked only by joint lab tests."""
-    def __init__(self, owner, *, document, select=selection, mount_descriptor=descriptor):
+    def __init__(self, owner, *, document, select=selection, mount_descriptor=descriptor, worker=None, attach_proof=attachment.prove):
         self.owner, self.document = owner, document
         self.select, self.descriptor = select, mount_descriptor
         self.root = owner.root
+        self.worker = worker
+        self.attach_proof = attach_proof
 
     def lock(self, name):
         return q._lock(name, mixed.EXCLUSIVE, self.root)
@@ -105,6 +113,39 @@ class NativeOwner:
             require(pin["generation"] == request["generation"], "NAVIGATION_CHANGED")
             return pin
 
+    def view_candidate(self, session):
+        """Add only the authenticated native row to the existing extended pin.
+
+        Internal E2 fixture builder; public view negotiation remains HOLD.
+        No implicit change of legacy view mode or policy.
+        """
+        with self.lock("admission"):
+            self.owner.interface(session)
+            pin = self.owner.pin(session)
+            require(bool(pin.get("extended")), "EXTENSION_UNSUPPORTED")
+        doc = self.document()
+        raw = nc.embedded(doc, nav.navigation_key())
+        require(raw is not None, "NATIVE_SELECTION_UNVERIFIED")
+        port = tree.Selection(raw, doc["manifest"], nav.navigation_key()).port
+        gid = nn.game_id(doc["manifest"]["library"], port["port_id"], port["variant"])
+        base = self.owner.view(session, extended=pin["extended"])
+        require(base["generation"] == pin["generation"] == doc["manifest"]["generation"]
+                and base["library"] == doc["manifest"]["library"])
+        row = doc["index"]["games"][gid]
+        ports = dict(base["platforms"].get("ports", {}))
+        require(gid not in ports)
+        ports[gid] = {"metadata":{"title":row["title"], "description":row["description"],
+                                   **nav.editorial_fields(row)}, "images":row["images"],
+                      "strategy":"REMOTE_READ", "availability":"UNVERIFIED",
+                      "format":"native", "romset":None, "content_set":False}
+        view = {"library":base["library"], "generation":base["generation"],
+                "platforms":dict(base["platforms"], ports=ports)}
+        with self.lock("admission"):
+            self.owner.interface(session)
+            require(self.owner.pin(session) == pin, "NAVIGATION_CHANGED")
+        return {**view, "digest":catalog.digest(catalog.encode(view)),
+                "expires_at":base["expires_at"], "storage":base["storage"]}
+
     def terminal(self, state, result):
         # Caller holds mixed-work and admission, and has proved absence.
         record = response(state, result)
@@ -114,52 +155,119 @@ class NativeOwner:
 
     def cleanup(self, state):
         rid = state["reservation"]
-        self.owner.projector.stop(rid)
+        if state.get("native_start_attempted"):
+            self.owner.projector.stop(rid)
         require(self.owner.projector.absent(rid), "NATIVE_RECOVERY_PENDING")
+
+    def _preparing(self, request, stopping=lambda: False):
+        state = self.state()
+        require(same(state, request) and state["state"] == "PREPARING"
+                and not state.get("native_revoked") and not stopping()
+                and self.owner.clock() < state["prepare_deadline"],
+                "PREPARATION_CANCELLED")
+        return state
 
     def prepare(self, request):
         rid = request["reservation"]
-        with self.lock("mixed-work"):
+        # Replay/status need not wait for a long-running systemd start.
+        with self.lock("admission"):
+            self.authorize(request)
+            old = self.state()
+            if old:
+                require(same(old, request), "RESERVATION_ACTIVE")
+                return self.status(old)
+            retired = q.read_state(self.root, "mixed-retired-" + rid)
+            if retired:
+                require(same(retired, request), "RESERVATION_RETIRED")
+                return retired
+        with ExitStack() as stack:
+            stack.enter_context(self.lock("mixed-work"))
             with self.lock("admission"):
                 pin = self.authorize(request)
                 require(q.download_launch_ready(self.root, self.owner.boot, request["session"]),
                         "DOWNLOAD_PAUSE_REQUIRED")
-                old = self.state()
-                if old:
-                    require(same(old, request), "RESERVATION_ACTIVE")
-                    return self.status(old)
+                require(self.state() is None, "RESERVATION_ACTIVE")
                 require(not q.read_state(self.root, "mixed-retired-" + rid), "RESERVATION_RETIRED")
                 require(self.owner.can_project(), "NATIVE_PROJECTION_UNVERIFIED")
-                require(self.owner.projector.absent(rid), "NATIVE_RECOVERY_PENDING")
+                state = {k: request[k] for k in protocol.IDENTITY}
+                state.update(state="PREPARING", projected=True, direct=True,
+                             prepare_deadline=self.owner.clock() + PREPARE_TIMEOUT)
+                self.write(state)
+            if self.worker is None:
+                # Synchronous path reserved for deterministic unit fixtures.
+                return self._finish(request, pin, lambda: False)
+            fence = stack.pop_all()
+            try:
+                self.worker.submit_job(lambda stopping: self._background(request, pin, stopping), fence)
+            except BaseException:
+                # No worker took ownership; retain journal if absence uncertain.
+                try:
+                    if self.owner.projector.absent(rid):
+                        with self.lock("admission"):
+                            require(same(self.state(), request))
+                            self.terminal(state, "CANCELLED")
+                finally:
+                    fence.close()
+                raise
+            return response(state)
+
+    def _background(self, request, pin, stopping):
+        try:
+            self._finish(request, pin, stopping)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # Durable state is the truth. No unhandled worker exception or
+            # synthetic terminal ACK; status/reconcile observes the journal.
+            return
+
+    def _admission_wait(self):
+        # Only the background worker or synchronous lab fixture waits here.
+        # No IPC status/cancel handler waits for mixed-work while PREPARING.
+        return q._lock("admission", fcntl.LOCK_EX, self.root)
+
+    def _finish(self, request, pin, stopping):
+        rid = request["reservation"]
+        attempted = False
+        try:
+            self._preparing(request, stopping)
+            require(self.owner.projector.absent(rid), "NATIVE_RECOVERY_PENDING")
             selected = self.select(request, self.document())
             require(self.owner.online(self.root)["route"] == "AVAILABLE", "OFFLINE")
             receipt = self.owner.receipts()
-            with self.lock("admission"):
-                require(self.authorize(request) == pin and self.state() is None)
+            with self._admission_wait():
+                state = self._preparing(request, stopping)
+                require(self.authorize(request) == pin)
                 require(q.download_launch_ready(self.root, self.owner.boot, request["session"]),
                         "DOWNLOAD_PAUSE_REQUIRED")
-                state = {k: request[k] for k in protocol.IDENTITY}
-                state.update(state="PREPARING", projected=True, direct=True, receipt=receipt,
-                             bytes=selected.port["data_bytes"])
+                state.update(receipt=receipt, bytes=selected.port["data_bytes"], native_start_attempted=True)
                 self.write(state)
-            # Do not hold admission during systemd start. A failure retains the
-            # journal unless cleanup and absence are proved.
-            try:
-                self.owner.projector.start(rid)
-                proof = self.descriptor(self.owner, state)
-                with self.lock("admission"):
-                    require(self.authorize(request) == pin and self.state() == state)
-                    require(self.owner.receipts() == receipt, "MOUNT_CHANGED")
-                    state.update(state="PREPARED", expires_at=self.owner.clock() + LEASE,
-                                 native_projection=proof)
-                    self.write(state)
-                    return response(state)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            attempted = True
+            self._preparing(request, stopping)
+            self.owner.projector.start(rid)
+            proof = self.descriptor(self.owner, state)
+            with self._admission_wait():
+                current = self._preparing(request, stopping)
+                require(self.authorize(request) == pin and current == state)
+                require(self.owner.receipts() == receipt, "MOUNT_CHANGED")
+                state.update(state="PREPARED", expires_at=self.owner.clock() + LEASE,
+                             native_projection=proof)
+                self.write(state)
+                return response(state)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            with self._admission_wait():
+                state = self.state()
+                require(same(state, request))
+                state["native_revoked"] = True
+                self.write(state)
+            # Never stop a projection whose absence was not proved before
+            # start. A revoked journal fences that uncertain identity.
+            if attempted:
                 self.cleanup(state)
-                with self.lock("admission"):
-                    require(same(self.state(), request))
-                    self.terminal(state, "CANCELLED")
-                raise
+            else:
+                require(self.owner.projector.absent(rid), "NATIVE_RECOVERY_PENDING")
+            with self._admission_wait():
+                require(same(self.state(), request))
+                self.terminal(state, "CANCELLED")
+            raise
 
     def status(self, state):
         require(not state.get("native_revoked"), "NATIVE_RECOVERY_PENDING")
@@ -171,6 +279,21 @@ class NativeOwner:
 
     def control(self, request):
         op, rid = request["operation"], request["reservation"]
+        if op in ("status", "cancel"):
+            with self.lock("admission"):
+                self.authorize(request, expired=True)
+                pending = self.state()
+                if pending and pending["reservation"] == rid and pending["state"] == "PREPARING":
+                    require(same(pending, request))
+                    if op == "cancel" or self.owner.clock() >= pending["prepare_deadline"]:
+                        pending["native_revoked"] = True
+                        self.write(pending)
+                    if not pending.get("native_revoked"):
+                        return response(pending)
+                    # If the shared lane is active, only its owner may retire.
+                    # If it died, fall through on cancel to reconciled cleanup.
+                    if op == "status" or (self.worker is not None and self.worker.busy()):
+                        return {**response(pending, "BLOCKED"), "reason":"NATIVE_RECOVERY_PENDING"}
         with self.lock("mixed-work"):
             with self.lock("admission"):
                 self.authorize(request, recovery=op == "reconcile", expired=op != "handoff")
@@ -185,6 +308,9 @@ class NativeOwner:
                     return self.status(state)
             observed = self.owner.probe()
             restored = self.owner.recovery() if op == "reconcile" else None
+            attached = None
+            if op in ("attach", "status") and observed[0] == "RUNNING" and phase in ("OFFERED", "RUNNING"):
+                attached = self.attach_proof(self.owner, state, observed)
             with self.lock("admission"):
                 self.authorize(request, recovery=op == "reconcile", expired=op != "handoff")
                 require(self.state() == state)
@@ -203,7 +329,10 @@ class NativeOwner:
                                 and (phase == "OFFERED" or observed[1] == state["invocation"]),
                                 "GAME_INSTANCE_UNVERIFIED")
                         require(op != "status" or phase == "RUNNING")
-                        state.update(state="RUNNING", invocation=observed[1])
+                        require(attached is not None, "GAME_INSTANCE_UNVERIFIED")
+                        if phase == "RUNNING":
+                            require(attached == state["native_attachment"], "GAME_INSTANCE_UNVERIFIED")
+                        state.update(state="RUNNING", invocation=observed[1], native_attachment=attached)
                     state["expires_at"] = self.owner.clock() + LEASE
                     self.write(state)
                     return response(state)
@@ -237,7 +366,9 @@ def guard(owner, state, *, read=False):
     owner.interface(state["session"])
     pin = owner.pin(state["session"], expired=True)
     require(pin["generation"] == state["generation"], "NAVIGATION_CHANGED")
-    if current["state"] != "PREPARING":
+    if current["state"] == "PREPARING":
+        require(owner.clock() < current["prepare_deadline"])
+    else:
         require(owner.clock() < current["expires_at"])
     if read:
         require(current["state"] == "RUNNING")
@@ -254,7 +385,7 @@ def serve(owner, state, ready, document):
     cache.mkdir(mode=0o700, exist_ok=True)
     _private_dir(cache)
     source = tree.FencedSource(owner, selected, state["receipt"], lambda: guard(owner, state, read=True))
-    adapter = tree.VerifiedTree(selected, source, cache,
+    adapter = tree.VerifiedTree(selected, source, cache, reserve=owner.limits["reserve_bytes"],
                                 metadata_guard=lambda: guard(owner, state),
                                 read_guard=lambda: guard(owner, state, read=True))
 
@@ -265,7 +396,8 @@ def serve(owner, state, ready, document):
     async def run():
         view = Projection(adapter, state["native"], scoped_bind=True)
         await hold_projected(view, owner.projector.path(state["reservation"]),
-                             source=owner.projector.identity(state["reservation"]), ready=ready, fault=fault)
+                             source=owner.projector.identity(state["reservation"]), ready=ready, fault=fault,
+                             watchdog=lambda: adapter.stalled(STALL_TIMEOUT))
     try:
         trio.run(run)
     finally:

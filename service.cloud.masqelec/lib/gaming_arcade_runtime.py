@@ -37,6 +37,10 @@ class Worker:
 
     def submit(self, controller, state, pin, fence):
         """Transfer ownership of the already acquired flock to the worker."""
+        return self.submit_job(lambda stopping: prepare(controller, state, pin, stopping), fence)
+
+    def submit_job(self, job, fence):
+        """One shared preparation lane, including native candidates."""
         with self.lock:
             if self.stopping.is_set() or (self.thread is not None and self.thread.is_alive()):
                 raise BlockingIOError("Arcade worker busy")
@@ -44,7 +48,7 @@ class Worker:
 
             def run():
                 with fence, gaming_snapshot_cache.using(snapshot):
-                    prepare(controller, state, pin, self.stopping.is_set)
+                    job(self.stopping.is_set)
 
             self.thread = threading.Thread(target=run, name="gaming-arcade-prepare")
             self.thread.start()

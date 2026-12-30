@@ -104,6 +104,13 @@ class NativeActivation(unittest.TestCase):
             view = worker.view(session, create=True, extended=policy.CAPABILITY)
             self.assertIn(self.gid, view["platforms"]["gba"])
             self.assertNotIn("ports", view["platforms"])
+            from lib.gaming_native_runtime import NativeOwner
+            candidate = NativeOwner(worker, document=lambda:doc).view_candidate(session)
+            self.assertEqual(candidate["platforms"]["gba"],view["platforms"]["gba"])
+            self.assertEqual(candidate["platforms"]["ports"][gid]["format"],"native")
+            self.assertEqual(candidate["platforms"]["ports"][gid]["availability"],"UNVERIFIED")
+            self.assertNotEqual(candidate["digest"],view["digest"])
+            self.assertNotIn("ports",worker.view(session,extended=policy.CAPABILITY)["platforms"])
             request = {"library":nav.LIBRARY, "generation":self.g6["generation"], "system":"ports", "game":gid}
             with self.assertRaises(mixed.Denied):
                 worker.row(request, doc, entry={"not":"authority"})

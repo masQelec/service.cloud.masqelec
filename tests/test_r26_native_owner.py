@@ -1,6 +1,7 @@
 """Existing mixed journal lifecycle with a synthetic projection; no FUSE claim."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -34,7 +35,8 @@ class OwnerTests(TestCase):
         self.proof = dict(root="/projection", mount_id=42, integrity="FILE_SHA256")
         self.controller = runtime.NativeOwner(self.owner, document=lambda: {},
                         select=lambda *_: SimpleNamespace(port={"data_bytes":123}),
-                        mount_descriptor=lambda *_: dict(self.proof))
+                        mount_descriptor=lambda *_: dict(self.proof),
+                        attach_proof=lambda *_: {"pid":11,"start":"22","namespace":"mnt:[1]","lane":"/run/test"})
         pause = patch.object(q, "download_launch_ready", return_value=True)
         pause.start()
         self.addCleanup(pause.stop)
@@ -121,6 +123,72 @@ class OwnerTests(TestCase):
         with self.assertRaisesRegex(mixed.Denied,"RESERVATION_ACTIVE"):
             direct.prepare(self.session,self.request)
         self.assertEqual(q.read_state(self.root,mixed.GAME),before)
+
+    def test_async_prepare_status_cancel_and_terminal_replay(self):
+        from lib.gaming_arcade_runtime import Worker
+        worker=Worker()
+        self.controller.worker=worker
+        entered, unblock=Event(), Event()
+        def start(_):
+            entered.set()
+            if not unblock.wait(3):
+                raise ValueError("fixture timeout")
+        self.projection.start.side_effect=start
+        try:
+            self.assertEqual(self.call("prepare")["result"],"PREPARING")
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(self.call("status")["result"],"PREPARING")
+            self.assertEqual(self.call("prepare")["result"],"PREPARING")
+            self.assertEqual(self.call("cancel")["reason"],"NATIVE_RECOVERY_PENDING")
+            self.assertTrue(q.read_state(self.root,mixed.GAME)["native_revoked"])
+            self.assertEqual(self.call("status")["result"],"BLOCKED")
+            self.projection.stop.assert_not_called()
+        finally:
+            unblock.set()
+            worker.close()
+        self.assertEqual(self.call("cancel")["result"],"CANCELLED")
+        self.assertEqual(self.call("prepare")["result"],"CANCELLED")
+        self.projection.start.assert_called_once()
+        self.projection.stop.assert_called_once()
+
+    def test_async_success(self):
+        from lib.gaming_arcade_runtime import Worker
+        worker=Worker()
+        self.controller.worker=worker
+        try:
+            self.assertEqual(self.call("prepare")["result"],"PREPARING")
+            worker.thread.join(3)
+            self.assertFalse(worker.busy())
+            self.assertEqual(self.call("status")["result"],"PREPARED")
+            self.assertEqual(self.call("cancel")["result"],"CANCELLED")
+        finally:
+            worker.close()
+
+    def test_async_deadline(self):
+        from lib.gaming_arcade_runtime import Worker
+        worker=Worker()
+        self.controller.worker=worker
+        entered, unblock=Event(), Event()
+        self.projection.start.side_effect=lambda _: (entered.set(), unblock.wait(3))
+        try:
+            self.assertEqual(self.call("prepare")["result"],"PREPARING")
+            self.assertTrue(entered.wait(2))
+            self.now+=91
+            self.assertEqual(self.call("status")["reason"],"NATIVE_RECOVERY_PENDING")
+            self.assertTrue(q.read_state(self.root,mixed.GAME)["native_revoked"])
+        finally:
+            unblock.set()
+            worker.close()
+        self.assertEqual(self.call("status")["result"],"CANCELLED")
+
+    def test_foreign_projection_is_never_stopped(self):
+        self.projection.absent.return_value=False
+        with self.assertRaisesRegex(mixed.Denied,"NATIVE_RECOVERY_PENDING"):
+            self.call("prepare")
+        with self.assertRaisesRegex(mixed.Denied,"NATIVE_RECOVERY_PENDING"):
+            self.call("cancel")
+        self.projection.start.assert_not_called()
+        self.projection.stop.assert_not_called()
 
     def test_descriptor_rejects_alias_submount_rw_wrong_root(self):
         source="masqelec-cloud-projection-test"
