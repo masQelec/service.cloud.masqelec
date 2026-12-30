@@ -59,7 +59,7 @@ def validate(doc):
                 or row["size"] <= 0 or not isinstance(row["sha256"], str)
                 or not SHA.fullmatch(row["sha256"])
                 or row["state"] not in ("NEW", "IDENTICAL")
-                or (parts[0]=="roms" and classify(parts[-1]) != "NEW")):
+                or (parts[0]=="roms" and classify(parts[-1], row["platform"], verified_archives=True) != "NEW")):
             fail("Import needs review")
         if (doc["platform"]=="ports") != (parts[0] in {"ports","ports_scripts"}):
             fail("Port import requires explicit mode")
@@ -68,6 +68,9 @@ def validate(doc):
                 or str(expected) != row["source"]
                 or row["destination"].casefold() in seen):
             fail("Import path/identity mismatch")
+        if parts[0]=="roms" and Path(parts[-1]).suffix.lower() in {".zip",".7z"}:
+            from gaming_import_archives import archive_members
+            archive_members(expected, expected_digest=(row["size"],row["sha256"]))
         seen.add(row["destination"].casefold())
     if doc["platform"]=="ports":
         destinations=[r["destination"] for r in doc["files"]]

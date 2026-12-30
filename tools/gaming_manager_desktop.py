@@ -2,6 +2,7 @@
 """masQelec Gaming Manager — N20 Ubuntu desktop."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 from datetime import datetime
 import io
 import json
@@ -250,6 +251,8 @@ class App:
         self.description.pack(fill="both", expand=True)
         self.description.configure(state="disabled")
         ttk.Button(right, text="Editar ficha…", command=self.edit_game).pack(anchor="w", pady=(8,0))
+        ttk.Button(right, text="Buscar ficha por título…", command=self.scrape_one).pack(anchor="w", pady=(5,0))
+        ttk.Button(right, text="Plan de retirada…", command=self.withdraw_plan).pack(anchor="w", pady=(5,0))
         ttk.Button(right, text="Preparar manifiestos seleccionados…",
                    command=self.manifests).pack(anchor="w", pady=(8, 0))
         ttk.Button(right,text="Generar todos / pendientes…",command=self.batch_manifests).pack(anchor="w",pady=(5,0))
@@ -506,7 +509,9 @@ class App:
         if not self.plan_path or not self.plan_rows:
             messagebox.showinfo("Importación","Analiza y revisa primero un plan.",parent=self.root); return
         if any(row["state"] not in {"NEW","IDENTICAL"} for row in self.plan_rows):
-            messagebox.showerror("Importación","El plan tiene conflictos o formatos pendientes.",parent=self.root); return
+            blocked=Counter(r["state"] for r in self.plan_rows if r["state"] not in {"NEW","IDENTICAL"})
+            details="\n".join(f"{PLAN_LABELS[k]}: {v}" for k,v in blocked.items())
+            messagebox.showerror("Importación","El plan no se puede transferir:\n"+details+"\nRevisa las filas marcadas.",parent=self.root); return
         probe=simpledialog.askstring("Prueba de transporte","Identificador de prueba crypt PASS del mismo acceso OneDrive:",parent=self.root)
         if not probe: return
         count=sum(row["state"]=="NEW" for row in self.plan_rows)
@@ -565,6 +570,25 @@ class App:
                 if submitted: win.destroy()
             except (ValueError,OSError) as exc: messagebox.showerror("Edición",str(exc),parent=win)
         ttk.Button(frame,text="Guardar candidato revisado",style="Accent.TButton",command=save).pack(anchor="w",pady=8)
+
+    def scrape_one(self):
+        try: fields=self.candidate_fields()
+        except ValueError as exc: messagebox.showinfo("Scraping",str(exc),parent=self.root); return
+        selected=self.games.selection()
+        if len(selected)!=1:
+            messagebox.showinfo("Scraping","Selecciona exactamente un juego.",parent=self.root); return
+        gid=selected[0]
+        query=simpledialog.askstring("ScreenScraper","Título de búsqueda o gameid=123. Se realizará una consulta manual; no se cambia la ROM.",
+                                      initialvalue=self.library.games[gid]["title"],parent=self.root)
+        if query and messagebox.askyesno("ScreenScraper","¿Autorizar una búsqueda real? El resultado se revisará antes de incorporarlo.",parent=self.root):
+            self.submit("scrape-one",{**fields,"worker":self.worker.get(),"game":gid,"query":query,"approved":True})
+
+    def withdraw_plan(self):
+        try: fields=self.candidate_fields()
+        except ValueError as exc: messagebox.showinfo("Retirada",str(exc),parent=self.root); return
+        selected=self.games.selection()
+        if selected and messagebox.askyesno("Plan de retirada",f"Revisar {len(selected)} juegos seleccionados. No se elimina ningún recurso.",parent=self.root):
+            self.submit("withdraw-plan",{**fields,"games":",".join(selected)})
 
     def scrape(self):
         try: fields=self.candidate_fields()
@@ -657,6 +681,20 @@ class App:
     def show_task(self):
         jid = self.selected_job()
         log = self.jobs.log(jid) if jid else ""
+        explanations={
+            "ARCHIVE_AMBIGUOUS_OR_UNSUPPORTED":"El archivo contiene varias ROM o un formato no reconocido. Separa los títulos.",
+            "ARCHIVE_DEPENDENCIES_REVIEW":"El archivo contiene dependencias; comprueba el conjunto completo antes de importar.",
+            "ARCHIVE_UNSAFE_PATH":"Ruta no segura dentro del archivo; importación rechazada.",
+            "ARCHIVE_CORRUPT_OR_ENCRYPTED":"Archivo corrupto, cifrado o no compatible.",
+            "ARCHIVE_DESTINATION_COLLISION":"Dos archivos producirían el mismo destino. Revisa los nombres.",
+            "LIBARCHIVE_MISSING":"Instala libarchive13t64 (o la versión disponible en Ubuntu).",
+            "MOUNT_MUST_BE_RO_CACHE_OFF":"Se requiere montaje de solo lectura y caché desactivada.",
+            "SCRAPER_NO_MATCH":"No hay ficha válida para esa consulta. Cambia el título o prueba un ID.",
+            "SCRAPER_PLATFORM_NOT_QUALIFIED":"Plataforma no homologada en el scraper existente.",
+            "MISSING_GAMES_REQUIRE_REVIEW":"Faltan juegos ya publicados; no se elimina nada automáticamente.",
+        }
+        for code,msg in explanations.items():
+            if "BLOCKED="+code in log: log+="\nDiagnóstico: "+msg
         if self.shown_log != (jid, log):
             self.set_text(self.task_log, log)
             self.shown_log = (jid, log)
@@ -696,6 +734,13 @@ class App:
                 report=c.decode((output/"report.json").read_bytes())
                 if report["published"]:
                     self.ref.set(report["commit"]); self.stage.set(""); self.load_library()
+            elif action=="scrape-one":
+                report=c.decode((output/"report.json").read_bytes())
+                if (not self.library or self.library.manifest["generation"]!=report["previous_generation"]):
+                    raise ValueError("El candidato ha cambiado; repite la búsqueda sobre el actual.")
+                if messagebox.askyesno("Elegir ficha",f'Actual: {report["previous_title"]}\nResultado: {report["result_title"]}\n\n{report["description"][:700]}\n\n¿Incorporar esta ficha al candidato local?',parent=self.root):
+                    self.stage.set(str(output/"candidate")); self.load_library()
+                    self.notebook.select(self.library_tab)
             elif action=="scrape":
                 report=c.decode((output/"report.json").read_bytes())
                 self.extra_batches.extend(Path(p) for p in report["batches"])

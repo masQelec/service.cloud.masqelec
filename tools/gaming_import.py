@@ -17,8 +17,12 @@ def fail(reason):
     raise ValueError(reason)
 
 
-def classify(path):
+def classify(path, platform=None, *, verified_archives=False):
     suffix = Path(path).suffix.lower().lstrip(".")
+    if verified_archives and suffix in {"zip","7z"}:
+        from gaming_import_archives import ARCADE
+        if platform in ARCADE:
+            return "NEW"
     if suffix in DEPENDENCIES:
         return "REVIEW_DEPENDENCIES"
     return "NEW" if suffix in nav.ROM_EXTENSIONS else "REVIEW_FORMAT"
@@ -120,7 +124,7 @@ def lookup(mount, parts):
     return path
 
 
-def plan(source, mount, platform=None):
+def plan(source, mount, platform=None, *, verified_archives=False):
     source, mount = canonical_root(source), canonical_root(mount)
     separate(source, mount)
     if platform is not None and not nav.PLATFORM.fullmatch(platform):
@@ -157,7 +161,7 @@ def plan(source, mount, platform=None):
             seen.add(relative.casefold())
             with open_source(source, parts) as f:
                 size, sha = hash_stream(f)
-            state = "NEW" if platform=="ports" else classify(path)
+            state = "NEW" if platform=="ports" else classify(path, system, verified_archives=verified_archives)
             dest = lookup(mount, dest_parts)
             if dest is not None:
                 if not dest.is_file() or digest(dest) != (size, sha):

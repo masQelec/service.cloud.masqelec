@@ -336,9 +336,9 @@ def main():
                             else (binding.mount, args.dist, *([args.previous_stage] if args.previous_stage else [])))
                 with lock(STATE):
                     if args.action == "plan":
-                        result = plan(args.source, binding.mount, args.platform)
+                        from gaming_import_archives import prepare
+                        result = prepare(args.source, binding.mount, args.platform, args.output)
                         binding.check()
-                        args.output.mkdir(mode=0o700)
                         record(args.output, result, "plan.json")
                         result = {"sha256": fingerprint(result), "counts": dict(Counter(
                             r["state"] for r in result["files"]))}
@@ -369,7 +369,14 @@ def main():
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         # Redact subprocess errors, key material and paths.
-        message = str(exc)
+        message = {
+            "Case-insensitive destination collision":"IMPORT_CASE_COLLISION",
+            "Destination symlink":"IMPORT_DESTINATION_SYMLINK",
+            "Explicit platform required":"IMPORT_PLATFORM_REQUIRED",
+            "Port requires data and entrypoint":"IMPORT_PORT_ENTRYPOINT_REQUIRED",
+            "Unsafe import path":"IMPORT_UNSAFE_PATH",
+            "Not a nonempty regular file":"IMPORT_EMPTY_OR_SPECIAL_FILE",
+        }.get(str(exc),str(exc))
         print("BLOCKED=" + (message if message.isascii() and message.replace("_", "").isalnum()
                             and message.isupper() else type(exc).__name__))
         raise SystemExit(2) from None
