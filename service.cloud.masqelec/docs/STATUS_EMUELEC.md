@@ -1,5 +1,15 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R26-N23-G8A · candidato interno owner nativo (2026-12-30)
+
+G7 activación firmada real Ubuntu PASS, revisión 17 (3490/3489 ROM).
+G8A añade ciclo de reserva en el diario mixed, worker FUSE existente,
+lease y retiro con prueba de ausencia, guardas frente al IPC antiguo.
+Sin grant público ni homologación física. Pendientes preparación asíncrona,
+negociación de vista, prueba de attach por namespace, watchdog, aislamiento
+de caché respecto a DVR y pruebas conjuntas.
+Ver [G8A, evidencia y límites](../../R26_N23_G8A_OWNER.md).
+
 ## R26-N23-G7 · candidato de integración nativa (2026-12-30)
 
 EmuELEC E2: `84f808d9e50a3f06239ffcc77dca3d7f9c8b4a3b`, master, 1.0.44.

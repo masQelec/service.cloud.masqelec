@@ -513,6 +513,8 @@ class Mixed:
             with q._lock("admission", EXCLUSIVE, self.root):
                 self.interface(session)
                 state = q.read_state(self.root, GAME)
+                if state and state.get("native"):
+                    raise Denied("EXTENSION_UNSUPPORTED")
                 if state and (state["session"], state["boot"], state["reservation"], state["state"]) == (
                         session, self.boot, rid, "PREPARING"):
                     state["cancel_requested"] = True

@@ -43,6 +43,18 @@ class Direct(mixed.Mixed):
         super().__init__(q.ROOT, nav.PROFILE, boot, None, receipts=receipts,
                          online=lambda _: {"route": "AVAILABLE" if storage_retry.link_available() else "UNAVAILABLE"})
 
+    def native_candidate(self):
+        # Internal joint-lab entry only; the public IPC remains HOLD.
+        from . import gaming_native_runtime
+        return gaming_native_runtime.NativeOwner(self, document=document)
+
+    def serve_projection(self, rid, ready):
+        state = q.read_state(self.root, mixed.GAME)
+        if state and state.get("native") and state["reservation"] == rid:
+            from . import gaming_native_runtime
+            return gaming_native_runtime.serve(self, state, ready, document)
+        return super().serve_projection(rid, ready)
+
     def policy(self):
         return policy.load(self.profile / nav.DIRECTORY)
 
@@ -304,6 +316,10 @@ class Direct(mixed.Mixed):
             view = q.read_state(self.root, mixed.VIEW)
             old = q.read_state(self.root, mixed.GAME)
             retired = q.read_state(self.root, "mixed-retired-" + rid)
+            if old and old.get("native"):
+                raise mixed.Denied("RESERVATION_ACTIVE")
+            if retired and retired.get("native"):
+                raise mixed.Denied("RESERVATION_RETIRED")
             if old and old.get("arcade_cache"):
                 self.interface(session)
                 if not runtime.same(old, request, session, self.boot):
@@ -416,6 +432,8 @@ class Direct(mixed.Mixed):
                     raise mixed.Denied("RESERVATION_RETIRED")
                 old = q.read_state(self.root, mixed.GAME)
                 if old:
+                    if old.get("native"):
+                        raise mixed.Denied("RESERVATION_ACTIVE")
                     if old["state"] == "PREPARED" and old["session"] == session and old["boot"] == self.boot:
                         if self.clock() >= old["expires_at"]:
                             self.retire(old, "CANCELLED")
@@ -483,6 +501,8 @@ class Direct(mixed.Mixed):
         from . import gaming_arcade_runtime as runtime
         state = q.read_state(self.root, mixed.GAME)
         retired = q.read_state(self.root, "mixed-retired-" + rid)
+        if (state and state.get("native") or retired and retired.get("native")):
+            raise mixed.Denied("EXTENSION_UNSUPPORTED")
         if retired and retired.get("arcade_cache") and (not state or state["reservation"] != rid):
             if (retired["session"], retired["boot"]) != (session, self.boot):
                 raise mixed.Denied("RESERVATION_UNKNOWN")
@@ -514,6 +534,8 @@ class Direct(mixed.Mixed):
                 with q._lock("admission", mixed.EXCLUSIVE, self.root):
                     self.interface(session)
                     return self._control(op, session, rid)
+            if state.get("native"):
+                raise mixed.Denied("EXTENSION_UNSUPPORTED")
             if state["state"] != "PREPARED" or self.result(state)["result"] != "PREPARED":
                 raise mixed.Denied("PREPARATION_EXPIRED" if state["state"] == "PREPARED"
                                    else "RESERVATION_NOT_PREPARED")
