@@ -3,6 +3,8 @@
 import os
 import shutil
 import unittest
+
+from firmware_lab_fixture import use_lab_mode as setUpModule
 import uuid
 
 from unittest.mock import patch

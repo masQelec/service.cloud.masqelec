@@ -4,6 +4,8 @@ import hashlib
 import subprocess
 import tempfile
 import unittest
+
+from firmware_lab_fixture import use_lab_mode as setUpModule
 import uuid
 
 from pathlib import Path

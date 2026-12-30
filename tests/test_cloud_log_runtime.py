@@ -90,6 +90,10 @@ class CloudLogRuntimeTests(unittest.TestCase):
         self.active = Path(self.logs.LOG_FILE)
         self.xbmc = xbmc
         self.utils = utils
+        # device_utils now resolves log_utils at call time, not only import.
+        parent_logs = patch.object(lib, "log_utils", self.logs, create=True)
+        parent_logs.start()
+        self.addCleanup(parent_logs.stop)
 
     def test_debug_excluded_from_cloud_log(self):
 
@@ -124,6 +128,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
     def test_concurrent_writes(self):
 
         self.active.write_text("OLD_SESSION\n")
+        self.active.chmod(0o600)
 
         self.logs.start_service_log()
 
@@ -354,7 +359,8 @@ class CloudLogRuntimeTests(unittest.TestCase):
                          ("Equipo", "provisional"))
 
         renamed = label + "A"
-        with patch.object(device.firmware_state.os, "replace", side_effect=OSError("interrupted")):
+        from lib import firmware_state
+        with patch.object(firmware_state.os, "replace", side_effect=OSError("interrupted")):
             self.assertEqual(device._report_name(directory, mac, node, network, {network: "OK"}, {network: renamed}),
                              (renamed, "observado"))
         self.assertEqual(device._report_name(directory, mac, node, "", {}, {}), (label, "recuperado"))
@@ -496,6 +502,7 @@ class CloudLogRuntimeTests(unittest.TestCase):
     def test_previous_session_retained_and_not_replayed(self):
 
         self.active.write_text("[2026-01-03 14:32:10] [ERROR] histórico\n")
+        self.active.chmod(0o600)
         sink = Mock()
         self.logs.set_alert_sink(sink)
         self.logs.start_service_log()

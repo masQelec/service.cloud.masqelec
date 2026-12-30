@@ -392,7 +392,9 @@ class FirstRunTests(unittest.TestCase):
         service = (Path(__file__).resolve().parents[1] / "service.cloud.masqelec" / "service.py").read_text()
         self.assertIn("_rclone_v2_autostart_worker", service)
         self.assertIn("rclone_two_mount_autostart.tick", service)
-        self.assertIn("periodic_rclone_v2_cutover", service)
+        self.assertIn("periodic_rclone_runtime", service)
+        self.assertIn("_serialized_storage_worker(_rclone_v2_autostart_worker, recovery=True)", service)
+        self.assertNotIn("periodic_rclone_v2_cutover", service)
 
 
 if __name__ == "__main__":

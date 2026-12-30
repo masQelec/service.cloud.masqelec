@@ -1,5 +1,7 @@
 """Interactive firmware tests using the existing signed laboratory fixture."""
 import unittest
+
+from firmware_lab_fixture import use_lab_mode as setUpModule
 from unittest.mock import Mock
 
 from lib import firmware_activity as activity

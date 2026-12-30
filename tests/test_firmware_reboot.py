@@ -2,6 +2,8 @@
 
 import unittest
 
+from firmware_lab_fixture import use_lab_mode as setUpModule
+
 from dataclasses import replace
 from unittest.mock import patch
 

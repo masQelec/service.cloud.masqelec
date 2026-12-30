@@ -9,18 +9,20 @@ from lib import firmware_policy as policy
 
 class FirmwareRuntimePolicyTests(unittest.TestCase):
 
-    def test_default_production_disabled(self):
+    def test_packaged_production_enabled(self):
 
-        self.assertFalse(
+        self.assertTrue(
             policy.production_enabled()
         )
 
+    @patch.object(policy, "RUNTIME_ENABLED", False)
     def test_laboratory_enabled(self):
 
         self.assertTrue(
             policy.execution_mode_allowed(True)
         )
 
+    @patch.object(policy, "RUNTIME_ENABLED", False)
     def test_production_mode_blocked(self):
 
         self.assertFalse(

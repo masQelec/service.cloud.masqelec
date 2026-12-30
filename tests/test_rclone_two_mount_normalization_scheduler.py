@@ -161,23 +161,67 @@ class SchedulerTests(unittest.TestCase):
 
         tree = ast.parse(path.read_text())
 
-        matches = [
+        from lib import frontend_policy
+
+        registries = [
             node for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "StoppableWorker"
-            and len(node.args) >= 2
-            and isinstance(node.args[0], ast.Constant)
-            and node.args[0].value
-                == "periodic_rclone_normalization"
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name)
+                    and target.id == "optional"
+                    for target in node.targets)
         ]
 
-        self.assertEqual(len(matches), 1)
+        loops = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.For)
+            and ast.unparse(node.iter) ==
+                "frontend_policy.optional_workers(constants)"
+        ]
 
-        self.assertEqual(
-            matches[0].args[1].id,
-            "_rclone_normalization_worker"
+        self.assertEqual(len(registries), 1)
+        self.assertEqual(len(loops), 1)
+
+        code = compile(
+            ast.Module(
+                body=[registries[0], loops[0]],
+                type_ignores=[]
+            ),
+            str(path), "exec"
         )
+
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                config = type("Config", (), {FLAG: enabled})()
+                worker = Mock()
+                callback = Mock()
+                monitor = Mock()
+
+                scope = {
+                    "frontend_policy": frontend_policy,
+                    "constants": config,
+                    "StoppableWorker": worker,
+                    "workers_periodic": [],
+                    "monitor": monitor,
+                    "CHECK_TICK_SECS": 60,
+                    "_rclone_normalization_worker": callback,
+                }
+
+                exec(code, scope)
+
+                if enabled:
+                    worker.assert_called_once_with(
+                        "periodic_rclone_normalization",
+                        callback, monitor, interval=60
+                    )
+                    self.assertEqual(
+                        scope["workers_periodic"],
+                        [worker.return_value]
+                    )
+                else:
+                    worker.assert_not_called()
+                    self.assertEqual(scope["workers_periodic"], [])
+
+                callback.assert_not_called()
 
     def test_startup_normalization_precedes_storage(self):
 

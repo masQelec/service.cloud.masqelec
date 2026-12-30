@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from lib import cloud_daemon, constants, gaming, gaming_slot3_runtime, persistent_scheduler
+from lib import backend_owner, cloud_daemon, constants, gaming, gaming_slot3_runtime, persistent_scheduler
 from lib import gaming_mixed, pvr_http, quiesce, storage_retry
 from lib import rclone_runtime_update as runtime
 from lib import rclone_two_mount_boot_guard as guard
@@ -35,6 +35,7 @@ def load_worker(addon, *, kodi, schedule, log):
                  and node.name in FUNCTIONS]
     scope = {
         "_schedule": schedule, "_LIBRARY_LOCK": Lock(), "_PVR_LOCK": Lock(),
+        "_backend": backend_owner.ADDON, "backend_owner": backend_owner,
         "xbmc": kodi, "log_utils": SimpleNamespace(state=log),
         "device_utils": SimpleNamespace(get_device_role=lambda: "MASTER"),
         "cloud_daemon": cloud_daemon, "constants": constants, "quiesce": quiesce,
@@ -149,6 +150,7 @@ class RuntimeWorkerTest(unittest.TestCase):
         # catalog, network or credentials from the runtime-worker fixture.
         self.apply_patch(gaming_mixed, "refresh", lambda *args, **kwargs: None)
         self.apply_patch(runtime, "ROOT", self.runtime)
+        self.apply_patch(storage_retry, "link_available", lambda: True)
         self.apply_patch(runtime, "BINARY", self.root / "rclone")
         self.apply_patch(gaming_slot3_runtime, "PROFILE", self.runtime / "gaming")
         self.apply_patch(runtime, "tick", partial(runtime.tick, root=self.runtime, binary=self.root / "rclone"))

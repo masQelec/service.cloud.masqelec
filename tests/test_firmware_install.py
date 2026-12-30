@@ -3,6 +3,8 @@
 import threading
 import unittest
 
+from firmware_lab_fixture import use_lab_mode as setUpModule
+
 from unittest.mock import patch
 
 from lib import firmware_activity as activity

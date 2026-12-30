@@ -112,10 +112,10 @@ class FirmwarePolicyTests(unittest.TestCase):
                 ):
                     policy.route_for_target(value)
 
-    def test_runtime_disabled(self):
+    def test_packaged_runtime_enabled(self):
 
         self.assertIs(
-            policy.RUNTIME_ENABLED, False
+            policy.RUNTIME_ENABLED, True
         )
 
     def test_no_legacy_route(self):

@@ -3,6 +3,8 @@
 import ast
 import threading
 import unittest
+
+from firmware_lab_fixture import use_lab_mode as setUpModule
 import xml.etree.ElementTree as ET
 
 from pathlib import Path

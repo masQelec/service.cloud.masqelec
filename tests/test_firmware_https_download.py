@@ -2,6 +2,8 @@ import io
 import os
 import tempfile
 import unittest
+
+from firmware_lab_fixture import use_lab_mode as setUpModule
 import urllib.request
 
 from dataclasses import replace

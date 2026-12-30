@@ -2,6 +2,8 @@
 
 import unittest
 
+from firmware_lab_fixture import use_lab_mode as setUpModule
+
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 

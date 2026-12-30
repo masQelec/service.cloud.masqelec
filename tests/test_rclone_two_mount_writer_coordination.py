@@ -274,48 +274,44 @@ class CoordinationTests(unittest.TestCase):
 
         tree = ast.parse(path.read_text())
 
-        names = {
-            "periodic_rclone_v2_cutover",
-            "periodic_rclone_v2_oauth",
-            "periodic_rclone_token_tick",
+        def named_call(node, name):
+            return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
+
+        workers = {
+            node.args[0].value: node.args[1]
+            for node in ast.walk(tree)
+            if named_call(node, "StoppableWorker") and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Constant)
         }
+        self.assertNotIn("periodic_rclone_v2_cutover", workers)
+        self.assertEqual(workers["periodic_rclone_runtime"].id, "storage_maintenance_tick")
+        maintenance, = [node for node in ast.walk(tree)
+                        if isinstance(node, ast.FunctionDef) and node.name == "storage_maintenance_tick"]
 
-        seen = set()
+        # The merged worker retains the recovery fence for cutover and
+        # invokes the runtime worker only after that serialized operation.
+        cutover, = [node for node in ast.walk(maintenance)
+                    if named_call(node, "_serialized_storage_worker")
+                    and node.args and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id == "_rclone_v2_autostart_worker"]
+        self.assertTrue(any(kw.arg == "recovery" and isinstance(kw.value, ast.Constant)
+                            and kw.value.value is True for kw in cutover.keywords))
+        runtime, = [node for node in ast.walk(maintenance) if named_call(node, "_rclone_runtime_worker")]
+        self.assertLess(cutover.lineno, runtime.lineno)
 
-        for node in ast.walk(tree):
+        oauth = workers["periodic_rclone_v2_oauth"]
+        self.assertIsInstance(oauth, ast.Lambda)
+        self.assertTrue(named_call(oauth.body, "_serialized_storage_worker"))
+        self.assertEqual(oauth.body.args[0].id, "_rclone_v2_oauth_worker")
 
-            if not isinstance(node, ast.Call):
-                continue
-
-            if (
-                not isinstance(node.func, ast.Name)
-                or node.func.id != "StoppableWorker"
-                or len(node.args) < 2
-                or not isinstance(
-                    node.args[0], ast.Constant
-                )
-                or node.args[0].value not in names
-            ):
-                continue
-
-            seen.add(node.args[0].value)
-
-            callback = node.args[1]
-
-            self.assertIsInstance(
-                callback, ast.Lambda
-            )
-
-            self.assertIsInstance(
-                callback.body, ast.Call
-            )
-
-            self.assertEqual(
-                callback.body.func.id,
-                "_serialized_storage_worker"
-            )
-
-        self.assertEqual(seen, names)
+        optional, = [node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == "optional" for target in node.targets)]
+        tokens, = [value for key, value in zip(optional.keys, optional.values)
+                   if isinstance(key, ast.Constant) and key.value == "token_sync"]
+        self.assertEqual(tokens.elts[0].value, "periodic_rclone_token_tick")
+        self.assertIsInstance(tokens.elts[1], ast.Lambda)
+        self.assertTrue(named_call(tokens.elts[1].body, "_serialized_storage_worker"))
+        self.assertEqual(ast.unparse(tokens.elts[1].body.args[0]), "rclone_token_sync.tick")
 
 
 if __name__ == "__main__":
