@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 
-from . import gaming, gaming_dependencies, quiesce as q
+from . import gaming, gaming_dependencies, gaming_native_fuse, quiesce as q
 from .rclone_two_mount_journal import _private_dir
 
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -95,10 +95,24 @@ class SystemProjection:
         return (no_mount() and no_path() and not gaming._processes((group,))[group]
                 and before == state() and no_mount() and no_path())
 
+    def native_state(self, reservation):
+        from . import gaming_mixed as mixed
+        state = q.read_state(self.root, mixed.GAME)
+        return bool(state and state.get("native") and state.get("reservation") == reservation)
+
+    def native_runtime_root(self):
+        from . import gaming_navigation as nav
+        return gaming_native_fuse.private_root(nav.PROFILE)
+
     def start(self, reservation):
-        native = gaming_dependencies.native_library()
-        if native is None or not available():
-            raise ValueError("Projection dependencies unavailable")
+        private = self.native_state(reservation)
+        if private:
+            runtime = gaming_native_fuse.install(self.native_runtime_root())
+            native = runtime / "lib"
+        else:
+            native = gaming_dependencies.native_library()
+            if native is None or not available():
+                raise ValueError("Projection dependencies unavailable")
         target = self.path(reservation)
         target.mkdir(mode=0o700, exist_ok=False)
         _private_dir(target)
@@ -109,7 +123,9 @@ class SystemProjection:
             "--property=KillMode=control-group", "--property=UMask=0077",
             "--property=NoNewPrivileges=yes", "--property=MemoryMax=128M",
             "--working-directory=" + str(Path(__file__).resolve().parents[1]),
-            "--setenv=LD_LIBRARY_PATH=" + str(native), sys.executable, "-EB",
+            "--setenv=LD_LIBRARY_PATH=" + str(native),
+            *(["--setenv=PATH=" + str(runtime / "bin") + ":/usr/bin:/bin"] if private else []),
+            sys.executable, "-EB",
             "-m", "lib.gaming_projection_service", reservation,
         ]
         # -E ignores Python environment variables but the linker still uses LD_LIBRARY_PATH.
@@ -132,7 +148,10 @@ class SystemProjection:
         if self.mounted(reservation):
             # A killed worker can leave its FUSE superblock behind. This target
             # was proved ours above, and the caller has already proved game exit.
-            fusermount = shutil.which("fusermount3", path="/storage/.config/rclone:/usr/bin:/bin")
+            if self.native_state(reservation):
+                fusermount = str(gaming_native_fuse.install(self.native_runtime_root()) / "bin/fusermount3")
+            else:
+                fusermount = shutil.which("fusermount3", path="/storage/.config/rclone:/usr/bin:/bin")
             if fusermount is None:
                 raise ValueError("Projection cannot be unmounted safely")
             subprocess.run([fusermount, "-u", str(path)], check=True, timeout=5)
@@ -166,7 +185,10 @@ def main():
         mixed = gaming_mixed.configured(boot)
         if mixed is None:
             return 2
-        gaming_dependencies.enable()
+        if mixed.projector.native_state(sys.argv[1]):
+            gaming_native_fuse.enable(mixed.projector.native_runtime_root())
+        else:
+            gaming_dependencies.enable()
         mixed.serve_projection(sys.argv[1], notify)
     except (OSError, ValueError, RuntimeError, ImportError, KeyError):
         return 2

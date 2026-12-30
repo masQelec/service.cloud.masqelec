@@ -44,7 +44,8 @@ class Direct(mixed.Mixed):
                          online=lambda _: {"route": "AVAILABLE" if storage_retry.link_available() else "UNAVAILABLE"})
 
     def native_candidate(self):
-        # Internal joint-lab entry only; the public IPC remains HOLD.
+        # The daemon's pilot factory and lab fixtures reuse this shared lane;
+        # the caller is responsible for capability admission.
         from . import gaming_native_runtime, gaming_arcade_runtime
         worker = gaming_arcade_runtime.active()
         if worker is None:

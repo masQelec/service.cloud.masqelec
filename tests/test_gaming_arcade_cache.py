@@ -315,6 +315,8 @@ class ArcadeTests(unittest.TestCase):
         self.assertEqual(self.fetches, ["clone.zip", "parent.zip", "clone.zip"])
 
     def test_no_stall_false_positive_during_verification_or_publication(self):
+        # Exact threshold assertions need a deterministic representable clock.
+        self.now = 1000.0
         state = runtime.initial({**self.request(), "boot": self.boot, "session": self.sid}, self.now)
         self.controller.clock = lambda: self.now + 121
         for phase in ("VALIDATING", "CHECKING_CACHE", "VERIFYING", "COMMITTING"):

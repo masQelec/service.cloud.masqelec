@@ -5,6 +5,8 @@ Only the existing projection service can serve a native worker.
 """
 from contextlib import ExitStack
 import fcntl
+import os
+import stat
 from pathlib import Path
 import subprocess
 
@@ -21,6 +23,7 @@ LEASE = 120
 PREPARE_TIMEOUT = 90
 STALL_TIMEOUT = 30
 CACHE = "native-tree-cache-v1"
+PILOT_RESERVE = 2 * 1024**3
 
 
 def require(ok, reason="NATIVE_RESERVATION_UNVERIFIED"):
@@ -397,11 +400,18 @@ def serve(owner, state, ready, document):
     guard(owner, state)
     selected = selection(state, document())
     cache = owner.profile / CACHE
-    _private_dir(owner.profile)
+    profile_info = owner.profile.lstat()
+    require(stat.S_ISDIR(profile_info.st_mode) and profile_info.st_uid == os.geteuid()
+            and not profile_info.st_mode & 0o022, "NATIVE_CACHE_DIRECTORY")
     cache.mkdir(mode=0o700, exist_ok=True)
     _private_dir(cache)
+    # Anonymous files are outside DVR; if they share its filesystem, retain
+    # headroom before serving any bytes. Physical DVR load is still a pilot gate.
+    reserve = max(owner.limits["reserve_bytes"], PILOT_RESERVE)
+    space = os.statvfs(cache)
+    require(space.f_bavail * space.f_frsize >= reserve + tree.CACHE_MAX, "NATIVE_CACHE_SPACE")
     source = tree.FencedSource(owner, selected, state["receipt"], lambda: guard(owner, state, read=True))
-    adapter = tree.VerifiedTree(selected, source, cache, reserve=owner.limits["reserve_bytes"],
+    adapter = tree.VerifiedTree(selected, source, cache, reserve=reserve,
                                 metadata_guard=lambda: guard(owner, state),
                                 read_guard=lambda: guard(owner, state, read=True))
 

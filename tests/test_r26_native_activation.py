@@ -181,6 +181,7 @@ class NativeActivation(unittest.TestCase):
         from uuid import uuid4
         from lib import gaming_ipc as ipc, quiesce as q
         from lib import gaming_native_protocol as protocol, gaming_native_runtime as runtime
+        from lib import gaming_native_provider as provider
         from lib.gaming_arcade_runtime import Worker
 
         self.setup_views()
@@ -211,16 +212,15 @@ class NativeActivation(unittest.TestCase):
                 raise ValueError("fixture timeout")
 
         owner.projector.start.side_effect = start
-        worker = Worker()
+        dispatcher = ipc.native_dispatcher("candidate")
+        worker = dispatcher.arcade_worker
         self.addCleanup(worker.close)
         self.addCleanup(unblock.set)
         proof = {"root": "/projection", "mount_id": 42, "integrity": "FILE_SHA256"}
         controller = runtime.NativeOwner(owner, document=lambda: doc, worker=worker,
                                          require_native_view=True, mount_descriptor=lambda *_: proof,
                                          attach_proof=lambda *_: {"pid": 11, "namespace": "fixture"})
-        handler = protocol.candidate_handler(lambda: controller,
-                                              lambda req: {"version": mixed.VERSION, **mixed.command(req, owner)})
-        dispatcher = ipc.Dispatcher({mixed.VERSION: handler}, "candidate")
+        owner.native_candidate = Mock(return_value=controller)
         client, server = socket.socketpair()
 
         def serve():
@@ -245,7 +245,17 @@ class NativeActivation(unittest.TestCase):
         prepare = dict(view_req, operation="prepare", reservation=rid, library=nav.LIBRARY,
                        generation=self.g6["generation"], system="ports", game=self.report["game"],
                        native=selected.identity)
-        with patch.object(direct, "document", return_value=doc), patch.object(q, "download_launch_ready", return_value=True):
+        boot_file = self.root / "boot-id"
+        boot_file.write_text(owner.boot)
+        with patch.object(direct, "document", return_value=doc), \
+             patch.object(q, "ROOT", owner.root), \
+             patch.object(provider, "enabled", return_value=True) as enabled, \
+             patch.object(provider.gaming, "BOOT", boot_file), \
+             patch.object(mixed, "configured", return_value=owner), \
+             patch.object(mixed.projection, "SYSTEMD_RUN", __file__), \
+             patch.object(direct.Direct, "__new__", return_value=owner), \
+             patch.object(direct.Direct, "__init__", return_value=None), \
+             patch.object(q, "download_launch_ready", return_value=True):
             exchange({"operation": "capabilities"}, "transport/1")
             cap = exchange(dict(base, operation="capabilities"))
             self.assertEqual(cap["native_limits"]["cache_bytes"], 512*1024*1024)
@@ -290,6 +300,8 @@ class NativeActivation(unittest.TestCase):
             owner.probe.return_value = ("RUNNING", uuid4().hex)
             self.assertEqual(exchange(dict(prepare, operation="attach"))["result"], "RUNNING")
             owner.probe.return_value = ("EXITED", owner.probe.return_value[1])
+            enabled.return_value = False
+            self.assertEqual(exchange(dict(base, operation="capabilities"))["reason"], "NATIVE_CAPABILITY_UNAVAILABLE")
             terminal = exchange(dict(prepare, operation="release"))
             self.assertEqual(terminal["result"], "RELEASED")
             self.assertEqual(exchange(dict(prepare, operation="release")), terminal)

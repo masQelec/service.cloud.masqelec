@@ -358,13 +358,14 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
 
 
 def native_dispatcher(version, *, download=None):
-    # No production provider: FUSE cancellation/quiescence is not accredited.
+    # Native provider is opt-in and boot-bound; production grants remain disabled.
     from . import gaming, gaming_mixed, gaming_navigation, gaming_editorial
     from . import gaming_media_pins, gaming_native_catalog
+    from . import gaming_native_provider
     from .gaming_snapshot_cache import SnapshotCache
     dispatcher = Dispatcher({
         "gaming/1": gaming.handle_request,
-        "gaming-mixed/1": gaming_mixed.handle_request,
+        "gaming-mixed/1": gaming_native_provider.handle,
         "gaming-navigation/1": gaming_navigation.handle_request,
         "gaming-media-ro/1": gaming_media_pins.handle_request,
         "gaming-native-catalog/1": gaming_native_catalog.handle_request,

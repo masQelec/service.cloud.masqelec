@@ -21,7 +21,7 @@ def validate(request):
     if request.get("operation") == "capabilities" and set(request) == common:
         return
     # Proposed explicit follow-up to the ordinary extended open. It never
-    # creates or upgrades a pin and is not granted by production.
+    # creates or upgrades a pin and is not granted by default.
     if request.get("operation") == "view" and set(request) == common | {"boot", "session"}:
         if all(gaming.uuid_text(request[key]) for key in ("boot", "session")):
             return
@@ -63,11 +63,10 @@ def echo(request):
 
 
 def candidate_handler(factory, legacy):
-    """Explicit test-only injection into the existing framed dispatcher.
+    """Shared E2 handler; the caller must supply an admitted NativeOwner.
 
-    Neither the daemon nor the legacy CLI installs this handler. No file,
-    settings or environment toggle can grant this candidate in production.
-    factory must return an admitted NativeOwner backed by the shared worker.
+    The legacy CLI remains HOLD. G10's daemon uses the boot-bound MASTER NG
+    pilot factory; fixtures may inject an isolated owner. No production grant.
     """
     from . import gaming_mixed as mixed, gaming_native_tree as tree
     from . import native_port_manifest as native

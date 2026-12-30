@@ -1,5 +1,18 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R26-N23-G9D/G10 — candidato MASTER NG, sin distribución
+
+Runtimes NG/NE G9B6 reutilizados por SHA256; NG FUSE sintético físico G9B7
+acreditado antes de esta integración. Proveedor E2/G8C conectado al dispatcher
+y worker existentes, sin capacidad por defecto. Marker volátil requiere
+MASTER NG y catálogo autenticado; no habilitar hasta ventana conjunta.
+224 pruebas dirigidas: 222 PASS, 2 FUSE omitidas. Regresión completa Ubuntu
+pendiente; fallo de sockets reproducido en base del entorno restringido.
+Metadata launch/download=false; descarga nativa y NE físico HOLD.
+Pendientes homologación de namespace, caché/DVR, watchdog, pérdida de conexión
+y recuperación con el consumidor real. Ver [G9D/G10](../../R26_N23_G9D_G10.md).
+
+
 ## R26-N23-G8B · candidato asíncrono (2026-12-30)
 
 G8A integrado: preparación/cancelación en trabajador compartido, vista
