@@ -36,10 +36,12 @@ def verified(dist, ref, public_key, stage=None, database=None):
     return doc
 
 
-def activate(state, expected, dist, ref, public_key, stage=None, database=None):
+def activate(state, expected, dist, ref, public_key, stage=None, database=None, *, required_doc=None):
     """CAS complete pointer, including database and baseline; verify before commit."""
     state = private_dir(Path(state))
     new = verified(dist, ref, public_key, stage, database)
+    if required_doc is not None and new != required_doc:
+        raise ValueError("WORKSPACE_DATABASE_ONLY_CHANGED")
     with lock(state):
         if read(state) != expected:
             raise ValueError("WORKSPACE_CHANGED")
@@ -47,12 +49,14 @@ def activate(state, expected, dist, ref, public_key, stage=None, database=None):
     return new
 
 
-def choose(state, expected, **changes):
+def choose(state, expected, *, database_only=False, **changes):
     if expected is None:
         raise ValueError("WORKSPACE_NOT_INITIALIZED")
+    if database_only and set(changes) != {"database"}:
+        raise ValueError("WORKSPACE_DATABASE_ONLY_CHANGED")
     current = {**expected, **changes}
     return activate(state,expected,current["dist"],current["ref"],current["public-key"],
-                    current["stage"],current["database"])
+                    current["stage"],current["database"], required_doc=current if database_only else None)
 
 
 def check_submission(state, action, fields):

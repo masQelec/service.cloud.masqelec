@@ -1,7 +1,8 @@
 """Reconcile editorial authority without editing either original database.
 
 The pinned worker owns base/state/editorial.sqlite3 and its receipt directory.
-Only identical logical snapshots permit switching the Manager pointer.
+Exact equality is the default; explicit editorial equivalence permits only
+jobs.updated_at differences on uniquely matched gc_id rows.
 """
 import argparse
 from collections import Counter
@@ -59,19 +60,54 @@ def compare(a, b):
         sql = "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"
         schema = left.execute(sql).fetchall()
         if schema != right.execute(sql).fetchall() or any(left.execute("PRAGMA "+p).fetchone() != right.execute("PRAGMA "+p).fetchone() for p in ("user_version","application_id")):
-            return {"schema": "DIFFERENT", "identical": False}
-        # Compare actual rows including receipts, settings, and SQLite sequence.
+            return {"schema": "DIFFERENT", "identical": False, "editorial_equivalent": False}
+        # Exact comparison remains visible in the report. Compare typed values
+        # (SQLite INTEGER 1 and REAL 1.0 are not interchangeable here).
+        def typed(row):
+            return tuple((type(v).__name__, v) for v in row)
+
+        def rows(db, name):
+            return Counter(typed(row) for row in db.execute("SELECT * FROM " + ident(name)))
+
+        def jobs_metadata(db):
+            cursor = db.execute("SELECT * FROM jobs")
+            names = [col[0] for col in cursor.description]
+            if "gc_id" not in names or "updated_at" not in names:
+                return None
+            gc, ts = names.index("gc_id"), names.index("updated_at")
+            result = {}
+            for row in cursor:
+                gid = row[gc]
+                if not isinstance(gid, str) or not gid or gid in result:
+                    return None
+                result[gid] = (typed(row[:ts] + row[ts+1:]), typed((row[ts],)))
+            return result
+
         differences = {}
+        timestamp_changes = 0
+        equivalent = True
         for kind, name, _, _ in schema:
             if kind != "table":
                 continue
-            def rows(db):
-                return Counter(tuple((type(v).__name__, v) for v in row) for row in db.execute("SELECT * FROM " + ident(name)))
-            l, r = rows(left), rows(right)
-            differences[name] = {"manager_only": sum((l-r).values()), "worker_only": sum((r-l).values()),
-                                 "manager_rows": sum(l.values()), "worker_rows": sum(r.values())}
+            l, r = rows(left, name), rows(right, name)
+            d = {"manager_only": sum((l-r).values()), "worker_only": sum((r-l).values()),
+                 "manager_rows": sum(l.values()), "worker_rows": sum(r.values())}
+            differences[name] = d
+            if not d["manager_only"] and not d["worker_only"]:
+                continue
+            if name != "jobs":
+                equivalent = False
+                continue
+            lm, rm = jobs_metadata(left), jobs_metadata(right)
+            if lm is None or rm is None or lm.keys() != rm.keys() or any(
+                    lm[gid][0] != rm[gid][0] for gid in lm):
+                equivalent = False
+                continue
+            timestamp_changes = sum(lm[gid][1] != rm[gid][1] for gid in lm)
         return {"schema": "IDENTICAL", "tables": differences,
-                "identical": all(not d["manager_only"] and not d["worker_only"] for d in differences.values())}
+                "identical": all(not d["manager_only"] and not d["worker_only"] for d in differences.values()),
+                "editorial_equivalent": equivalent,
+                "allowed_differences": {"jobs.updated_at": timestamp_changes}}
 
 
 @contextmanager
@@ -87,7 +123,7 @@ def exclusive_file(path):
         os.close(fd)
 
 
-def reconcile(state, audit, *, activate=False):
+def reconcile(state, audit, *, activate=False, allow_updated_at=False):
     old = workspace.read(state)
     if not old or not old["database"]:
         raise ValueError("EDITORIAL_WORKSPACE_MISSING")
@@ -114,8 +150,10 @@ def reconcile(state, audit, *, activate=False):
             snapshot(remote, audit / "worker.sqlite3")
             report = compare(audit / "manager.sqlite3", audit / "worker.sqlite3")
             report["activated"] = False
-            if activate and report["identical"]:
-                workspace.choose(state, old, database=str(remote))
+            accepted = report["editorial_equivalent"] if allow_updated_at else report["identical"]
+            report["accepted"] = accepted
+            if activate and accepted:
+                workspace.choose(state, old, database=str(remote), database_only=True)
                 report["activated"] = True
             return report
 
@@ -124,12 +162,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--audit", required=True, type=Path)
-    parser.add_argument("--activate-identical", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--activate-identical", action="store_true")
+    group.add_argument("--activate-equivalent", action="store_true",
+                       help="Explicitly accept only jobs.updated_at differences")
+    group.add_argument("--compare-equivalent", action="store_true",
+                       help="Compare without changing the workspace pointer")
     args = parser.parse_args()
     os.umask(0o077)
-    result = reconcile(args.state, args.audit, activate=args.activate_identical)
+    result = reconcile(args.state, args.audit,
+                       activate=args.activate_identical or args.activate_equivalent,
+                       allow_updated_at=args.activate_equivalent or args.compare_equivalent)
     print(json.dumps(result, indent=2))
-    if not result.get("identical", result.get("already_canonical", False)):
+    if not result.get("accepted", result.get("already_canonical", False)):
         raise SystemExit(2)
 
 

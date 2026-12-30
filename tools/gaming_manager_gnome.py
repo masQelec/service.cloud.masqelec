@@ -15,7 +15,7 @@ def desktop_entry(launcher):
     return ("[Desktop Entry]\nType=Application\nName=masQelec Gaming Manager\n"
             "Comment=Gestiona la biblioteca GamingCloud\n"
             f'Exec="{launcher}"\n'
-            "Icon=applications-games\nTerminal=false\nCategories=Game;Utility;\nStartupNotify=true\n")
+            "Icon=applications-games\nTerminal=false\nCategories=Game;\nStartupNotify=true\n")
 
 
 def write_entry(output, launcher, *, install=False):
