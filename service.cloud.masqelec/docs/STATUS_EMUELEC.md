@@ -1268,3 +1268,14 @@ piloto R22.
   distribución autenticada de manifiestos y prueba conjunta con EmuELEC.
 - Ports nativos y multidisco sin política completa: no admitidos.
   Sin cambios de catálogo, montajes, firmware, servicios ni clientes.
+
+### R26-N23-G8C — native view and common unsigned producer (HOLD)
+- G8B parent; E3-A1 ACK supplied by operator accepted with live ES delta,
+  external save admission and ARM64 launcher build still pending.
+- Candidate framed IPC fixture negotiates E2 native capability separately
+  and an explicit native view tied to the existing extended session pin.
+  No public grant, no second worker or new journal.
+- Common unsigned draft and tree verifier tested against a second synthetic
+  port; signed v1 manifest/catalogue remain SMG-only, pending joint
+  multi-port schema. No catalogue or device changes.
+- Contract, run instructions and remaining gates: R26_N23_G8C_IPC.md.

@@ -46,7 +46,7 @@ def decode(raw):
 def valid_hash(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
-def validate_entries(entries):
+def validate_entries(entries, *, prepared_marker=True):
     require(isinstance(entries, list) and 0 < len(entries) <= 10000, "NATIVE_ENTRIES")
     seen, folded = {}, set()
     for row in entries:
@@ -69,7 +69,9 @@ def validate_entries(entries):
             require(row["bytes"] != 0 or row["sha256"] == sha(b""), "NATIVE_EMPTY_HASH")
         seen[name] = row["kind"]
     require(list(seen) == sorted(seen) and all(seen.get(x) == "directory" for x in ("gamedata","embedded"))
-            and seen.get("gamedata/.prepared") == "file", "NATIVE_TREE")
+            and ("gamedata/.prepared" not in seen or seen["gamedata/.prepared"] == "file")
+            and (not prepared_marker or seen.get("gamedata/.prepared") == "file")
+            and any(kind == "file" for kind in seen.values()), "NATIVE_TREE")
     for name in seen:
         if "/" in name:
             require(seen.get(name.rsplit("/",1)[0]) == "directory", "NATIVE_PARENT")
@@ -95,18 +97,68 @@ def inventory(raw):
             "data_bytes": sum(x.get("bytes",0) for x in entries)}
     return validate(body)
 
-def validate(body):
+def validate_structure(body, *, prepared_marker=False):
+    """Common unsigned draft validation. Not an engine accreditation or grant.
+
+    The v1 signed pilot still calls validate() below. The fixed gamedata and
+    embedded roots are the existing projection ABI, not a game-specific path.
+    """
     require(isinstance(body, dict) and set(body) == {"schema","port_id","title","platform","variant",
             "revision","remote_root","engine","runtime_targets","entries","data_bytes"}, "NATIVE_BODY")
-    require(body["schema"] == SCHEMA and body["port_id"] == PORT and body["title"] == "Super Mario Galaxy"
-            and body["platform"] == "ports" and body["variant"] == "RMGE01-r0-s1" and body["revision"] == REV
+    port, variant, title = body["port_id"], body["variant"], body["title"]
+    require(body["schema"] == SCHEMA and body["platform"] == "ports"
+            and isinstance(port, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", port)
+            and isinstance(variant, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", variant)
+            and isinstance(title, str) and 0 < len(title.encode("utf-8")) <= 512
+            and not any(ord(ch) < 32 for ch in title)
+            and valid_hash(body["revision"]), "NATIVE_BODY")
+    require(isinstance(body["remote_root"], str) and re.fullmatch(
+        r"ports/[a-z0-9][a-z0-9-]{0,63}/revisions/" + body["revision"], body["remote_root"]),
+        "NATIVE_REMOTE_ROOT")
+    engine = body["engine"]
+    require(isinstance(engine, dict) and set(engine) == {"name","abi","adapter","sha256"}
+            and all(isinstance(engine[k], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", engine[k])
+                    for k in ("name", "adapter"))
+            and engine["abi"] == "aarch64" and valid_hash(engine["sha256"]), "NATIVE_ENGINE")
+    targets = body["runtime_targets"]
+    require(isinstance(targets, list) and 0 < len(targets) <= 2
+            and all(x in ("Amlogic-ng.arm", "Amlogic-ne.aarch64") for x in targets)
+            and len(set(targets)) == len(targets), "NATIVE_TARGETS")
+    entries = validate_entries(body["entries"], prepared_marker=prepared_marker)
+    require(sha(canonical(entries)) == body["revision"] and type(body["data_bytes"]) is int
+            and body["data_bytes"] == sum(x.get("bytes",0) for x in entries), "NATIVE_REVISION")
+    require(len(canonical(body)) <= LIMIT, "NATIVE_MANIFEST_LIMIT")
+    return body
+
+
+
+def draft(spec):
+    """Derive a deterministic unsigned candidate from a prepared inventory.
+
+    The caller supplies descriptive engine metadata and file hashes; this
+    function neither reads payloads nor grants a runtime. Signing the pilot
+    still requires validate(), and additional registries are future work.
+    """
+    require(isinstance(spec, dict) and set(spec) == {"port_id","title","variant",
+            "remote_slug","engine","runtime_targets","entries"}, "NATIVE_DRAFT")
+    require(isinstance(spec["remote_slug"], str) and
+            re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", spec["remote_slug"]), "NATIVE_REMOTE_ROOT")
+    entries = validate_entries(spec["entries"], prepared_marker=False)
+    revision = sha(canonical(entries))
+    return validate_structure({"schema":SCHEMA, "platform":"ports",
+            **{k:spec[k] for k in ("port_id","title","variant","engine","runtime_targets","entries")},
+            "revision":revision, "remote_root":"ports/" + spec["remote_slug"] + "/revisions/" + revision,
+            "data_bytes":sum(row.get("bytes",0) for row in entries)})
+
+def validate(body):
+    validate_structure(body, prepared_marker=True)
+    require(body["port_id"] == PORT and body["title"] == "Super Mario Galaxy"
+            and body["variant"] == "RMGE01-r0-s1" and body["revision"] == REV
             and body["remote_root"] == REMOTE and body["runtime_targets"] == ["Amlogic-ng.arm"]
             and body["engine"] == {"name":"galaxy.aarch64","abi":"aarch64","adapter":"galaxy-0.1.15","sha256":ENGINE_SHA},
             "NATIVE_REGISTRY")
-    entries = validate_entries(body["entries"])
-    require(sha(canonical(entries)) == REV and type(body["data_bytes"]) is int
-            and body["data_bytes"] == sum(x.get("bytes",0) for x in entries)
-            and body["data_bytes"] == 3385183628
+    entries = body["entries"]
+    require(body["data_bytes"] == 3385183628
             and sum(x["kind"]=="file" for x in entries)==2376 and len(entries)==2455, "NATIVE_REVISION")
     return body
 

@@ -172,3 +172,125 @@ class NativeActivation(unittest.TestCase):
         self.assertEqual(result["games"], 2)
         self.assertEqual(result["media_sync"], "NOT_RUN")
         self.assertEqual(nav.PROFILE, original_profile)
+
+    def test_candidate_framed_socket_negotiation_and_shared_pin(self):
+        import socket
+        import struct
+        import threading
+        import time
+        from uuid import uuid4
+        from lib import gaming_ipc as ipc, quiesce as q
+        from lib import gaming_native_protocol as protocol, gaming_native_runtime as runtime
+        from lib.gaming_arcade_runtime import Worker
+
+        self.setup_views()
+        self.store.sync(self.new)
+        doc = self.store.read()
+        selected = runtime.tree.Selection(nc.embedded(doc, self.public), doc["manifest"], self.public)
+        owner = object.__new__(direct.Direct)
+        owner.root = self.root / "runtime"
+        owner.root.mkdir(mode=0o700)
+        owner.profile = self.profile
+        owner.source = None
+        owner.boot, session, rid = [str(uuid4()) for _ in range(3)]
+        owner.interface = Mock(return_value={"kodi_invocation": "old"})
+        owner.clock = time.monotonic
+        owner.policy = Mock(return_value=None)
+        owner.storage = Mock(return_value="UNVERIFIED")
+        owner.can_project = Mock(return_value=True)
+        owner.online = lambda _: {"route": "AVAILABLE"}
+        owner.receipts = lambda: [{"id": 1}, {"id": 2}]
+        owner.probe = Mock(return_value=("EXITED", ""))
+        owner.projector = Mock()
+        owner.projector.absent.return_value = True
+        entered, unblock = threading.Event(), threading.Event()
+
+        def start(_):
+            entered.set()
+            if not unblock.wait(5):
+                raise ValueError("fixture timeout")
+
+        owner.projector.start.side_effect = start
+        worker = Worker()
+        self.addCleanup(worker.close)
+        self.addCleanup(unblock.set)
+        proof = {"root": "/projection", "mount_id": 42, "integrity": "FILE_SHA256"}
+        controller = runtime.NativeOwner(owner, document=lambda: doc, worker=worker,
+                                         require_native_view=True, mount_descriptor=lambda *_: proof,
+                                         attach_proof=lambda *_: {"pid": 11, "namespace": "fixture"})
+        handler = protocol.candidate_handler(lambda: controller,
+                                              lambda req: {"version": mixed.VERSION, **mixed.command(req, owner)})
+        dispatcher = ipc.Dispatcher({mixed.VERSION: handler}, "candidate")
+        client, server = socket.socketpair()
+
+        def serve():
+            with server:
+                ipc.connection(server, dispatcher, lambda: False, authenticate=lambda _: True)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(client.close)
+
+        def exchange(req, domain=mixed.VERSION):
+            obj = {"transport": ipc.VERSION, "id": uuid4().hex, "protocol": domain, "request": req}
+            ipc.send(client, ipc.encode(obj))
+            size, = struct.unpack("!I", ipc._read_exact(client, 4, time.monotonic()+5))
+            response = ipc.decode(ipc._read_exact(client, size, time.monotonic()+5))
+            self.assertIn("response", response, response)
+            return response["response"]
+
+        base = {"version": mixed.VERSION, "extensions": [protocol.EXTENSION]}
+        view_req = dict(base, operation="view", boot=owner.boot, session=session)
+        prepare = dict(view_req, operation="prepare", reservation=rid, library=nav.LIBRARY,
+                       generation=self.g6["generation"], system="ports", game=self.report["game"],
+                       native=selected.identity)
+        with patch.object(direct, "document", return_value=doc), patch.object(q, "download_launch_ready", return_value=True):
+            exchange({"operation": "capabilities"}, "transport/1")
+            cap = exchange(dict(base, operation="capabilities"))
+            self.assertEqual(cap["native_limits"]["cache_bytes"], 512*1024*1024)
+            self.assertIsNone(q.read_state(owner.root, mixed.VIEW))
+            self.assertEqual(mixed.handle_request(dict(base, operation="capabilities"))["reason"],
+                             "NATIVE_CAPABILITY_UNAVAILABLE")
+            ordinary = dict(view_req, operation="open", extensions=["direct-content/1"])
+            legacy = exchange(ordinary)
+            self.assertNotIn("ports", legacy["platforms"])
+            self.assertEqual(exchange(prepare)["reason"], "NATIVE_SELECTION_UNVERIFIED")
+            native_view = exchange(view_req)
+            self.assertEqual(native_view["platforms"]["ports"][self.report["game"]]["format"], "native")
+            self.assertEqual(exchange(view_req), native_view)
+            self.assertEqual(exchange(ordinary), legacy)
+            self.assertEqual(q.read_state(owner.root, mixed.VIEW)["native_selection"], selected.identity)
+            self.assertEqual(exchange(dict(prepare, boot=str(uuid4())))["reason"], "BOOT_MISMATCH")
+            self.assertEqual(exchange(prepare)["result"], "PREPARING")
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(exchange(dict(prepare, operation="status"))["result"], "PREPARING")
+            wrong = dict(prepare, native=dict(selected.identity, manifest_digest="0"*64))
+            denied = exchange(dict(wrong, operation="status"))
+            self.assertEqual(denied["reason"], "NATIVE_SELECTION_UNVERIFIED")
+            self.assertEqual(denied["native"], wrong["native"])
+            unblock.set()
+            deadline = time.monotonic()+5
+            while time.monotonic() < deadline:
+                status = exchange(dict(prepare, operation="status"))
+                if status["result"] == "PREPARED":
+                    break
+                time.sleep(.02)
+            self.assertEqual(status["result"], "PREPARED")
+            state = q.read_state(owner.root, mixed.GAME)
+            pin = q.read_state(owner.root, mixed.VIEW)
+            runtime.guard(owner, state)
+            q.write_state(owner.root, mixed.VIEW, dict(pin, native_selection=wrong["native"]))
+            try:
+                with self.assertRaisesRegex(mixed.Denied, "NATIVE_SELECTION_UNVERIFIED"):
+                    runtime.guard(owner, state)
+            finally:
+                q.write_state(owner.root, mixed.VIEW, pin)
+            self.assertEqual(exchange(dict(prepare, operation="handoff"))["result"], "OFFERED")
+            owner.probe.return_value = ("RUNNING", uuid4().hex)
+            self.assertEqual(exchange(dict(prepare, operation="attach"))["result"], "RUNNING")
+            owner.probe.return_value = ("EXITED", owner.probe.return_value[1])
+            terminal = exchange(dict(prepare, operation="release"))
+            self.assertEqual(terminal["result"], "RELEASED")
+            self.assertEqual(exchange(dict(prepare, operation="release")), terminal)
+            self.assertIsNone(q.read_state(owner.root, mixed.GAME))

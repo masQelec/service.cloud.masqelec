@@ -33,3 +33,13 @@ class NativeProtocol(unittest.TestCase):
             with self.subTest(bad=bad):
                 request = dict(self.request(), **bad)
                 self.assertEqual(mixed.handle_request(request)["reason"],"NATIVE_PROTOCOL_INVALID")
+
+    def test_view_in_production_stays_hold(self):
+        query = {k: self.request()[k] for k in ("version","extensions","boot","session")}
+        query["operation"] = "view"
+        with patch.object(mixed, "configured", side_effect=AssertionError("must not enter backend")):
+            reply = mixed.handle_request(query)
+        self.assertEqual(reply["reason"], "NATIVE_CAPABILITY_UNAVAILABLE")
+        self.assertEqual(reply["session"], query["session"])
+        self.assertEqual(reply["boot"], query["boot"])
+        self.assertNotIn("platforms", reply)

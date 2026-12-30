@@ -84,7 +84,7 @@ class VerifiedTree:
         self.stall_fault = threading.Event()
         self.metadata_guard = metadata_guard or source.check
         self.read_guard = read_guard or (lambda: None)
-        entries = native.validate_entries(selection.port["entries"])
+        entries = native.validate_entries(selection.port["entries"], prepared_marker=False)
         self.files = {r["path"]: dict(r) for r in entries if r["kind"] == "file"}
         self.dirs = tuple(r["path"] for r in entries if r["kind"] == "directory")
         native.require(max(r["bytes"] for r in self.files.values()) <= budget, "NATIVE_FILE_BUDGET")

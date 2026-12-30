@@ -1,5 +1,6 @@
 """E2 native-tree/1 request contract. Validation does not grant capabilities."""
 import re
+import subprocess
 from . import gaming, gaming_navigation as nav, gaming_native_navigation as nn
 
 VERSION = "gaming-mixed/1"
@@ -19,6 +20,12 @@ def validate(request):
     common = {"version", "operation", "extensions"}
     if request.get("operation") == "capabilities" and set(request) == common:
         return
+    # Proposed explicit follow-up to the ordinary extended open. It never
+    # creates or upgrades a pin and is not granted by production.
+    if request.get("operation") == "view" and set(request) == common | {"boot", "session"}:
+        if all(gaming.uuid_text(request[key]) for key in ("boot", "session")):
+            return
+        raise ValueError("NATIVE_PROTOCOL_INVALID")
     if request.get("operation") not in OPERATIONS or set(request) != common | set(IDENTITY):
         raise ValueError("NATIVE_PROTOCOL_INVALID")
     try:
@@ -44,6 +51,64 @@ def blocked(request):
     except (ValueError, TypeError):
         return {"result":"BLOCKED", "reason":"NATIVE_PROTOCOL_INVALID"}
     result = {"result":"BLOCKED", "reason":"NATIVE_CAPABILITY_UNAVAILABLE"}
-    if request["operation"] != "capabilities":
-        result.update(extensions=[EXTENSION], **{k:request[k] for k in IDENTITY})
+    result.update(echo(request))
     return result
+
+
+def echo(request):
+    if request["operation"] == "capabilities":
+        return {}
+    keys = ("boot", "session") if request["operation"] == "view" else IDENTITY
+    return {"extensions": [EXTENSION], **{k: request[k] for k in keys}}
+
+
+def candidate_handler(factory, legacy):
+    """Explicit test-only injection into the existing framed dispatcher.
+
+    Neither the daemon nor the legacy CLI installs this handler. No file,
+    settings or environment toggle can grant this candidate in production.
+    factory must return an admitted NativeOwner backed by the shared worker.
+    """
+    from . import gaming_mixed as mixed, gaming_native_tree as tree
+    from . import native_port_manifest as native
+
+    def handle(request):
+        if request.get("extensions") != [EXTENSION]:
+            return legacy(request)
+        try:
+            validate(request)
+        except (ValueError, TypeError):
+            return {"version": VERSION, "result": "BLOCKED", "reason": "NATIVE_PROTOCOL_INVALID"}
+        identity = echo(request)
+        try:
+            controller = factory()
+            op = request["operation"]
+            if controller is None or not controller.require_native_view:
+                raise mixed.Denied("NATIVE_CAPABILITY_UNAVAILABLE")
+            if op in ("capabilities", "view", "prepare") and (
+                    controller.worker is None or not controller.owner.can_project()):
+                raise mixed.Denied("NATIVE_CAPABILITY_UNAVAILABLE")
+            if op == "capabilities":
+                value = {"result": "OK", "gaming": 1, "capabilities": [VERSION],
+                         "preparation": ["REMOTE_READ"], "extensions": [EXTENSION],
+                         "native_limits": {"entries": 10000, "manifest_bytes": native.LIMIT,
+                                           "max_file_bytes": 2**34, "integrity": ["FILE_SHA256"],
+                                           "readonly": True, "cache_bytes": tree.CACHE_MAX}}
+            elif request["boot"] != controller.owner.boot:
+                raise mixed.Denied("BOOT_MISMATCH")
+            elif op == "view":
+                value = {"result": "OK", **controller.view_candidate(request["session"]), **identity}
+            elif op == "prepare":
+                value = controller.prepare(request)
+            else:
+                value = controller.control(request)
+            if any(value.get(k) != v for k, v in identity.items()):
+                raise mixed.Denied("NATIVE_RESERVATION_UNVERIFIED")
+        except BlockingIOError:
+            value = {"result": "BLOCKED", "reason": "BUSY", **identity}
+        except mixed.Denied as error:
+            value = {"result": "BLOCKED", "reason": str(error), **identity}
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+            value = {"result": "BLOCKED", "reason": "NATIVE_RESERVATION_UNVERIFIED", **identity}
+        return {"version": VERSION, **value}
+    return handle

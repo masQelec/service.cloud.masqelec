@@ -88,12 +88,13 @@ def response(state, result=None):
 
 class NativeOwner:
     """Candidate controller for direct Mixed; invoked only by joint lab tests."""
-    def __init__(self, owner, *, document, select=selection, mount_descriptor=descriptor, worker=None, attach_proof=attachment.prove):
+    def __init__(self, owner, *, document, select=selection, mount_descriptor=descriptor, worker=None, attach_proof=attachment.prove, require_native_view=False):
         self.owner, self.document = owner, document
         self.select, self.descriptor = select, mount_descriptor
         self.root = owner.root
         self.worker = worker
         self.attach_proof = attach_proof
+        self.require_native_view = require_native_view
 
     def lock(self, name):
         return q._lock(name, mixed.EXCLUSIVE, self.root)
@@ -111,6 +112,9 @@ class NativeOwner:
         if not recovery:
             pin = self.owner.pin(request["session"], expired=expired)
             require(pin["generation"] == request["generation"], "NAVIGATION_CHANGED")
+            if self.require_native_view:
+                require(pin.get("native_selection") == request["native"],
+                        "NATIVE_SELECTION_UNVERIFIED")
             return pin
 
     def view_candidate(self, session):
@@ -126,7 +130,8 @@ class NativeOwner:
         doc = self.document()
         raw = nc.embedded(doc, nav.navigation_key())
         require(raw is not None, "NATIVE_SELECTION_UNVERIFIED")
-        port = tree.Selection(raw, doc["manifest"], nav.navigation_key()).port
+        selected = tree.Selection(raw, doc["manifest"], nav.navigation_key())
+        port = selected.port
         gid = nn.game_id(doc["manifest"]["library"], port["port_id"], port["variant"])
         base = self.owner.view(session, extended=pin["extended"])
         require(base["generation"] == pin["generation"] == doc["manifest"]["generation"]
@@ -140,10 +145,18 @@ class NativeOwner:
                       "format":"native", "romset":None, "content_set":False}
         view = {"library":base["library"], "generation":base["generation"],
                 "platforms":dict(base["platforms"], ports=ports)}
+        digest = catalog.digest(catalog.encode(view))
         with self.lock("admission"):
             self.owner.interface(session)
             require(self.owner.pin(session) == pin, "NAVIGATION_CHANGED")
-        return {**view, "digest":catalog.digest(catalog.encode(view)),
+            if self.require_native_view:
+                current = {"native_selection": selected.identity, "native_digest": digest}
+                if any(pin.get(k) != v for k,v in current.items()):
+                    require(self.state() is None, "RESERVATION_ACTIVE")
+                    require("native_selection" not in pin and "native_digest" not in pin,
+                            "CATALOG_PIN_CHANGED")
+                    q.write_state(self.root, mixed.VIEW, dict(pin, **current))
+        return {**view, "digest":digest,
                 "expires_at":base["expires_at"], "storage":base["storage"]}
 
     def terminal(self, state, result):
@@ -191,7 +204,8 @@ class NativeOwner:
                 require(self.owner.can_project(), "NATIVE_PROJECTION_UNVERIFIED")
                 state = {k: request[k] for k in protocol.IDENTITY}
                 state.update(state="PREPARING", projected=True, direct=True,
-                             prepare_deadline=self.owner.clock() + PREPARE_TIMEOUT)
+                             prepare_deadline=self.owner.clock() + PREPARE_TIMEOUT,
+                             native_view_required=self.require_native_view)
                 self.write(state)
             if self.worker is None:
                 # Synchronous path reserved for deterministic unit fixtures.
@@ -366,6 +380,8 @@ def guard(owner, state, *, read=False):
     owner.interface(state["session"])
     pin = owner.pin(state["session"], expired=True)
     require(pin["generation"] == state["generation"], "NAVIGATION_CHANGED")
+    if current.get("native_view_required"):
+        require(pin.get("native_selection") == state["native"], "NATIVE_SELECTION_UNVERIFIED")
     if current["state"] == "PREPARING":
         require(owner.clock() < current["prepare_deadline"])
     else:

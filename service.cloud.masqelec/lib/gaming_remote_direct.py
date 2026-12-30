@@ -49,7 +49,7 @@ class Direct(mixed.Mixed):
         worker = gaming_arcade_runtime.active()
         if worker is None:
             raise mixed.Denied("NATIVE_CAPABILITY_UNAVAILABLE")
-        return gaming_native_runtime.NativeOwner(self, document=document, worker=worker)
+        return gaming_native_runtime.NativeOwner(self, document=document, worker=worker, require_native_view=True)
 
     def serve_projection(self, rid, ready):
         state = q.read_state(self.root, mixed.GAME)
