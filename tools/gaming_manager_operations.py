@@ -198,17 +198,16 @@ WORKER_FILES = {
     "prepare-skyscraper-editorial.py":"baf66fd7878aa1cc3e0a086096a346b00dd5c6833da3d92b59c5443c7eefc64b",
 }
 
-def scrape_new(lib, expected, worker, limit, platform, output):
+def scrape_new(lib, expected, worker, limit, platform, output, database=None):
     require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(1<=limit<=100 and (platform is None or nav.PLATFORM.fullmatch(platform)),"SCRAPE_LIMIT")
     _, historical, _ = validate_baseline(lib.baseline,pinned_public_for(lib))
     eligible=sorted(gid for gid,row in lib.games.items() if gid in lib.resolver and gid not in historical["games"]
                     and not row["images"] and not any(k in row for k in nav.EDITORIAL))
     require(eligible,"NO_NEW_UNEDITED_GAMES")
-    home=Path.home()
-    base=home/"GitHub/gamingcloud-scraper/skyscraper"
+    from gaming_manager_editorial_db import worker_base
+    base=worker_base(database)
     runs=base/"state/worker-runs"
-    require((base/"state/editorial.sqlite3").is_file(),"EDITORIAL_DATABASE_MISSING")
     worker=Path(worker).resolve(strict=True)
     require(worker.name=="gamingcloud-worker.py","WORKER_PATH")
     binding=discover()
@@ -280,6 +279,7 @@ def main():
             cmd.add_argument("--authorize-scrape",action="store_true",required=True)
         else:
             cmd.add_argument("--worker",type=Path,required=True)
+            cmd.add_argument("--database",type=Path,required=True)
             cmd.add_argument("--limit",type=int,required=True)
             cmd.add_argument("--platform")
             cmd.add_argument("--authorize-scrape",action="store_true",required=True)
@@ -303,7 +303,7 @@ def main():
                 from gaming_manager_selected import withdrawal_plan
                 result=withdrawal_plan(lib,a.generation,a.games.split(","),a.output)
             elif a.action=="scrape":
-                result=scrape_new(lib,a.generation,a.worker,a.limit,a.platform,a.output)
+                result=scrape_new(lib,a.generation,a.worker,a.limit,a.platform,a.output,a.database)
             else:
                 binding=discover()
                 private_dir(STATE)

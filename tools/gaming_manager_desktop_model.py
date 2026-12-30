@@ -28,7 +28,7 @@ PLANNER_SHA = "28daf3b7dd0a305e9dee1f103938f119537666e910d131ac00d1a07d37960432"
 
 STATUS = {"READY": "Completo", "INCOMPLETE": "Incompleto", "NEW": "Nuevo",
           "CHANGED": "Modificado", "RUNNING": "En curso", "REMOVED": "Retirado",
-          "STALE": "Revisión antigua", "UNKNOWN": "Sin estado"}
+          "STALE": "Revisión antigua", "NATIVE": "Port nativo (sin scraping ROM)", "UNKNOWN": "Sin estado"}
 TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "scraper-preview": "Plan editorial", "manifest": "Manifiestos",
          "import": "Importar a GamingCloud", "edit": "Corrección editorial",
@@ -109,6 +109,8 @@ class Library:
                    stage, baseline, mapping)
 
     def state(self, gid):
+        if gid in self.games and gid not in self.resolver:
+            return "NATIVE"
         status = self.statuses.get(gid)
         if not status:
             return "UNKNOWN"
@@ -307,7 +309,7 @@ def command(action, fields, output, *, executable=sys.executable):
             else:
                 if fields.pop("approved",False) is not True:
                     fail("EXPLICIT_SCRAPE_APPROVAL_REQUIRED")
-                for key in ("worker","limit"): option(key)
+                for key in ("worker","limit","database"): option(key)
                 if fields.get("platform"): option("platform")
                 else: fields.pop("platform",None)
                 cmd.append("--authorize-scrape")

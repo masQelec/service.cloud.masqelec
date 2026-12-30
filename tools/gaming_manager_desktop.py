@@ -205,7 +205,7 @@ class App:
         summary = tk.Frame(frame, bg=BG)
         summary.pack(fill="x", pady=(0, 12))
         self.metric = {}
-        for label in ("Juegos", "Completos", "Incompletos", "Sin estado / otros"):
+        for label in ("Juegos", "Completos", "Incompletos", "Ports nativos", "Sin estado / otros"):
             tile = tk.Frame(summary, bg=PANEL, padx=14, pady=10)
             tile.pack(side="left", fill="x", expand=True, padx=(0, 8))
             tk.Label(tile, text=label, fg=MUTED, bg=PANEL, font=("Sans", 10)).pack(anchor="w")
@@ -392,7 +392,8 @@ class App:
         counts = self.library.counts()
         total = len(self.library.games)
         for label, value in (("Juegos", total), ("Completos", counts["READY"]), ("Incompletos", counts["INCOMPLETE"]),
-                             ("Sin estado / otros", total-counts["READY"]-counts["INCOMPLETE"])):
+                             ("Ports nativos", counts["NATIVE"]),
+                             ("Sin estado / otros", total-counts["READY"]-counts["INCOMPLETE"]-counts["NATIVE"])):
             self.metric[label].set(f"{value:,}".replace(",", "."))
         rev = self.library.manifest["revision"]
         self.subtitle.set(f"Revisión {rev}  ·  " + ("Vista candidata local, no firmada" if self.library.stage else "Base Git autenticada (local o remota)"))
@@ -674,6 +675,8 @@ class App:
         if len(selected)!=1:
             messagebox.showinfo("Scraping","Selecciona exactamente un juego.",parent=self.root); return
         gid=selected[0]
+        if gid not in self.library.resolver:
+            messagebox.showinfo("Scraping","Los ports nativos utilizan su manifiesto, no scraping de ROM.",parent=self.root); return
         query=simpledialog.askstring("ScreenScraper","Título de búsqueda o gameid=123. Se realizará una consulta manual; no se cambia la ROM.",
                                       initialvalue=self.library.games[gid]["title"],parent=self.root)
         if query and messagebox.askyesno("ScreenScraper","¿Autorizar una búsqueda real? El resultado se revisará antes de incorporarlo.",parent=self.root):
@@ -691,7 +694,7 @@ class App:
         except ValueError as exc: messagebox.showinfo("Scraping",str(exc),parent=self.root); return
         n=simpledialog.askinteger("Nuevos juegos","Máximo de juegos nuevos (1–100). No repite READY ni intentos anteriores.",minvalue=1,maxvalue=100,initialvalue=10,parent=self.root)
         if n and messagebox.askyesno("ScreenScraper","Se consumirán peticiones reales. Solo novedades, con recursos estables. ¿Continuar?",parent=self.root):
-            self.submit("scrape",{**fields,"worker":self.worker.get(),"limit":str(n),"approved":True})
+            self.submit("scrape",{**fields,"worker":self.worker.get(),"limit":str(n),"database":self.db.get(),"approved":True})
 
     def seal(self):
         try: fields=self.candidate_fields()

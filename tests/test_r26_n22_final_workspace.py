@@ -134,9 +134,11 @@ class MountRecipeTests(unittest.TestCase):
             def cmd(*args):
                 return str(bind.pid) if args[0]=="show" else ""
             with patch.object(mm.Path,"home",return_value=home), patch.object(mm,"STATE",home/"lease"), \
-                 patch.object(mm,"discover",return_value=bind), patch.object(mm,"settle",return_value=new), \
+                 patch.object(mm,"discover",return_value=bind), patch.object(mm,"settle",side_effect=[new,bind]), \
                  patch.object(mm,"readonly_args",return_value=[mm.BINARY,"mount",mm.REMOTE,str(bind.mount),"--read-only"]), \
                  patch.object(mm,"systemctl",side_effect=cmd) as ctl, \
+                 patch.object(mm,"system_control",return_value="0"), \
+                 patch.object(mm,"require_stable_mount"), \
                  patch.object(mm,"preflight",return_value={"inventory_match":True,"cache_observation":"NO_DIRTY_METADATA_OBSERVED"}), \
                  patch.object(mm,"cache_observation",return_value=("NO_DIRTY_METADATA_OBSERVED",0)), \
                  patch.object(mm,"DirectRead"), patch.object(mm,"direct_inventory",return_value={"roms/gba/A":1}):

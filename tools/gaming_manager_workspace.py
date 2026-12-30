@@ -66,6 +66,9 @@ def check_submission(state, action, fields):
     if action in {"edit","seal","scrape","scrape-one","withdraw-plan"}:
         if any(str(fields[k]) != old[k] for k in ("ref","generation","stage","dist","public-key")):
             raise ValueError("WORKSPACE_CHANGED")
+    if action in {"scrape","scraper-preview"}:
+        if str(fields.get("database") or "") != old["database"] or not old["database"]:
+            raise ValueError("EDITORIAL_DATABASE_CHANGED")
     if action == "catalog":
         if str(fields.get("previous-stage") or "") != old["stage"]:
             raise ValueError("WORKSPACE_CHANGED")
