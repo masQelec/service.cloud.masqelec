@@ -36,6 +36,11 @@ The integration script performs **zero** real provider calls. It reports the
 real pending count and credential availability, tests both candidates, then
 fast-forwards the existing branches and restarts only Manager's queue.
 Ubuntu remains RW and the published revision 17 is unchanged.
+The sixth script argument is the explicitly verified active generation (64
+lowercase hexadecimal digits). Verify the pointer and candidate generation,
+identity inventory, native Galaxy and local NES logo before supplying it. The
+script validates the selected generation and canonical database before and
+after integration; it must not automatically accept an unexpected generation.
 
 Create a private file
 `~/.config/masqelec/gaming-producer/scraper-providers.json` (mode 0600)

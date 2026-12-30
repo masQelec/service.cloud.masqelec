@@ -7,11 +7,13 @@ SKY="$(realpath "${2:?Permanent Skyscraper repo}")"
 AUDIT="$(realpath "${3:?Private audit directory}")"
 CLOUD_COMMIT="${4:?Cloud commit}"
 SKY_COMMIT="${5:?Skyscraper commit}"
+EXPECTED_GENERATION="${6:?Explicitly homologated active generation}"
+[[ "$EXPECTED_GENERATION" =~ ^[0-9a-f]{64}$ ]] || { echo "HOLD: INVALID_EXPECTED_GENERATION"; exit 1; }
 CANDIDATE="$(cd "$(dirname "$0")/.." && pwd)"
 SKY_CANDIDATE="$AUDIT/skyscraper-candidate"
 STATE="$HOME/.local/state/masqelec/gaming-manager"
 UNIT=masqelec-gaming-manager.service
-export STATE
+export STATE EXPECTED_GENERATION
 export PYTHONPATH="$CANDIDATE/tools:$CANDIDATE/service.cloud.masqelec:$CANDIDATE/tests"
 exec > >(tee "$AUDIT/integration.log") 2>&1
 old_cloud=$(git -C "$CLOUD" rev-parse HEAD)
@@ -60,6 +62,7 @@ doc=json.loads(Path(sys.argv[1]).read_text())
 assert doc["games"]==3490
 print(json.dumps({k:v for k,v in doc.items() if k!="rows"},indent=2,ensure_ascii=False))
 PY
+validate_active() {
 python3 - <<'PY'
 import os
 from pathlib import Path
@@ -69,11 +72,15 @@ from lib import gaming_catalog as c
 a=read(Path(os.environ["STATE"]))
 lib=Library.load(a["dist"],a["ref"],a["public-key"],a["stage"],a["database"])
 assert len(lib.games)==3490 and lib.manifest["revision"]==18
-assert lib.manifest["generation"]==a["generation"]=="6207210d77aa967a6a12a5108bb2e518b56d91035d17065483dd112953aef3b7"
+assert lib.manifest["generation"]==a["generation"]==os.environ["EXPECTED_GENERATION"], "ACTIVE_GENERATION_MISMATCH"
+assert Path(a["database"]).resolve()==(Path.home()/"GitHub/gamingcloud-scraper/skyscraper/state/editorial.sqlite3").resolve(), "CANONICAL_DATABASE_MISMATCH"
+print("ACTIVE_GENERATION="+a["generation"])
 assert lib.state("gc-ad2a618c077dfc0c78e4b189167d1b50")=="NATIVE"
 assert c.digest(lib.image("gc-bd05cd1e9692ec60609c2dc50def5b6d","logo"))=="dd87d2cee319b0f8fff8a3d2df8814ce7c73fbe1a9069d804bc4cf57847b4524"
 print("ACTIVE_LIBRARY=PASS")
 PY
+}
+validate_active
 # Preserve the old ScreenScraper policy and its pinned worker files.
 python3 - "$SKY_CANDIDATE" <<'PY'
 import sys
@@ -112,6 +119,8 @@ finish() {
 }
 trap finish EXIT
 idle
+invariants > "$AUDIT/pre-merge.txt"
+cmp "$AUDIT/before.txt" "$AUDIT/pre-merge.txt"
 stopped=1
 systemctl --user stop "$UNIT"
 idle
@@ -124,6 +133,7 @@ sleep 1
 systemctl --user is-active --quiet "$UNIT"
 PID="$(systemctl --user show "$UNIT" -p MainPID --value)"
 tr '\0' '\n' < "/proc/$PID/cmdline" | grep -Fx "$CLOUD/tools/gaming_manager_queue.py"
+validate_active
 invariants > "$AUDIT/after.txt"
 diff -u "$AUDIT/before.txt" "$AUDIT/after.txt"
 echo 'CATALOG_PUBLICATION=NO; PROVIDER_REQUESTS=0; GAMINGCLOUD_RESTARTED=NO'
