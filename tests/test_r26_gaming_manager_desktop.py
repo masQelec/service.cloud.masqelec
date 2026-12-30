@@ -127,7 +127,11 @@ class LibraryTests(unittest.TestCase):
                 root.update()
                 time.sleep(.025)
             self.assertIsNotNone(app.library)
-            self.assertEqual(len(app.notebook.tabs()), 5)
+            self.assertEqual(
+                [app.notebook.tab(tab, "text") for tab in app.notebook.tabs()],
+                ["Biblioteca", "Ports nativos", "Importar",
+                 "Catálogo" if app.compact else "Preparar catálogo",
+                 "Tareas", "Configuración"])
             self.assertEqual(app.games.get_children(), (self.gid,))
             app.close()
         finally:
