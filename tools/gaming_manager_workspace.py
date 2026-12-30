@@ -67,10 +67,10 @@ def check_submission(state, action, fields):
     if action == "native-release":
         if any(str(fields.get(k) or "") != old[k] for k in ("ref","generation","stage","dist","public-key")) or Path(fields["state"]).resolve()!=Path(state).resolve():
             raise ValueError("WORKSPACE_CHANGED")
-    if action in {"edit","seal","scrape","scrape-one","withdraw-plan"}:
+    if action in {"edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan"}:
         if any(str(fields[k]) != old[k] for k in ("ref","generation","stage","dist","public-key")):
             raise ValueError("WORKSPACE_CHANGED")
-    if action in {"scrape","scraper-preview"}:
+    if action in {"scrape","scrape-repair","scraper-preview"}:
         if str(fields.get("database") or "") != old["database"] or not old["database"]:
             raise ValueError("EDITORIAL_DATABASE_CHANGED")
     if action == "catalog":

@@ -262,6 +262,7 @@ class App:
         self.description.configure(state="disabled")
         ttk.Button(right, text="Editar ficha…", command=self.edit_game).pack(anchor="w", pady=(8,0))
         ttk.Button(right, text="Buscar ficha por título…", command=self.scrape_one).pack(anchor="w", pady=(5,0))
+        ttk.Button(right, text="Completar datos ausentes…", command=self.scrape_repair).pack(anchor="w", pady=(5,0))
         ttk.Button(right, text="Plan de retirada…", command=self.withdraw_plan).pack(anchor="w", pady=(5,0))
         ttk.Button(right, text="Preparar manifiestos seleccionados…",
                    command=self.manifests).pack(anchor="w", pady=(8, 0))
@@ -303,6 +304,7 @@ class App:
         ttk.Button(bar, text="Reconciliar copia editorial", command=self.editorial).pack(side="left", padx=10)
         nextbar=ttk.Frame(frame); nextbar.pack(fill="x",pady=6)
         ttk.Button(nextbar,text="Scraping de juegos nuevos…",command=self.scrape).pack(side="left")
+        ttk.Button(nextbar,text="Completar fichas pendientes…",command=lambda:self.scrape_repair(all_pending=True)).pack(side="left")
         ttk.Button(nextbar,text="Firmar candidato local…",command=self.seal).pack(side="left",padx=8)
         ttk.Button(nextbar,text="Publicar en GitHub…",command=self.publish_catalog).pack(side="left",padx=8)
         self.editor_info = tk.StringVar(value="La firma crea un commit local verificable. No se publica en GitHub. El scraping acepta RW; verifica la estabilidad de los recursos.")
@@ -396,7 +398,9 @@ class App:
                              ("Sin estado / otros", total-counts["READY"]-counts["INCOMPLETE"]-counts["NATIVE"])):
             self.metric[label].set(f"{value:,}".replace(",", "."))
         rev = self.library.manifest["revision"]
-        self.subtitle.set(f"Revisión {rev}  ·  " + ("Vista candidata local, no firmada" if self.library.stage else "Base Git autenticada (local o remota)"))
+        from gaming_manager_repair import plan
+        pending=len(plan(self.library))
+        self.subtitle.set(f"Revisión {rev} · {pending} fichas con datos ausentes · " + ("Vista candidata local, no firmada" if self.library.stage else "Base Git autenticada (local o remota)"))
         self.filter()
 
     def filter(self):
@@ -682,6 +686,43 @@ class App:
         if query and messagebox.askyesno("ScreenScraper","¿Autorizar una búsqueda real? El resultado se revisará antes de incorporarlo.",parent=self.root):
             self.submit("scrape-one",{**fields,"worker":self.worker.get(),"game":gid,"query":query,"approved":True})
 
+    def scrape_repair(self, all_pending=False):
+        from gaming_manager_repair import plan, PROVIDERS, policy, policy_path
+        try:
+            fields=self.candidate_fields()
+            available=policy(policy_path())
+            if not available:
+                raise ValueError("No hay proveedores autorizados.")
+        except (ValueError,OSError) as exc:
+            messagebox.showinfo("Multiproveedor","Configura proveedores autorizados en scraper-providers.json. "+str(exc),parent=self.root)
+            return
+        rows=plan(self.library)
+        eligible={r["game"] for r in rows if r["qualified"]}
+        selected=[] if all_pending else list(self.games.selection())
+        if not all_pending and (not selected or not set(selected)<=eligible):
+            messagebox.showinfo("Multiproveedor","Selecciona juegos con datos ausentes y plataforma admitida.",parent=self.root)
+            return
+        if not eligible or len(selected)>100:
+            messagebox.showinfo("Multiproveedor","No hay juegos pendientes o la selección supera 100.",parent=self.root)
+            return
+        choice=simpledialog.askstring("Proveedor","auto (alternativas autorizadas) o uno de: "+", ".join(p for p in PROVIDERS if p in available),
+                                      initialvalue="auto",parent=self.root)
+        if choice is None: return
+        choice=choice.strip().lower()
+        if choice!="auto" and choice not in available:
+            messagebox.showinfo("Multiproveedor","Proveedor no autorizado.",parent=self.root); return
+        limit=len(selected) if selected else simpledialog.askinteger("Completar fichas","Pendientes: "+str(len(eligible))+". Máximo a revisar:",
+                      minvalue=1,maxvalue=min(100,len(eligible)),initialvalue=min(10,len(eligible)),parent=self.root)
+        if not limit: return
+        query=None
+        if choice!="auto" and len(selected)==1:
+            query=simpledialog.askstring("Búsqueda opcional","Introduce un título/consulta o deja vacío para buscar por ROM.",
+                                          initialvalue="",parent=self.root)
+            if query is None: return
+        if messagebox.askyesno("Completar fichas","¿Autorizar consultas reales? Solo se añadirán datos ausentes a un candidato sin firma. Se revisará antes de activarlo.",parent=self.root):
+            self.submit("scrape-repair",{**fields,"worker":self.worker.get(),"database":self.db.get(),
+                        "provider":choice,"limit":str(limit),"games":",".join(selected),"query":query,"approved":True})
+
     def withdraw_plan(self):
         try: fields=self.candidate_fields()
         except ValueError as exc: messagebox.showinfo("Retirada",str(exc),parent=self.root); return
@@ -831,8 +872,10 @@ class App:
                     self.extra_batches.clear(); self.batch.set("")
                 self.notebook.select(self.library_tab)
             elif action == "scraper-preview":
-                self.use_job_result(jid,database=str(output/"editorial.sqlite3"))
-                self.notebook.select(self.library_tab)
+                # Preview is a reporting copy; never replace the canonical SQLite pointer.
+                self.editor_info.set("Plan editorial local: "+str(output/"editorial.sqlite3"))
+                self.set_text(self.editor_log,self.jobs.log(jid))
+                self.notebook.select(self.editor_tab)
             elif action=="seal":
                 report=c.decode((output/"report.json").read_bytes())
                 self.use_job_result(jid,ref=report["commit"],stage="")
@@ -846,6 +889,17 @@ class App:
                 if (not self.library or self.library.manifest["generation"]!=report["previous_generation"]):
                     raise ValueError("El candidato ha cambiado; repite la búsqueda sobre el actual.")
                 if messagebox.askyesno("Elegir ficha",f'Actual: {report["previous_title"]}\nResultado: {report["result_title"]}\n\n{report["description"][:700]}\n\n¿Incorporar esta ficha al candidato local?',parent=self.root):
+                    self.use_job_result(jid,stage=str(output/"candidate"))
+                    self.notebook.select(self.library_tab)
+            elif action=="scrape-repair":
+                report=c.decode((output/"report.json").read_bytes())
+                if (not self.library or self.library.manifest["generation"]!=report["previous_generation"]):
+                    raise ValueError("El candidato ha cambiado; repite la búsqueda sobre el actual.")
+                self.set_text(self.editor_log,json.dumps(report,ensure_ascii=False,indent=2))
+                self.editor_info.set(f'Fichas con datos nuevos: {report["changed"]}. Informe de proveedores: {output/"report.json"}')
+                self.notebook.select(self.editor_tab)
+                if report["candidate"] and messagebox.askyesno("Revisar reparación",
+                        f'{report["changed"]} fichas con datos añadidos. No se reemplaza ningún campo. ¿Incorporar el candidato local?',parent=self.root):
                     self.use_job_result(jid,stage=str(output/"candidate"))
                     self.notebook.select(self.library_tab)
             elif action=="scrape":

@@ -33,7 +33,7 @@ TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "scraper-preview": "Plan editorial", "manifest": "Manifiestos",
          "import": "Importar a GamingCloud", "edit": "Corrección editorial",
          "seal": "Firmar candidato local", "scrape": "Scraping de novedades",
-         "scrape-one": "Scraping individual", "withdraw-plan": "Plan de retirada",
+         "scrape-one": "Scraping individual", "scrape-repair": "Completar fichas (multiproveedor)", "withdraw-plan": "Plan de retirada",
          "native-draft": "Preparar port nativo SMG", "native-seal": "Firmar catálogo nativo local", "native-release": "Preparar catálogo firmado con SMG", "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
 TERMINAL = {"DONE", "FAILED", "CANCELLED", "INTERRUPTED"}
 PLAN_STATES = {"NEW", "IDENTICAL", "CONFLICT", "REVIEW_DEPENDENCIES", "REVIEW_FORMAT"}
@@ -281,7 +281,7 @@ def command(action, fields, output, *, executable=sys.executable):
             if fields.get("signing-key"):
                 if fields.pop("approved",False) is not True: fail("EXPLICIT_SIGN_APPROVAL_REQUIRED")
                 option("signing-key"); cmd.append("--authorize-sign")
-    elif action in {"import","edit","seal","scrape","scrape-one","withdraw-plan"}:
+    elif action in {"import","edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan"}:
         cmd[1] = str(Path(__file__).with_name("gaming_manager_operations.py"))
         if action == "import":
             if fields.pop("approved",False) is not True:
@@ -301,6 +301,14 @@ def command(action, fields, output, *, executable=sys.executable):
                 cmd.append("--authorize-sign")
             elif action=="withdraw-plan":
                 option("games")
+            elif action=="scrape-repair":
+                if fields.pop("approved",False) is not True:
+                    fail("EXPLICIT_SCRAPE_APPROVAL_REQUIRED")
+                for key in ("worker","database","provider","limit"): option(key)
+                for key in ("games","query"):
+                    if fields.get(key): option(key)
+                    else: fields.pop(key,None)
+                cmd.append("--authorize-scrape")
             elif action=="scrape-one":
                 if fields.pop("approved",False) is not True:
                     fail("EXPLICIT_SCRAPE_APPROVAL_REQUIRED")
@@ -457,7 +465,7 @@ class Jobs:
                         names={"native-release":"gaming_native_release.py","native-seal":"gaming_native_catalog_prepare.py","native-draft":"gaming_native_prepare.py","batch":"gaming_manager_batch.py","publish":"gaming_manager_publish.py",
                                "import":"gaming_manager_operations.py","edit":"gaming_manager_operations.py",
                                "seal":"gaming_manager_operations.py","scrape":"gaming_manager_operations.py",
-                               "scrape-one":"gaming_manager_operations.py","withdraw-plan":"gaming_manager_operations.py"}
+                               "scrape-one":"gaming_manager_operations.py","scrape-repair":"gaming_manager_operations.py","withdraw-plan":"gaming_manager_operations.py"}
                         script=str(Path(__file__).with_name(names.get(item["action"],"gaming_manager.py")))
                         if (not isinstance(cmd,list) or len(cmd)<3 or cmd[:2]!=[sys.executable,script]
                                 or not all(isinstance(s,str) for s in cmd)
@@ -526,7 +534,7 @@ class Jobs:
             try:
                 from gaming_manager_workspace import read
                 current=read(self.state)
-                if row["action"] in {"edit","seal","scrape","scrape-one","withdraw-plan","catalog","publish","native-release"} and current!=row.get("workspace"):
+                if row["action"] in {"edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan","catalog","publish","native-release"} and current!=row.get("workspace"):
                     with (self.state / jid / "output.log").open("ab") as log:
                         log.write(b"BLOCKED=WORKSPACE_CHANGED\n")
                     row["status"]="FAILED"

@@ -260,7 +260,7 @@ def main():
     for x in ("sha256","probe"): imp.add_argument("--"+x,required=True)
     imp.add_argument("--authorize-import",action="store_true",required=True)
     imp.add_argument("--confirm-exclusive-account-writer",action="store_true",required=True)
-    for action in ("edit","seal","scrape","scrape-one","withdraw-plan"):
+    for action in ("edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan"):
         cmd=sub.add_parser(action)
         for x in ("dist","public-key","stage","output"): cmd.add_argument("--"+x,type=Path,required=True)
         for x in ("ref","generation"): cmd.add_argument("--"+x,required=True)
@@ -272,6 +272,14 @@ def main():
             cmd.add_argument("--authorize-sign",action="store_true",required=True)
         elif action=="withdraw-plan":
             cmd.add_argument("--games",required=True)
+        elif action=="scrape-repair":
+            cmd.add_argument("--worker",type=Path,required=True)
+            cmd.add_argument("--database",type=Path,required=True)
+            cmd.add_argument("--provider",required=True)
+            cmd.add_argument("--limit",type=int,required=True)
+            cmd.add_argument("--games")
+            cmd.add_argument("--query")
+            cmd.add_argument("--authorize-scrape",action="store_true",required=True)
         elif action=="scrape-one":
             cmd.add_argument("--worker",type=Path,required=True)
             cmd.add_argument("--game",required=True)
@@ -288,7 +296,7 @@ def main():
         if a.action=="import":
             result=import_plan(a.plan,a.sha256,a.probe,a.output)
         else:
-            lib=Library.load(a.dist,a.ref,a.public_key,a.stage)
+            lib=Library.load(a.dist,a.ref,a.public_key,a.stage,a.database if a.action=="scrape-repair" else None)
             lib.public=pinned_public(a.public_key)
             if a.action=="edit":
                 raw=read_handoff(a.request.parent,a.request.name,65536)
@@ -296,6 +304,10 @@ def main():
                 req=c.decode(raw)
                 require(set(req)=={"game","changes","images"},"EDIT_REQUEST_FIELDS")
                 result=edit_candidate(lib,req["game"],a.generation,req["changes"],req["images"],a.output)
+            elif a.action=="scrape-repair":
+                from gaming_manager_repair import repair
+                result=repair(lib,a.generation,a.worker,a.database,a.output,provider=a.provider,limit=a.limit,
+                              gids=a.games.split(",") if a.games else None,query=a.query)
             elif a.action=="scrape-one":
                 from gaming_manager_selected import selected_scrape
                 result=selected_scrape(lib,a.generation,a.game,a.query,a.worker,a.output)
