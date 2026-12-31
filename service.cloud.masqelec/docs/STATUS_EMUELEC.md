@@ -1344,3 +1344,12 @@ background scheduling and testable media/foreground gates. 42 targeted
 tests PASS. Real Ubuntu adaptive test, backend lifecycle integration,
 live multimedia protection, IPC and NG/NE physical qualification remain
 pending. No production activation. See SQUASHFS_R01_J8_B.md.
+
+### SquashFS R01-K1 — reusable verified volume foundation
+J8-B Ubuntu PASS: 42 tests; verified warm 512 MiB in 1.83 s; adaptive
+window 576 MiB; persistent prefix 631230464 bytes; reservations and mount
+released; permanent service active. K1 extracts authenticated admission
+and verified volume lifecycle for later reuse by the existing native owner.
+49 targeted tests PASS (7 new); Ubuntu kernel test of extraction pending.
+No new IPC, daemon activation or production deployment. K2–K6 HOLD.
+See SQUASHFS_R01_K1.md.
