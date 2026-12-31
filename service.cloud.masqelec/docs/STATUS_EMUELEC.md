@@ -1321,3 +1321,9 @@ explicit root/boot/selection-bound laboratory transport beneath the existing
 projection. Native download, CLIENT rollout, NE physical qualification and
 production remain HOLD. No EmuELEC modification required for this comparison.
 See PACK_R01_F2.md in the source repository.
+
+### SquashFS R01-G/H/I foundation — HOLD
+EmuELEC 1.0.52 R32-FIX5 ACK accepted. Experimental signed image descriptor,
+full-image cache adapter and loop-mount evidence added, without IPC or
+runtime activation. PRELOAD_PROGRESSIVE remains blocked until block
+verification and lifecycle integration. See SQUASHFS_R01_GHI.md.
