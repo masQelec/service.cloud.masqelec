@@ -124,6 +124,7 @@ class BlockCache:
         require(MIB <= budget <= RAM_MAX and workers in (1,2), 'PACK_BUDGET')
         self.index,self.reader,self.budget=index,reader,budget
         self.blocks=OrderedDict()
+        self.used=0
         self.lock=threading.RLock()
         self.failed=False
         self.previous=None
@@ -139,6 +140,7 @@ class BlockCache:
         if self.disk:
             self.disk.close()
         self.blocks.clear()
+        self.used=0
 
     def length(self, block):
         return min(MIB,self.index['pack_bytes']-block*MIB)
@@ -179,11 +181,14 @@ class BlockCache:
             self.metrics['elapsed_ns']+=time.monotonic_ns()-began
 
     def insert(self,k,part):
-        self.blocks.pop(k,None)
-        while self.blocks and sum(map(len,self.blocks.values()))+len(part)>self.budget:
-            self.blocks.popitem(last=False)
+        old=self.blocks.pop(k,None)
+        if old is not None:
+            self.used-=len(old)
+        while self.blocks and self.used+len(part)>self.budget:
+            self.used-=len(self.blocks.popitem(last=False)[1])
         self.blocks[k]=part
-        self.metrics['peak_ram_bytes']=max(self.metrics['peak_ram_bytes'],sum(map(len,self.blocks.values())))
+        self.used+=len(part)
+        self.metrics['peak_ram_bytes']=max(self.metrics['peak_ram_bytes'],self.used)
 
     def get(self,block):
         if block in self.blocks:
@@ -221,7 +226,7 @@ class BlockCache:
                     out.extend(part[inner:inner+n]); offset+=n; count-=n
                 return bytes(out)
             except BaseException:
-                self.failed=True; self.blocks.clear(); raise
+                self.failed=True; self.blocks.clear(); self.used=0; raise
 
 
 class Slice(io.RawIOBase):
@@ -250,11 +255,25 @@ class PackSource:
         self.cache=BlockCache(index,reader,budget,disk=disk,workers=workers)
 
     def close(self):
-        self.cache.close()
+        try:
+            self.cache.close()
+        finally:
+            close=getattr(self.cache.reader,'close',None)
+            if close:
+                close()
 
     def check(self):
         self.guard()
         require(not self.cache.failed,'PACK_FAULTED')
+        check=getattr(self.cache.reader,'check_local',None)
+        if check:
+            check()
+
+    def read_at(self,name,offset,count):
+        row=self.rows[name]
+        require(0<=offset<=row['bytes'] and 0<=count<=MIB
+                and offset+count<=row['bytes'],'PACK_RANGE')
+        return self.cache.read(row['offset']+offset,count)
 
     def verify(self,name,size):
         self.check()

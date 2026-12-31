@@ -3,6 +3,9 @@ import json
 import os
 import re
 import threading
+import sys
+import stat
+import time
 from . import quiesce as q
 from .gaming_pack_index import INDEX_LIMIT, digest_ok, load_index, require
 from .gaming_pack_source import DiskCache, PackSource, private_dir, private_file
@@ -25,11 +28,26 @@ def marker(root,boot,identity):
     return row
 
 
+
+def pread_exact(fd,offset,count):
+    """POSIX permits partial reads; never pass a truncated range to the cache."""
+    raw=os.pread(fd,count,offset)
+    if len(raw)==count:
+        return raw
+    out=bytearray(raw)
+    while raw and len(out)<count:
+        raw=os.pread(fd,count-len(out),offset+len(out))
+        out.extend(raw)
+    require(len(out)==count,'PACK_SHORT')
+    return bytes(out)
+
 class RangeReader:
     def __init__(self,owner,fenced,row,index,base):
         self.owner,self.fenced,self.row,self.index,self.base=owner,fenced,row,index,base
         self.identity=None
-        self.lock=threading.Lock()
+        self.lock=threading.RLock()
+        self.fd=None
+        self.metrics=dict(range_calls=0,range_ns=0,range_guard_calls=0,range_guard_ns=0,descriptor_opens=0)
 
     @staticmethod
     def stamp(s):
@@ -42,15 +60,54 @@ class RangeReader:
                 self.identity=identity
             require(self.identity==identity,'PACK_SOURCE_CHANGED')
 
+    def check_local(self):
+        if self.row['mode']!='local':
+            return
+        with self.lock:
+            if self.fd is None:
+                return
+            info=(self.base/'local.mqpack').lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid()
+                    and stat.S_IMODE(info.st_mode)==0o600 and info.st_nlink==1
+                    and self.stamp(info)==self.identity
+                    and self.stamp(os.fstat(self.fd))==self.identity,'PACK_SOURCE_CHANGED')
+
+    def close(self):
+        with self.lock:
+            if self.fd is not None:
+                os.close(self.fd)
+                self.fd=None
+
+    def prove(self):
+        started=time.monotonic_ns()
+        try:
+            self.fenced.check()
+        finally:
+            with self.lock:
+                self.metrics['range_guard_calls']+=1
+                self.metrics['range_guard_ns']+=time.monotonic_ns()-started
+
     def __call__(self,offset,count):
-        self.fenced.check()
+        started=time.monotonic_ns()
+        try:
+            return self._read_range(offset,count)
+        finally:
+            with self.lock:
+                self.metrics['range_calls']+=1
+                self.metrics['range_ns']+=time.monotonic_ns()-started
+
+    def _read_range(self,offset,count):
+        self.prove()
         if self.row['mode']=='local':
-            with os.fdopen(private_file(self.base/'local.mqpack'),'rb') as stream:
-                identity=self.stamp(os.fstat(stream.fileno()))
-                self.pin(identity)
-                stream.seek(offset)
-                raw=stream.read(count)
-                require(self.stamp(os.fstat(stream.fileno()))==identity,'PACK_SOURCE_CHANGED')
+            with self.lock:
+                if self.fd is None:
+                    self.fd=private_file(self.base/'local.mqpack')
+                    self.metrics['descriptor_opens']+=1
+                    self.pin(self.stamp(os.fstat(self.fd)))
+                self.check_local()
+                fd=self.fd
+            raw=pread_exact(fd,offset,count)
+            self.check_local()
         else:
             path=self.owner.mount/'ports'/'.masqelec-pack-lab'/self.row['slug']/self.row['pack_sha256']/self.row['filename']
             mid=self.fenced.receipts[1]['id']
@@ -59,12 +116,54 @@ class RangeReader:
             with self.owner.remote_stream(path,mid,identity) as stream:
                 stream.seek(offset)
                 raw=stream.read(count)
-        self.fenced.check()
+        self.prove()
         require(len(raw)==count,'PACK_SHORT')
         return raw
 
 
-def source(owner,selected,fenced,row,reserve):
+
+class PersistentRangeReader(RangeReader):
+    """Reuse the original safe openat remote stream, never reopen by absolute path."""
+    def __init__(self,*args):
+        super().__init__(*args)
+        self.context=None
+
+    def close(self):
+        try:
+            if self.context is not None:
+                context=self.context
+                self.context=None
+                self.fd=None
+                context.__exit__(None,None,None)
+        finally:
+            super().close()
+
+    def _read_range(self,offset,count):
+        if self.row['mode']=='local':
+            return super()._read_range(offset,count)
+        self.prove()
+        path=self.owner.mount/'ports'/'.masqelec-pack-lab'/self.row['slug']/self.row['pack_sha256']/self.row['filename']
+        mid=self.fenced.receipts[1]['id']
+        identity=self.owner.remote_identity(path,mid)
+        with self.lock:
+            self.pin(identity)
+            if self.fd is None:
+                context=self.owner.remote_stream(path,mid,identity)
+                stream=context.__enter__()
+                self.context=context
+                self.fd=stream.fileno()
+                self.metrics['descriptor_opens']+=1
+            fd=self.fd
+        require(self.stamp(os.fstat(fd))==identity and self.owner.mount_id(fd)==mid,
+                'PACK_SOURCE_CHANGED')
+        raw=pread_exact(fd,offset,count)
+        require(self.stamp(os.fstat(fd))==identity and self.owner.mount_id(fd)==mid,
+                'PACK_SOURCE_CHANGED')
+        self.prove()
+        require(len(raw)==count,'PACK_SHORT')
+        return raw
+
+def source(owner,selected,fenced,row,reserve,*,guard=None):
     base=owner.profile/PILOT_DIR
     private_dir(base)
     with os.fdopen(private_file(base/'index.json'),'rb') as stream:
@@ -74,15 +173,17 @@ def source(owner,selected,fenced,row,reserve):
     disk=DiskCache(owner.profile/CACHE_DIR,row['index_sha256'],reserve=reserve) if row['mode']=='remote' else None
     try:
         result=PackSource(selected,raw,row['index_sha256'],
-                          RangeReader(owner,fenced,row,index,base),fenced.check,
+                          (PersistentRangeReader if guard else RangeReader)(owner,fenced,row,index,base),
+                          guard or fenced.check,
                           disk=disk,pack_digest=row['pack_sha256'])
     except BaseException:
         if disk:
             disk.close()
         raise
-    print('MQPACK_MODE='+row['mode'],flush=True)
+    result.mode=row['mode']
+    print('MQPACK_MODE='+row['mode'],file=sys.stderr,flush=True)
     return result
 
 
 def report(source):
-    print('MQPACK_METRICS '+json.dumps(source.cache.metrics,sort_keys=True),flush=True)
+    print('MQPACK_METRICS '+json.dumps(dict(source.cache.metrics,mode=source.mode,**source.cache.reader.metrics),sort_keys=True),file=sys.stderr,flush=True)

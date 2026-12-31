@@ -418,25 +418,37 @@ def serve(owner, state, ready, document):
     require(space.f_bavail * space.f_frsize >= reserve + tree.CACHE_MAX, "NATIVE_CACHE_SPACE")
     from . import gaming_pack_pilot as pack
     from .gaming_pack_source import DISK_MAX
+    from .gaming_pack_fast import Fence, PackTree
+    import json
+    import sys
     fenced = tree.FencedSource(owner, selected, state["receipt"], lambda: guard(owner, state, read=True))
     pilot = pack.marker(owner.root, owner.boot, selected.identity)
     source = fenced
-    if pilot:
-        require(space.f_bavail * space.f_frsize >= reserve + tree.CACHE_MAX + DISK_MAX,
-                "NATIVE_CACHE_SPACE")
-        source = pack.source(owner, selected, fenced, pilot, reserve)
+    fence = None
     try:
-        adapter = tree.VerifiedTree(selected, source, cache, reserve=reserve,
-                                    metadata_guard=lambda: guard(owner, state),
-                                    read_guard=lambda: guard(owner, state, read=True),
-                                    trace_enabled=bool(pilot) or q.read_state(owner.root, "native-trace-v1") ==
-                                        {"boot": owner.boot, "native": selected.identity})
-    except BaseException:
         if pilot:
+            require(space.f_bavail * space.f_frsize >= reserve + DISK_MAX,
+                    "NATIVE_CACHE_SPACE")
+            transport = tree.FencedSource(owner, selected, state["receipt"],
+                                          lambda: guard(owner, state))
+            fence = Fence(lambda read: guard(owner, state, read=read), transport.check)
+            source = pack.source(owner, selected, fenced, pilot, reserve,
+                                 guard=lambda: fence.check(read=True))
+        adapter = (PackTree if pilot else tree.VerifiedTree)(
+            selected, source, cache, reserve=reserve,
+            metadata_guard=(lambda: fence.check()) if pilot else lambda: guard(owner, state),
+            read_guard=lambda: guard(owner, state, read=True),
+            trace_enabled=bool(pilot) or q.read_state(owner.root, "native-trace-v1") ==
+                {"boot": owner.boot, "native": selected.identity})
+    except BaseException:
+        if fence:
+            fence.close()
+        if source is not fenced:
             source.close()
         raise
     if pilot:
         source.cache.progress = adapter._progress
+        print("MQPACK_G1=ACTIVE mode=" + pilot["mode"], file=sys.stderr, flush=True)
 
     def fault(reason):
         q.write_state(owner.root, "projection-fault-" + state["reservation"],
@@ -444,15 +456,37 @@ def serve(owner, state, ready, document):
 
     async def run():
         view = Projection(adapter, state["native"], scoped_bind=True)
-        await hold_projected(view, owner.projector.path(state["reservation"]),
-                             source=owner.projector.identity(state["reservation"]), ready=ready, fault=fault,
-                             watchdog=lambda: adapter.stalled(STALL_TIMEOUT))
+        import time
+        next_report = time.monotonic() + 5
+
+        def watchdog():
+            nonlocal next_report
+            if pilot and time.monotonic() >= next_report:
+                next_report = time.monotonic() + 5
+                print("MQPACK_G1_LIVE " + json.dumps(dict(adapter.metrics, **fence.metrics,
+                      fuse_reads=view.reads, fuse_bytes=view.served, fuse_max_ns=view.max_ns,
+                      **source.cache.reader.metrics, **source.cache.metrics), sort_keys=True),
+                      file=sys.stderr, flush=True)
+            return adapter.stalled(STALL_TIMEOUT) or (fence is not None and fence.faulted())
+
+        try:
+            await hold_projected(view, owner.projector.path(state["reservation"]),
+                                 source=owner.projector.identity(state["reservation"]), ready=ready, fault=fault,
+                                 watchdog=watchdog)
+        finally:
+            if pilot:
+                print("MQPACK_FUSE_METRICS " + json.dumps(dict(reads=view.reads, bytes=view.served,
+                      elapsed_ns=view.elapsed_ns, max_ns=view.max_ns, failures=view.failures)),
+                      file=sys.stderr, flush=True)
     try:
         trio.run(run)
     finally:
         adapter.close()
         if pilot:
             try:
+                print("MQPACK_G1_METRICS " + json.dumps(dict(adapter.metrics, **fence.metrics),
+                                                         sort_keys=True), file=sys.stderr, flush=True)
                 pack.report(source)
             finally:
+                fence.close()
                 source.close()
