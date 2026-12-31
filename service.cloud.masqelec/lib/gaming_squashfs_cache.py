@@ -12,6 +12,7 @@ from .gaming_resources import Resource
 
 def prepare(cache, raw, port, public, target, boot, session, generation, fetch):
     body = manifest.authenticate(raw, port, public)
+    native.require(body["schema"] == manifest.SCHEMA, "SQUASHFS_VERITY_PROVIDER_HOLD")
     native.require(target in body["profiles"], "SQUASHFS_TARGET")
     config = body["profiles"][target]
     native.require(config["strategy"] == "PRELOAD_FULL", "SQUASHFS_PROGRESSIVE_HOLD")

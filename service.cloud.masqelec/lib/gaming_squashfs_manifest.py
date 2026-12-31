@@ -12,6 +12,8 @@ from .gaming_resources import Resource
 
 SCHEMA = "gaming-squashfs/1"
 DOMAIN = b"masqelec-gaming-squashfs-v1\0"
+VERITY_SCHEMA = "gaming-squashfs/2"
+VERITY_DOMAIN = b"masqelec-gaming-squashfs-v2\0"
 MIB = 1024**2
 BLOCK = 4 * MIB
 TARGETS = {"Amlogic-ng.arm", "Amlogic-ne.aarch64"}
@@ -38,12 +40,43 @@ def profile(value, size):
     return value
 
 
+def verity_tree_bytes(data_blocks):
+    # SHA256, 4096-byte hash blocks, format 1, one header block.
+    native.require(type(data_blocks) is int and 1 <= data_blocks <= 64*1024**3//4096,
+                   "SQUASHFS_VERITY_BLOCKS")
+    total = 1
+    while data_blocks > 1:
+        data_blocks = (data_blocks + 127)//128
+        total += data_blocks
+    return total*4096
+
+
+def verity(value, size):
+    native.require(isinstance(value, dict) and set(value) == {
+        "format", "algorithm", "data_block_bytes", "hash_block_bytes",
+        "data_blocks", "hash_offset_bytes", "tree_bytes", "tree_sha256",
+        "root_hash", "salt"}, "SQUASHFS_VERITY")
+    for key, expected in (("format", 1), ("data_block_bytes", 4096),
+                          ("hash_block_bytes", 4096), ("data_blocks", size//4096),
+                          ("hash_offset_bytes", 4096),
+                          ("tree_bytes", verity_tree_bytes(size//4096))):
+        native.require(type(value[key]) is int and value[key] == expected, "SQUASHFS_VERITY_"+key.upper())
+    native.require(value["algorithm"] == "sha256" and
+                   all(native.valid_hash(value[k]) for k in ("tree_sha256", "root_hash", "salt")),
+                   "SQUASHFS_VERITY_HASH")
+    return value
+
+
 def validate(body, port):
     # Existing signed port remains the authority for engine and resource identity.
     native.validate_structure(port)
-    native.require(isinstance(body, dict) and set(body) == {
-        "schema", "port_digest", "image", "profile_revision", "profiles"}, "SQUASHFS_BODY")
-    native.require(body["schema"] == SCHEMA and
+    native.require(isinstance(body, dict) and body.get("schema") in (SCHEMA, VERITY_SCHEMA),
+                   "SQUASHFS_BODY")
+    keys = {"schema", "port_digest", "image", "profile_revision", "profiles"}
+    if body["schema"] == VERITY_SCHEMA:
+        keys.add("verity")
+    native.require(set(body) == keys, "SQUASHFS_BODY")
+    native.require(
                    body["port_digest"] == native.sha(native.canonical(port)) and
                    type(body["profile_revision"]) is int and
                    1 <= body["profile_revision"] <= 2**53-1, "SQUASHFS_BINDING")
@@ -58,6 +91,8 @@ def validate(body, port):
     native.require(image["block_bytes"] == BLOCK and isinstance(image["blocks"], list)
                    and len(image["blocks"]) == (resource.size+BLOCK-1)//BLOCK
                    and all(native.valid_hash(x) for x in image["blocks"]), "SQUASHFS_BLOCKS")
+    if body["schema"] == VERITY_SCHEMA:
+        verity(body["verity"], resource.size)
     profiles = body["profiles"]
     native.require(isinstance(profiles, dict) and profiles and set(profiles) <= TARGETS
                    and set(profiles) <= set(port["runtime_targets"]), "SQUASHFS_TARGET")
@@ -68,7 +103,7 @@ def validate(body, port):
 
 
 def message(body):
-    return DOMAIN + native.sha(native.canonical(body)).encode("ascii")
+    return (VERITY_DOMAIN if body["schema"] == VERITY_SCHEMA else DOMAIN) + native.sha(native.canonical(body)).encode("ascii")
 
 
 def authenticate(raw, port, public):

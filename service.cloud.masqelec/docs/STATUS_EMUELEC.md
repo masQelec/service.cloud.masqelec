@@ -1327,3 +1327,11 @@ EmuELEC 1.0.52 R32-FIX5 ACK accepted. Experimental signed image descriptor,
 full-image cache adapter and loop-mount evidence added, without IPC or
 runtime activation. PRELOAD_PROGRESSIVE remains blocked until block
 verification and lifecycle integration. See SQUASHFS_R01_GHI.md.
+
+### SquashFS R01-J4–J7 — experimental verity/preload lab
+Ubuntu operator J2/J3-A established local and isolated remote dm-verity
+operation. Signed descriptor /2, explicit verity geometry, isolated lab
+mapping and verified range scheduling implemented; 31 targeted tests PASS.
+No new IPC capability or production activation. Durable session integration,
+adaptive runtime scheduling, recovery and physical NG/NE remain HOLD.
+See SQUASHFS_R01_J4_J7.md.
