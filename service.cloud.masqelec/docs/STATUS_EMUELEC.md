@@ -1353,3 +1353,12 @@ and verified volume lifecycle for later reuse by the existing native owner.
 49 targeted tests PASS (7 new); Ubuntu kernel test of extraction pending.
 No new IPC, daemon activation or production deployment. K2–K6 HOLD.
 See SQUASHFS_R01_K1.md.
+
+### SquashFS R01-K2-A — internal session binding / verified mount proof
+K1 Ubuntu PASS (49 tests, warm 512 MiB 1.52 s, cleanup/release PASS).
+K2-A binds a signed descriptor to the existing native selection, trusted
+generation/digest pin and exact session identity, reuses durable reservation
+and shared verified preload, and implements a separate SquashFS mount/bind
+proof. 77 targeted tests PASS in development environment. Existing
+native-tree/1 wire unchanged; backend dispatch and advertised SquashFS
+capability remain HOLD. See SQUASHFS_R01_K2.md.

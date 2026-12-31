@@ -86,3 +86,8 @@ descriptor/profile to the existing native catalogue generation, before
 hooking the volume lifecycle into that worker. Negotiation, IPC progress,
 real multimedia observation, historical cleanup across namespaces and
 device runtime capability remain unresolved. K2–K6 and production HOLD.
+
+## Operator result — 2027-01-01
+K1 Ubuntu PASS: 49 tests, 512 MiB warm verified in 1.52 s, cleanup and
+reservation release PASS, 604 MiB persistent cache, permanent GamingCloud
+active. This qualifies the Ubuntu lab lifecycle, not MASTER/NE or full IPC.

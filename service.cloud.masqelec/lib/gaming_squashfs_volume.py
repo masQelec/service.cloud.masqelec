@@ -30,6 +30,25 @@ class Volume:
         return os.pread(self.fd, count, offset)
 
 
+def preload(leased, size, config, *, cancelled=lambda: False,
+            guard=lambda: None, progress=lambda n: None):
+    """Shared verified preload. Session guard and volume guard both apply."""
+    initial, remaining = dv.plan(size, config)
+
+    def check():
+        guard()
+        leased.guard()
+
+    check()
+    done, complete = dv.prefetch(size, initial, leased.read,
+                                 cancelled=cancelled, guard=check,
+                                 progress=progress)
+    native.require(complete, "SQUASHFS_CANCELLED")
+    check()
+    native.require(not cancelled(), "SQUASHFS_CANCELLED")
+    return done, remaining
+
+
 def require_mount(mount, number, expected=None, *, rows=None):
     rows = mount_rows() if rows is None else rows
     matches = [(a,b) for a,b in rows if a[4] == str(mount)]
@@ -115,10 +134,19 @@ def admitted(raw, native_raw, public, target, remote_root, cache_root, *, budget
     Roots and key are trusted local configuration, never client IPC fields.
     The existing session owner must additionally fence session/generation.
     """
-    native.require(type(budget) is int and budget >= 0 and type(floor) is int and floor >= 0,
-                   "SQUASHFS_STORAGE")
     port = native.authenticate(native_raw, public)
     body = sq.authenticate(raw, port, public)
+    with admitted_body(body, native.sha(raw), target, remote_root, cache_root,
+                       budget=budget, floor=floor) as lease:
+        yield lease
+
+
+@contextmanager
+def admitted_body(body, digest, target, remote_root, cache_root, *, budget, floor):
+    """Internal only: body must have been authenticated by the caller."""
+    native.require(type(budget) is int and budget >= 0 and type(floor) is int and floor >= 0,
+                   "SQUASHFS_STORAGE")
+    native.require(native.valid_hash(digest), "SQUASHFS_DESCRIPTOR_PIN")
     native.require(body["schema"] == sq.VERITY_SCHEMA, "SQUASHFS_VERITY_REQUIRED")
     native.require(target in body["profiles"], "SQUASHFS_TARGET")
     root = Path(remote_root).resolve(strict=True)
@@ -132,7 +160,7 @@ def admitted(raw, native_raw, public, target, remote_root, cache_root, *, budget
     native.require(image.resolve(strict=True) == image and info.st_size == size
                    and stat.S_ISREG(info.st_mode), "SQUASHFS_REMOTE_IMAGE")
     receipt = remote_check(root, image)
-    record = adaptive.reservation_record(uuid.uuid4().hex, native.sha(raw), size,
+    record = adaptive.reservation_record(uuid.uuid4().hex, digest, size,
         budget, floor+body["verity"]["tree_bytes"], str(image))
     with adaptive.reservation(cache, record, free=lambda: shutil.disk_usage(cache).free,
                               absent=absent):

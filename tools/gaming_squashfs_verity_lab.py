@@ -10,7 +10,7 @@ from lib import native_port_manifest as native
 from lib import gaming_squashfs_manifest as sq
 from lib import gaming_squashfs_verity as dv
 from lib import gaming_squashfs_adaptive as adaptive
-from lib.gaming_squashfs_volume import admitted, volume
+from lib.gaming_squashfs_volume import admitted, volume, preload
 
 
 def main():
@@ -55,14 +55,12 @@ def experiment(args, v, size, config, root, image, receipt, cache, record):
                     floor=args.reserve_mib*sq.MIB, cancelled=lambda: cancelled) as leased:
             print("VERIFIED_SQUASHFS_MOUNT=PASS", flush=True)
             before = time.monotonic()
-            initial, remaining = dv.plan(size, config)
             guard = leased.guard
             read = leased.read
             def progress(n, base=0):
                 print(f"VERIFIED_BYTES={base+n} IMAGE_BYTES={size} ELAPSED={time.monotonic()-before:.2f}", flush=True)
-            done, complete = dv.prefetch(size, initial, read, cancelled=lambda: cancelled,
-                                         guard=guard, progress=progress)
-            native.require(complete, "SQUASHFS_CANCELLED")
+            done, remaining = preload(leased, size, config, cancelled=lambda: cancelled,
+                                      progress=progress)
             print("PRELOAD_READY=PASS", flush=True)
             if args.phase == "adaptive":
                 selected = remaining[:args.background_blocks] if args.background_blocks else remaining
