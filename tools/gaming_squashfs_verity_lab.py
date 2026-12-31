@@ -8,13 +8,13 @@ import shutil
 import signal
 import stat
 import subprocess
-import tempfile
 import time
 import uuid
 
 from lib import native_port_manifest as native
 from lib import gaming_squashfs_manifest as sq
 from lib import gaming_squashfs_verity as dv
+from lib import gaming_squashfs_adaptive as adaptive
 from lib.gaming_native_attach import records
 
 
@@ -48,22 +48,55 @@ def remote_check(root, image):
     return a[0], a[2], b[1]
 
 
+def absent(record):
+    """Lab proof only: this CLI and its devices share the host mount namespace."""
+    work = record["work"]
+    if os.path.lexists("/dev/mapper/"+record["mapper"]):
+        return False
+    if any(a[4] == work or a[4].startswith(work+"/") for a, _ in mount_rows()):
+        return False
+    for path in Path("/sys/block").glob("dm-*/dm/name"):
+        try:
+            if path.read_text().strip() == record["mapper"]:
+                return False
+        except FileNotFoundError:
+            continue
+    for path in Path("/sys/block").glob("loop*/loop/backing_file"):
+        try:
+            if path.read_text().rstrip("\n") in (record["image"], work+"/hash.verity"):
+                return False
+        except FileNotFoundError:
+            continue
+    return True
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("descriptor", "native-manifest", "public", "tree", "remote-root", "cache-root"):
         p.add_argument("--"+name, required=True)
     p.add_argument("--target", default="Amlogic-ng.arm")
-    p.add_argument("--phase", choices=("preload", "full"), default="preload")
+    p.add_argument("--phase", choices=("preload", "full", "adaptive"), default="preload")
     p.add_argument("--budget-mib", type=int, default=6144)
     p.add_argument("--reserve-mib", type=int, default=4096)
+    p.add_argument("--lab-activity-file", type=Path,
+                   help="Explicit Ubuntu simulation: IDLE, MEDIA or FOREGROUND")
+    p.add_argument("--background-blocks", type=int, default=0,
+                   help="Bound adaptive lab window; zero means all remaining blocks")
     args = p.parse_args()
+    native.require(0 <= args.background_blocks <= 16384, "SQUASHFS_WINDOW")
+    native.require(args.phase != "adaptive" or args.lab_activity_file is not None,
+                   "SQUASHFS_LAB_ACTIVITY_REQUIRED")
     native.require(os.geteuid() == 0, "SQUASHFS_LAB_ROOT_REQUIRED")
     public = Path(args.public).read_bytes()
     port = native.authenticate(Path(args.native_manifest).read_bytes(), public)
-    body = sq.authenticate(Path(args.descriptor).read_bytes(), port, public)
+    raw = Path(args.descriptor).read_bytes()
+    body = sq.authenticate(raw, port, public)
     native.require(body["schema"] == sq.VERITY_SCHEMA, "SQUASHFS_VERITY_REQUIRED")
     native.require(args.target in body["profiles"], "SQUASHFS_TARGET")
     config = body["profiles"][args.target]
+    native.require(args.phase != "adaptive" or
+                   (config["adaptive"] and config["background_bytes_s"] > 0),
+                   "SQUASHFS_ADAPTIVE_NOT_SIGNED")
     v, size = body["verity"], body["image"]["bytes"]
     root = Path(args.remote_root).resolve(strict=True)
     image = root/body["image"]["path"]
@@ -71,14 +104,21 @@ def main():
                    and stat.S_ISREG(image.stat().st_mode), "SQUASHFS_REMOTE_IMAGE")
     receipt = remote_check(root, image)
     cache = Path(args.cache_root).resolve(strict=True)
-    native.require(dv.admission(size, budget=args.budget_mib*sq.MIB,
-                                free=shutil.disk_usage(cache).free,
-                                reserve=args.reserve_mib*sq.MIB+v["tree_bytes"]),
-                   "USB_REQUIRED")
-    name = "masqelec-j4-"+uuid.uuid4().hex
+    token = uuid.uuid4().hex
+    record = adaptive.reservation_record(token, native.sha(raw), size,
+        args.budget_mib*sq.MIB, args.reserve_mib*sq.MIB+v["tree_bytes"], str(image))
+    with adaptive.reservation(cache, record, free=lambda: shutil.disk_usage(cache).free,
+                              absent=absent):
+        experiment(args, v, size, config, root, image, receipt, cache, record)
+    print("RESERVATION_RELEASED=PASS", flush=True)
+
+
+def experiment(args, v, size, config, root, image, receipt, cache, record):
+    name = record["mapper"]
     device = Path("/dev/mapper")/name
     # Stage only the small authenticated hash tree, never the data image.
-    work = Path(tempfile.mkdtemp(prefix="masqelec-j4-", dir="/run"))
+    work = Path(record["work"])
+    work.mkdir(mode=0o700)
     tree = work/"hash.verity"
     mounted = opened = False
     hash_loop = None
@@ -140,6 +180,28 @@ def main():
                                          guard=guard, progress=progress)
             native.require(complete, "SQUASHFS_CANCELLED")
             print("PRELOAD_READY=PASS", flush=True)
+            if args.phase == "adaptive":
+                selected = remaining[:args.background_blocks] if args.background_blocks else remaining
+                cpu = adaptive.CpuPressure()
+                def observe():
+                    try:
+                        activity = args.lab_activity_file.read_text().strip()
+                    except OSError:
+                        activity = ""
+                    busy, waiting = cpu.sample()
+                    return dict(media_idle=activity in ("IDLE", "FOREGROUND"),
+                                foreground_busy=activity != "IDLE", cpu=busy, iowait=waiting,
+                                adaptive=config["adaptive"])
+                more, complete = adaptive.background(size, selected, read,
+                    cap=config["background_bytes_s"], observe=observe,
+                    cancelled=lambda: cancelled, guard=guard,
+                    progress=lambda n: progress(n, done),
+                    on_state=lambda rate, reason: print(
+                        f"BACKGROUND_STATE={reason} RATE_BYTES_S={rate}", flush=True))
+                native.require(complete, "SQUASHFS_BACKGROUND_INTERRUPTED")
+                print(f"BACKGROUND_WINDOW=PASS VERIFIED_BYTES={done+more}", flush=True)
+                if done+more == size:
+                    print("FULL_VERIFIED=PASS", flush=True)
             if args.phase == "full":
                 native.require(not remaining or config["background_bytes_s"] > 0, "SQUASHFS_BACKGROUND_DISABLED")
                 more, complete = dv.prefetch(size, remaining, read,

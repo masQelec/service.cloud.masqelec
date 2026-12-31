@@ -1335,3 +1335,12 @@ mapping and verified range scheduling implemented; 31 targeted tests PASS.
 No new IPC capability or production activation. Durable session integration,
 adaptive runtime scheduling, recovery and physical NG/NE remain HOLD.
 See SQUASHFS_R01_J4_J7.md.
+
+### SquashFS R01-J8-B — adaptive laboratory
+Ubuntu J8-A: verified 512 MiB cold preload 48.45 s, warm 1.72 s;
+540.5 MiB VFS range metadata persisted. J8-B implements durable per-cache
+reservation, fail-closed residual reconciliation, adaptive single-reader
+background scheduling and testable media/foreground gates. 42 targeted
+tests PASS. Real Ubuntu adaptive test, backend lifecycle integration,
+live multimedia protection, IPC and NG/NE physical qualification remain
+pending. No production activation. See SQUASHFS_R01_J8_B.md.
