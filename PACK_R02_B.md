@@ -37,3 +37,31 @@ MASTER and reconcile it with branch 21. Then run remote and repeated remote
 PACK tests through the same FUSE path, including the problematic scene, audio,
 saves and resource retirement. Do not remove mount/lease/source authentication
 or full signed file hash without an agreed authenticated range-map contract.
+
+## B2 — buffered FUSE for the existing PACK pilot
+The seven files exported from physical MASTER match the G1 source byte for
+byte (the projection still had direct_io=True). Fluid local gameplay is an
+operator observation, not proof of mmap. B2 introduces the actual scoped
+read-only buffered mode only for the existing boot-bound PACK pilot. Ordinary
+ROM and loose native projections retain their existing direct_io policy.
+A successful verified open and running-session fence precede the first page;
+keep_cache retains only immutable authenticated data from the same reservation.
+Kernel readahead up to 1 MiB is split into verifier-sized chunks (128 KiB), with
+exact EOF and final authorization. No writeback or writable shared mapping.
+
+Kernel page cache can answer a read or a mapping without calling Python. It
+cannot promise retroactive revocation of already-delivered bytes. Revocation
+is therefore a lifecycle boundary: existing independent Fence/watchdog posts
+projection fault; NativeOwner status rejects faulted descriptors; the current
+EmuELEC CloudNativeSession polls check_running and stops the game in finally.
+Cleanup retains the existing proof of consumer exit. No separate stop service,
+IPC, or new production grant. This cooperation must be physically exercised
+on the installed consumer, including disconnect and game exit, before release.
+The current GitHub EmuELEC source was read only, not modified.
+
+B2 adds synthetic flags, large read, fault and exit-proof tests and an actual
+kernel mmap regression (read-only shared mapping, write denial) for Ubuntu/NG.
+Current host has no /dev/fuse: physical tests remain pending. The 361 tracked
+addon files match the remote branch base before modifications. The experimental
+ZIP must be installed only on MASTER NG, with Kodi/TVH/mount preservation checks;
+production and clients remain HOLD.

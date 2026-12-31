@@ -164,12 +164,24 @@ class PhysicalPack(unittest.TestCase):
         tree.selection.check=lambda identity: None
         mount=lab.f.root/'mount'
         mount.mkdir(mode=0o700)
-        view=Projection(tree,{})
+        view=Projection(tree,{},scoped_bind=True,kernel_cache=True)
         reader.assert_not_called()
-        script="""import pathlib,sys
+        script="""import pathlib,sys,mmap
 p=pathlib.Path(sys.argv[1])
 assert (p/'gamedata/zero').read_bytes()==b''
 assert (p/'gamedata/start').read_bytes()==b'a'*5
+with (p/'gamedata/middle').open('rb') as f:
+    expected=f.read()
+    with mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as mapped:
+        assert mapped[:]==expected
+    with mmap.mmap(f.fileno(),0,flags=mmap.MAP_SHARED,prot=mmap.PROT_READ) as mapped:
+        assert mapped[:]==expected
+    try:
+        mmap.mmap(f.fileno(),0,flags=mmap.MAP_SHARED,prot=mmap.PROT_WRITE)
+    except (OSError,ValueError):
+        pass
+    else:
+        raise AssertionError('writable mmap permitted')
 with (p/'gamedata/middle').open('rb') as f:
     f.seek(1048571)
     assert f.read(4)==b'b'*4

@@ -455,7 +455,9 @@ def serve(owner, state, ready, document):
                       {"reservation": state["reservation"], "reason": reason})
 
     async def run():
-        view = Projection(adapter, state["native"], scoped_bind=True)
+        view = Projection(adapter, state["native"], scoped_bind=True, kernel_cache=bool(pilot))
+        if pilot:
+            print("MQPACK_KERNEL_CACHE=ACTIVE", file=sys.stderr, flush=True)
         import time
         next_report = time.monotonic() + 5
 

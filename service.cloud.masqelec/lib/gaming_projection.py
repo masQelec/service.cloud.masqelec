@@ -18,6 +18,10 @@ import trio
 
 from .gaming_ranges import VERSION
 
+# Bound kernel readahead even when older FUSE negotiates differing read sizes.
+PACK_READ_CHUNK = 128 * 1024
+PACK_READ_LIMIT = 1024 * 1024
+
 
 class ProjectionIOError(OSError):
     """The consumer was stopped after an unverifiable read."""
@@ -40,10 +44,13 @@ class Entry:
 class Projection(pyfuse3.Operations):
     enable_writeback_cache = False
 
-    def __init__(self, adapter, identity, *, scoped_bind=False):
+    def __init__(self, adapter, identity, *, scoped_bind=False, kernel_cache=False):
         super().__init__()
         self.adapter, self.identity = adapter, dict(identity)
         self.scoped_bind = scoped_bind
+        if kernel_cache and (not scoped_bind or not callable(getattr(adapter, "verify_open", None))):
+            raise ValueError("PACK_KERNEL_CACHE_REQUIRES_VERIFIED_SCOPE")
+        self.kernel_cache = kernel_cache
         root = pyfuse3.ROOT_INODE
         self.entries = {root: Entry(root, root)}
         self.failures = self.reads = self.served = self.elapsed_ns = self.max_ns = 0
@@ -159,6 +166,8 @@ class Projection(pyfuse3.Operations):
             raise pyfuse3.FUSEError(errno.EISDIR)
         if flags & os.O_ACCMODE != os.O_RDONLY:
             raise pyfuse3.FUSEError(errno.EROFS)
+        if self.kernel_cache and self.io_failure.is_set():
+            raise pyfuse3.FUSEError(errno.EIO)
         if hasattr(self.adapter, "verify_open"):
             began = monotonic_ns()
             try:
@@ -172,8 +181,11 @@ class Projection(pyfuse3.Operations):
                 self.io_failure.set()
                 raise pyfuse3.FUSEError(errno.EIO) from None
         result = pyfuse3.FileInfo(fh=inode)
-        result.direct_io = True
-        result.keep_cache = False
+        # A fresh scoped mount belongs to exactly one immutable signed PACK.
+        # Only that pilot can retain verified pages and use read-only mmap.
+        cached = self.kernel_cache and self._node(inode).resource is not None
+        result.direct_io = not cached
+        result.keep_cache = cached
         return result
 
     async def read(self, inode, offset, count):
@@ -186,9 +198,26 @@ class Projection(pyfuse3.Operations):
             return node.data[offset:offset + count]
         start = monotonic_ns()
         try:
-            request = self.adapter.authorized_read(VERSION, **self.identity, resource_id=node.resource,
-                                                   offset=offset, count=count)
-            data = await trio.to_thread.run_sync(request, limiter=self.worker)
+            if self.kernel_cache:
+                # Kernel readahead may request more than the verifier's 128 KiB
+                # bound. Preserve exact offset/EOF and authenticate each chunk.
+                if offset < 0 or not 0 <= count <= PACK_READ_LIMIT or self.io_failure.is_set():
+                    raise OSError(errno.EIO, "Invalid or revoked PACK read")
+                length = min(count, max(0, node.size-offset))
+                parts = []
+                for pos in range(0, length, PACK_READ_CHUNK):
+                    size = min(PACK_READ_CHUNK, length-pos)
+                    request = self.adapter.authorized_read(VERSION, **self.identity,
+                        resource_id=node.resource, offset=offset+pos, count=size)
+                    part = await trio.to_thread.run_sync(request, limiter=self.worker)
+                    if len(part) != size or self.io_failure.is_set():
+                        raise OSError(errno.EIO, "Short or revoked PACK read")
+                    parts.append(part)
+                data = b"".join(parts)
+            else:
+                request = self.adapter.authorized_read(VERSION, **self.identity, resource_id=node.resource,
+                                                       offset=offset, count=count)
+                data = await trio.to_thread.run_sync(request, limiter=self.worker)
             self.adapter.finish_read(VERSION, **self.identity)
             if self.io_failure.is_set():
                 raise OSError(errno.EIO, "Gaming projection faulted")

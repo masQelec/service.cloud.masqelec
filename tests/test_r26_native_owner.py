@@ -68,6 +68,22 @@ class OwnerTests(TestCase):
         self.assertIsNone(q.read_state(self.root,mixed.GAME))
         self.projection.stop.assert_called_once()
 
+    def test_cached_consumer_fault_requires_exit_before_retirement(self):
+        self.call("prepare")
+        self.call("handoff")
+        self.unit=("RUNNING", uuid4().hex)
+        self.call("attach")
+        self.controller.descriptor = Mock(side_effect=mixed.Denied("NATIVE_PROJECTION_UNVERIFIED"))
+        with self.assertRaisesRegex(mixed.Denied,"NATIVE_PROJECTION_UNVERIFIED"):
+            self.call("status")
+        with self.assertRaisesRegex(mixed.Denied,"GAME_EXIT_UNVERIFIED"):
+            self.call("release")
+        self.projection.stop.assert_not_called()
+        self.assertIsNotNone(q.read_state(self.root,mixed.GAME))
+        self.unit=("EXITED",self.unit[1])
+        self.assertEqual(self.call("release")["result"],"RELEASED")
+        self.projection.stop.assert_called_once()
+
     def test_failure_retains_fence_if_cleanup_uncertain(self):
         self.projection.start.side_effect=ValueError("START")
         self.projection.absent.side_effect=[True,False]
