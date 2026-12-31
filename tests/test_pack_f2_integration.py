@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from lib import gaming_pack_pilot as pilot, quiesce as q
 from lib.gaming_pack_source import BlockCache, DiskCache, PackSource, MIB, sha
 from lib.gaming_native_tree import VerifiedTree
@@ -51,10 +51,49 @@ class PackIntegration(unittest.TestCase):
         path=self.root/'disk'/disk.key(0)
         path.write_bytes(b'x'*MIB)
         cache=BlockCache(self.index,reader,budget=MIB,disk=self.disk())
-        with self.assertRaisesRegex(ValueError,'PACK_DISK_HASH'):
+        self.assertEqual(cache.read(0,5),b'a'*5)
+        self.assertFalse(cache.failed)
+        self.assertEqual(reader.call_count,2)
+        self.assertEqual(path.read_bytes(),self.data[:MIB])
+        cache.close()
+
+    def test_disposable_cache_no_fsync_and_fail_closed_offline(self):
+        reader=Mock(side_effect=lambda o,n:self.data[o:o+n])
+        disk=self.disk()
+        cache=BlockCache(self.index,reader,budget=MIB,disk=disk)
+        with patch('lib.gaming_pack_source.os.fsync',side_effect=AssertionError('sync on read path')):
+            self.assertEqual(cache.read(0,5),b'a'*5)
+        cache.close()
+        path=self.root/'disk'/disk.key(0)
+        path.write_bytes(b'bad')
+        reader.side_effect=OSError('offline')
+        cache=BlockCache(self.index,reader,budget=MIB,disk=self.disk())
+        self.addCleanup(cache.close)
+        with self.assertRaisesRegex(OSError,'offline'):
             cache.read(0,5)
         self.assertTrue(cache.failed)
-        cache.close()
+        self.assertFalse(path.exists())
+
+    def test_corrupt_cache_cannot_authorize_corrupt_remote(self):
+        disk=self.disk()
+        disk.put(0,b'x'*MIB)
+        reader=Mock(side_effect=lambda o,n:b'x'*n)
+        cache=BlockCache(self.index,reader,budget=MIB,disk=disk)
+        self.addCleanup(cache.close)
+        with self.assertRaisesRegex(ValueError,'PACK_HASH'):
+            cache.read(0,5)
+        self.assertTrue(cache.failed)
+        self.assertEqual(cache.used,0)
+        self.assertFalse((disk.path/disk.key(0)).exists())
+
+    def test_empty_block_recovered_after_interrupted_write(self):
+        disk=self.disk()
+        path=self.root/'disk'/disk.key(0)
+        path.touch(mode=0o600)
+        disk.close()
+        replacement=self.disk()
+        self.assertFalse(path.exists())
+        self.assertIsNone(replacement.get(0,self.index['block_sha256'][0],MIB))
 
     def test_global_disk_limit_and_lock(self):
         disk=self.disk()

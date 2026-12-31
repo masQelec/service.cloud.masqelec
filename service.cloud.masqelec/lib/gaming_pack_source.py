@@ -59,7 +59,11 @@ class DiskCache:
                 if re.fullmatch(r'\.part-[A-Za-z0-9_]+', p.name):
                     p.unlink()
                     continue
-                require(KEY.fullmatch(p.name) and 0 < info.st_size <= MIB, 'PACK_CACHE_ENTRY')
+                require(KEY.fullmatch(p.name), 'PACK_CACHE_ENTRY')
+                if not 0 < info.st_size <= MIB:
+                    # A power cut can leave an incomplete disposable block.
+                    p.unlink()
+                    continue
                 self.rows[p.name] = (info.st_mtime_ns, info.st_size)
             self.rows = OrderedDict(sorted(self.rows.items(), key=lambda item:item[1][0]))
             self.used = sum(v[1] for v in self.rows.values())
@@ -88,7 +92,12 @@ class DiskCache:
             return None
         with os.fdopen(private_file(self.path/key), 'rb') as stream:
             raw = stream.read(MIB+1)
-        require(len(raw)==length and sha(raw)==expected, 'PACK_DISK_HASH')
+        if len(raw)!=length or sha(raw)!=expected:
+            # Never serve damaged bytes. An authenticated remote fetch, not the
+            # damaged cache, is the only permitted recovery.
+            (self.path/key).unlink()
+            self.used-=self.rows.pop(key)[1]
+            return None
         os.utime(self.path/key, None, follow_symlinks=False)
         self.rows.move_to_end(key)
         return raw
@@ -104,14 +113,11 @@ class DiskCache:
         try:
             with os.fdopen(fd,'wb') as stream:
                 stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+                # This is a disposable content cache, not a transaction journal.
+                # Close flushes Python's buffer before atomic publication. Every
+                # subsequent disk hit is authenticated again against the index;
+                # no synchronous device flush is needed on the game read path.
             os.replace(tmp,self.path/key)
-            directory = os.open(self.path, os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -132,7 +138,7 @@ class BlockCache:
         self.disk=disk
         self.progress=progress or (lambda:None)
         self.pool=ThreadPoolExecutor(max_workers=workers) if workers==2 else None
-        self.metrics=dict(ram_hits=0,disk_hits=0,remote_ranges=0,remote_bytes=0,peak_ram_bytes=0,elapsed_ns=0)
+        self.metrics=dict(ram_hits=0,disk_hits=0,remote_ranges=0,remote_bytes=0,peak_ram_bytes=0,elapsed_ns=0,block_hash_ns=0,disk_write_ns=0,disk_read_ns=0)
 
     def close(self):
         if self.pool:
@@ -165,16 +171,22 @@ class BlockCache:
             require(all(len(p)==n for p,(_,n) in zip(parts,spans)), 'PACK_SHORT')
             # Verify every block before making any bytes visible.
             verified=[]
+            hash_start=time.monotonic_ns()
             for raw in parts:
                 for i in range(0,len(raw),MIB):
                     part=raw[i:i+MIB]
                     k=block+len(verified)
                     require(sha(part)==self.index['block_sha256'][k],'PACK_HASH')
                     verified.append((k,part))
+            self.metrics['block_hash_ns']+=time.monotonic_ns()-hash_start
             self.progress()
             for k,part in verified:
                 if self.disk:
-                    self.disk.put(k,part)
+                    started=time.monotonic_ns()
+                    try:
+                        self.disk.put(k,part)
+                    finally:
+                        self.metrics['disk_write_ns']+=time.monotonic_ns()-started
                 self.insert(k,part)
                 self.progress()
         finally:
@@ -194,7 +206,13 @@ class BlockCache:
         if block in self.blocks:
             self.metrics['ram_hits']+=1
         else:
-            part=self.disk.get(block,self.index['block_sha256'][block],self.length(block)) if self.disk else None
+            part=None
+            if self.disk:
+                started=time.monotonic_ns()
+                try:
+                    part=self.disk.get(block,self.index['block_sha256'][block],self.length(block))
+                finally:
+                    self.metrics['disk_read_ns']+=time.monotonic_ns()-started
             if part is not None:
                 self.metrics['disk_hits']+=1
                 self.insert(block,part)
