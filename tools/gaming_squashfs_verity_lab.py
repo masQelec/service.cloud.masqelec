@@ -81,6 +81,7 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="masqelec-j4-", dir="/run"))
     tree = work/"hash.verity"
     mounted = opened = False
+    hash_loop = None
     print(f"LAB_WORK={work} MAPPER={name}", flush=True)
     cancelled = False
     def stop(*_):
@@ -100,8 +101,14 @@ def main():
         dv.tree_check(tree, v)
         if cancelled:
             raise InterruptedError("CANCELLED")
+        hash_loop = run("losetup", "--find", "--show", "--read-only", str(tree))
+        native.require(re.fullmatch(r"/dev/loop[0-9]+", hash_loop), "SQUASHFS_HASH_LOOP")
+        info = os.stat(hash_loop)
+        hash_number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+        native.require(stat.S_ISBLK(info.st_mode) and readonly(hash_number)
+                       and backing(hash_number) == str(tree), "SQUASHFS_HASH_LOOP")
         subprocess.run(["veritysetup", *dv.options(v), "open", str(image), name,
-                        str(tree), v["root_hash"]], check=True)
+                        hash_loop, v["root_hash"]], check=True)
         opened = True
         table = run("dmsetup", "table", "--showkeys", name)
         dv.table_check(table, v, image, tree, backing, readonly)
@@ -150,6 +157,10 @@ def main():
         if opened:
             subprocess.run(["veritysetup", "close", name], check=True)
         native.require(not device.exists(), "SQUASHFS_MAPPER_RESIDUAL")
+        if hash_loop is not None:
+            native.require(backing(hash_number) == str(tree) and readonly(hash_number),
+                           "SQUASHFS_HASH_LOOP_CHANGED")
+            subprocess.run(["losetup", "--detach", hash_loop], check=True)
         shutil.rmtree(work)
         print("LAB_CLEANUP=PASS", flush=True)
 
