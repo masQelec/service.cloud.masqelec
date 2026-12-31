@@ -223,7 +223,7 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
                     used[p]+=1
                     print(f"REPAIR={gid} PROVIDER={p} CALL={used[p]}",flush=True)
                     try:
-                        add,raw_objects,evidence=lb.retrieve(index,row,path,remaining,query=query)
+                        add,raw_objects,evidence=lb.retrieve(index,row,path,remaining,query=query,game_id=gid)
                     except (ValueError,OSError,sqlite3.Error):
                         stopped.add(p)
                         attempts.append({"game":gid,"provider":p,"status":"PROVIDER_ERROR_STOPPED"})

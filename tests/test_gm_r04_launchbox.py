@@ -56,6 +56,43 @@ class IndexTests(TestCase):
             self.assertEqual(lb.match(db,"gba","New title","roms/gba/A.gba","gameid=2")[1],"IDENTITY_REVIEW")
             self.assertEqual(lb.match(db,"gba","New title","roms/gba/A.gba","gameid=1"),({"1"},"MATCH"))
 
+    def test_reviewed_match_binds_archive_rom_platform_and_revision(self):
+        path=self.index/"reviewed-matches.json"
+        rev="a"*64
+        row={"path":"roms/gba/A.gba","platform":"gba","resource_revision":rev,
+             "database_id":"1","source_title":"New title","reviewed":True}
+        doc={"schema":1,"archive_sha256":lb.digest_file(self.archive),"matches":{"gc-test":row}}
+        def save():
+            path.write_text(json.dumps(doc));path.chmod(0o600)
+        save()
+        with closing(lb.open_index()) as db:
+            args={"game_id":"gc-test","resource_revision":rev}
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/A.gba",**args),({"1"},"REVIEWED_MATCH"))
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/B.gba",**args)[1],"IDENTITY_REVIEW")
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/A.gba",game_id="gc-test",resource_revision="b"*64)[1],"IDENTITY_REVIEW")
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/A.gba","gameid=2",**args)[1],"IDENTITY_REVIEW")
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/A.gba",game_id="gc-other",resource_revision=rev),({"1"},"MATCH"))
+            row["database_id"]="3"
+            save()
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/A.gba",**args)[1],"IDENTITY_REVIEW")
+            row["database_id"]="1"
+            doc["archive_sha256"]="0"*64
+            save()
+            self.assertEqual(lb.match(db,"gba","Spanish title","roms/gba/A.gba",**args)[1],"IDENTITY_REVIEW")
+
+    def test_register_explicit_same_platform_and_preserve_existing(self):
+        lib=SimpleNamespace(stage=self.root, resolver={"gc-example":"roms/gba/A.gba"},
+                            games={"gc-example":{"platform":"gba","resource_revision":"a"*64}})
+        with self.assertRaisesRegex(ValueError,"PLATFORM_MISMATCH"):
+            lb.register_reviewed(lib,[("gc-example","3")])
+        self.assertFalse((self.index/"reviewed-matches.json").exists())
+        registered=lb.register_reviewed(lib,[("gc-example","1")])
+        self.assertEqual(registered["gc-example"]["source_title"],"New title")
+        with self.assertRaisesRegex(ValueError,"ALREADY_EXISTS"):
+            lb.register_reviewed(lib,[("gc-example","2")])
+        with closing(lb.open_index()) as db:
+            self.assertEqual(lb.match(db,"gba","Different title","roms/gba/A.gba",game_id="gc-example",resource_revision="a"*64),({"1"},"REVIEWED_MATCH"))
+
     def test_bad_archive_and_unsafe_filename(self):
         with self.assertRaisesRegex(ValueError,"ARCHIVE_HASH"):
             lb.build_index(self.archive,"0"*64,self.index)

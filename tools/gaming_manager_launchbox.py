@@ -20,7 +20,7 @@ import zipfile
 from PIL import Image, ImageOps
 from lib import gaming_catalog as c, gaming_navigation as nav
 from lib.gaming_catalog_runtime import read_handoff
-from gaming_import_transfer import private_dir, lock
+from gaming_import_transfer import private_dir, lock, record
 
 PLATFORMS = {
     "gba": ("Nintendo Game Boy Advance",), "gbc": ("Nintendo Game Boy Color",),
@@ -171,9 +171,39 @@ def archive_sha(db):
     return rows[0][1]
 
 
-def match(db, platform, title, path, query=None):
+def reviewed_match(db, game_id, resource_revision, platform, path):
+    config=location()/"reviewed-matches.json"
+    if not game_id or not (config.exists() or config.is_symlink()):
+        return None
+    private_file(config)
+    doc=c.decode(read_handoff(config.parent,config.name,256*1024))
+    if (not isinstance(doc,dict) or set(doc)!={"schema","archive_sha256","matches"}
+            or type(doc["schema"]) is not int or doc["schema"]!=1 or not isinstance(doc["matches"],dict)):
+        raise ValueError("LAUNCHBOX_REVIEW_SCHEMA")
+    row=doc["matches"].get(game_id)
+    if row is None: return None
+    if (not isinstance(row,dict) or set(row)!={"path","platform","resource_revision","database_id","source_title","reviewed"}
+            or row["reviewed"] is not True or doc["archive_sha256"]!=archive_sha(db)
+            or (row["path"],row["platform"],row["resource_revision"])!=(path,platform,resource_revision)
+            or not isinstance(resource_revision,str) or not c.SHA.fullmatch(resource_revision)
+            or not isinstance(row["database_id"],str)
+            or not re.fullmatch(r"[1-9][0-9]{0,11}",row["database_id"])):
+        return set(),"IDENTITY_REVIEW"
+    actual=db.execute("SELECT platform,name FROM games WHERE id=?",(row["database_id"],)).fetchone()
+    if not actual or actual[0] not in PLATFORMS.get(platform,()) or actual[1]!=row["source_title"]:
+        return set(),"IDENTITY_REVIEW"
+    return {row["database_id"]},"REVIEWED_MATCH"
+
+
+def match(db, platform, title, path, query=None, *, game_id=None, resource_revision=None):
     platforms=PLATFORMS.get(platform,())
     if not platforms: return set(), "UNSUPPORTED_PLATFORM"
+    reviewed=reviewed_match(db,game_id,resource_revision,platform,path)
+    if reviewed is not None:
+        ids,status=reviewed
+        if query and (status!="REVIEWED_MATCH" or query!="gameid="+next(iter(ids))):
+            return ids,"IDENTITY_REVIEW"
+        return reviewed
     placeholders=",".join("?" for _ in platforms)
     def candidates(name, mode):
         value=(exact if mode=="exact" else canonical)(name)
@@ -249,12 +279,13 @@ def translation(gid, overview):
     return row["text"]
 
 
-def retrieve(db, row, path, remaining, query=None, download=fetch_image):
-    choices,status=match(db,row["platform"],row["title"],path,query)
+def retrieve(db, row, path, remaining, query=None, download=fetch_image, *, game_id=None):
+    choices,status=match(db,row["platform"],row["title"],path,query,game_id=game_id,resource_revision=row.get("resource_revision"))
     evidence={"status":status,"database_ids":sorted(choices),"archive_sha256":archive_sha(db)}
     patch={"metadata":{},"images":{}}
     objects={}
-    if status!="MATCH": return patch,objects,evidence
+    if status not in {"MATCH","REVIEWED_MATCH"}: return patch,objects,evidence
+    evidence["identity_reviewed"]=status=="REVIEWED_MATCH"
     gid=next(iter(choices))
     name,overview=db.execute("SELECT name,overview FROM games WHERE id=?",(gid,)).fetchone()
     evidence.update({"database_id":gid,"source_title":name,"media":{},"image_requests":0})
@@ -280,12 +311,51 @@ def retrieve(db, row, path, remaining, query=None, download=fetch_image):
     return patch,objects,evidence
 
 
+def register_reviewed(lib,pairs):
+    """Persist only explicit, same-platform mappings for exact current ROM revisions."""
+    if not lib.stage or not pairs: raise ValueError("LAUNCHBOX_REVIEW_SELECTION_REQUIRED")
+    target=private_dir(location())
+    with lock(target),closing(open_index()) as db:
+        sha=archive_sha(db)
+        path=target/"reviewed-matches.json"
+        doc={"schema":1,"archive_sha256":sha,"matches":{}}
+        if path.exists() or path.is_symlink():
+            private_file(path)
+            doc=c.decode(read_handoff(target,path.name,256*1024))
+            if (not isinstance(doc,dict) or set(doc)!={"schema","archive_sha256","matches"}
+                    or type(doc["schema"]) is not int or doc["schema"]!=1
+                    or doc["archive_sha256"]!=sha or not isinstance(doc["matches"],dict)):
+                raise ValueError("LAUNCHBOX_REVIEW_INDEX_CHANGED")
+        for gid,id_ in pairs:
+            if gid not in lib.resolver or not re.fullmatch(r"[1-9][0-9]{0,11}",id_):
+                raise ValueError("LAUNCHBOX_REVIEW_SELECTION_INVALID")
+            row=lib.games[gid]
+            platform,revision=row["platform"],row["resource_revision"]
+            rom=lib.resolver[gid]
+            if not rom.startswith("roms/"+platform+"/") or not c.SHA.fullmatch(revision):
+                raise ValueError("LAUNCHBOX_REVIEW_ROM_REQUIRED")
+            actual=db.execute("SELECT platform,name FROM games WHERE id=?",(id_,)).fetchone()
+            if not actual or actual[0] not in PLATFORMS.get(platform,()):
+                raise ValueError("LAUNCHBOX_REVIEW_PLATFORM_MISMATCH")
+            entry={"path":rom,"platform":platform,"resource_revision":revision,
+                   "database_id":id_,"source_title":actual[1],"reviewed":True}
+            if gid in doc["matches"] and doc["matches"][gid]!=entry:
+                raise ValueError("LAUNCHBOX_REVIEW_ALREADY_EXISTS")
+            doc["matches"][gid]=entry
+        record(target,doc,path.name)
+    return {gid:doc["matches"][gid] for gid,_ in pairs}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive",type=Path)
     parser.add_argument("--sha256")
     parser.add_argument("--state",type=Path)
+    parser.add_argument("--reviewed-match",action="append",default=[])
+    parser.add_argument("--authorize-reviewed-matches",action="store_true")
     a=parser.parse_args()
+    if a.reviewed_match and (not a.state or not a.authorize_reviewed_matches):
+        parser.error("Reviewed equivalences require --state and explicit authorization")
     if a.archive:
         print("LAUNCHBOX_INDEX_GAMES="+str(build_index(a.archive,a.sha256 or "")))
     if a.state:
@@ -294,12 +364,17 @@ def main():
         from gaming_manager_repair import plan
         doc=read(a.state)
         lib=Library.load(doc["dist"],doc["ref"],doc["public-key"],doc["stage"],doc["database"])
+        if a.reviewed_match:
+            pairs=[tuple(value.split("=",1)) for value in a.reviewed_match]
+            if any(len(pair)!=2 for pair in pairs) or len({pair[0] for pair in pairs})!=len(pairs):
+                parser.error("Expected unique gc-id=DatabaseID pairs")
+            register_reviewed(lib,pairs)
         result=[]
         with closing(open_index()) as db:
             for r in plan(lib):
-                ids,status=match(db,r["platform"],r["title"],lib.resolver[r["game"]])
+                ids,status=match(db,r["platform"],r["title"],lib.resolver[r["game"]],game_id=r["game"],resource_revision=lib.games[r["game"]]["resource_revision"])
                 entry={**r,"database_ids":sorted(ids),"status":status}
-                if status=="MATCH":
+                if status in {"MATCH","REVIEWED_MATCH"}:
                     gid=next(iter(ids))
                     image_types={v[0] for v in db.execute("SELECT DISTINCT role FROM media WHERE id=? AND file<>''",(gid,))}
                     entry["recoverable"]=[role for role,kind in ROLES.items() if role in r["missing"] and kind in image_types]
