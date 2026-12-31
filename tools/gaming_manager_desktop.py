@@ -716,7 +716,8 @@ class App:
         if not limit: return
         query=None
         if choice!="auto" and len(selected)==1:
-            query=simpledialog.askstring("Búsqueda opcional","Introduce un título/consulta o deja vacío para buscar por ROM.",
+            query=simpledialog.askstring("Búsqueda opcional",
+                                          "ID de LaunchBox (gameid=123) o vacío para buscar por ROM." if choice=="launchbox" else "Introduce un título/consulta o deja vacío para buscar por ROM.",
                                           initialvalue="",parent=self.root)
             if query is None: return
         if messagebox.askyesno("Completar fichas","¿Autorizar consultas reales? Solo se añadirán datos ausentes a un candidato sin firma. Se revisará antes de activarlo.",parent=self.root):

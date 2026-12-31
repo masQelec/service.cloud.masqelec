@@ -5,6 +5,10 @@ active workspace; the normal GUI review/CAS explicitly adopts the candidate.
 """
 import argparse
 from collections import Counter
+from contextlib import ExitStack, closing
+import sqlite3
+import time
+import gaming_manager_launchbox as lb
 import json
 import os
 from pathlib import Path
@@ -24,7 +28,7 @@ from gaming_ubuntu_stage import write_file
 from gaming_manager_operations import WORKER_FILES, require, pinned_public_for
 from gaming_manager_editorial_db import worker_base, exclusive_file
 
-PROVIDERS = ("screenscraper", "thegamesdb", "mobygames", "igdb", "openretro")
+PROVIDERS = ("launchbox", "screenscraper", "thegamesdb", "mobygames", "igdb", "openretro")
 ADAPTER = "prepare-skyscraper-provider-editorial.py"
 ADAPTER_SHA = "47d9fd2c5a45ecce7c8003e416510320e97b7bf24527d222f0823c67f3a30b86"
 EXCLUDED = frozenset({"ports","gc","wii","3ds","ps2","n64dd","naomi2"})
@@ -53,6 +57,8 @@ def policy(path):
 
 
 def credential_ready(config,name):
+    if name=="launchbox":
+        return lb.ready()
     # Never use another provider's credentials. Read only the provider section.
     info=Path(config).lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600,
@@ -146,7 +152,7 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
         from gaming_manager_selected import query_value
         query=query_value(query)
         require(not any(ch in query for ch in (chr(34),chr(92),";")),"SCRAPE_QUERY_INVALID")
-        require("=" not in query or provider=="screenscraper","SCRAPE_QUERY_PROVIDER_ID_UNSUPPORTED")
+        require("=" not in query or provider in {"screenscraper","launchbox"},"SCRAPE_QUERY_PROVIDER_ID_UNSUPPORTED")
     base=worker_base(database)
     worker=Path(worker).resolve(strict=True)
     require(worker.name=="gamingcloud-worker.py","WORKER_PATH")
@@ -159,23 +165,25 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
     require_stable_mount(binding)
     safe_output(output,(binding.mount,base,lib.stage,lib.baseline.repo,worker.parent))
     private_dir(output)
-    tools=private_dir(output/"worker-tools")
-    for name,digest in {**WORKER_FILES,ADAPTER:ADAPTER_SHA}.items():
-        raw=read_handoff(worker.parent,name,1024**2)
-        require(c.digest(raw)==digest,"WORKER_SOURCE_PIN")
-        write_file(tools,name,raw)
-    w=runpy.run_path(str(tools/worker.name))
-    require(set(w["EXCLUDED"])==EXCLUDED,"PROVIDER_PLATFORM_POLICY_CHANGED")
-    binary=Path("/usr/local/bin/Skyscraper")
-    require(w["file_sha"](binary)==w["BINARY_SHA"],"SCRAPER_BINARY_PIN")
-    w["inspect_config"](config)
     ready={p:credential_ready(config,p) for p in order}
     require(any(ready.values()),"PROVIDER_CREDENTIALS_MISSING")
-    adapter=w["module"](tools/ADAPTER,"gm_r02_adapter")
-    exporter=Path.home()/"GitHub/EmuELEC-Addon/tools/prepare-retrobat-editorial.py"
-    require(exporter.is_file(),"C13_EXPORTER_MISSING")
-    helptext=subprocess.run([str(binary),"--help"],capture_output=True,check=True,timeout=30).stdout.decode(errors="replace")
-    require("--query" in helptext,"SCRAPER_QUERY_UNSUPPORTED")
+    w=None
+    if any(ready[p] for p in order if p!="launchbox"):
+        tools=private_dir(output/"worker-tools")
+        for name,digest in {**WORKER_FILES,ADAPTER:ADAPTER_SHA}.items():
+            raw=read_handoff(worker.parent,name,1024**2)
+            require(c.digest(raw)==digest,"WORKER_SOURCE_PIN")
+            write_file(tools,name,raw)
+        w=runpy.run_path(str(tools/worker.name))
+        require(set(w["EXCLUDED"])==EXCLUDED,"PROVIDER_PLATFORM_POLICY_CHANGED")
+        binary=Path("/usr/local/bin/Skyscraper")
+        require(w["file_sha"](binary)==w["BINARY_SHA"],"SCRAPER_BINARY_PIN")
+        w["inspect_config"](config)
+        adapter=w["module"](tools/ADAPTER,"gm_r02_adapter")
+        exporter=Path.home()/"GitHub/EmuELEC-Addon/tools/prepare-retrobat-editorial.py"
+        require(exporter.is_file(),"C13_EXPORTER_MISSING")
+        helptext=subprocess.run([str(binary),"--help"],capture_output=True,check=True,timeout=30).stdout.decode(errors="replace")
+        require("--query" in helptext,"SCRAPER_QUERY_UNSUPPORTED")
     mapping=c.decode(read_handoff(lib.stage,"mapping.json",32*1024**2))
     wanted={g:(p,lib.games[g]["resource_revision"]) for g,p in lib.resolver.items()}
     require(mapping["games"]=={p:{"gc_id":g,"resource_revision":rev} for g,(p,rev) in wanted.items()},"MAPPING_CHANGED")
@@ -187,7 +195,8 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
     objects={}
     attempts=[]
     private_dir(STATE)
-    with lock(STATE), exclusive_file(base/"state/worker.lock") as worker_fd:
+    with lock(STATE), exclusive_file(base/"state/worker.lock") as worker_fd, ExitStack() as stack:
+        index=stack.enter_context(closing(lb.open_index())) if ready.get("launchbox") else None
         fds=(*lease_fds(),worker_fd)
         def scanner():
             require_stable_mount(binding)
@@ -198,8 +207,8 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
         for gid in selected:
             row=lib.games[gid]
             path,rev=wanted[gid]
-            before=w["revision"](root,path)
-            require(before[0]==rev,"RESOURCE_CHANGED")
+            before=w["revision"](root,path) if w else None
+            if w: require(before[0]==rev,"RESOURCE_CHANGED")
             patch={"metadata":{},"images":{}}
             origins[gid]={}
             for p in order:
@@ -209,6 +218,32 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
                 if not remaining:
                     break
                 require_stable_mount(binding)
+                if p=="launchbox":
+                    if used[p]: time.sleep(1)
+                    used[p]+=1
+                    print(f"REPAIR={gid} PROVIDER={p} CALL={used[p]}",flush=True)
+                    try:
+                        add,raw_objects,evidence=lb.retrieve(index,row,path,remaining,query=query)
+                    except (ValueError,OSError,sqlite3.Error):
+                        stopped.add(p)
+                        attempts.append({"game":gid,"provider":p,"status":"PROVIDER_ERROR_STOPPED"})
+                        continue
+                    require_stable_mount(binding)
+                    for field in list(add["metadata"])+list(add["images"]):
+                        origins[gid][field]=p
+                    for image in add["images"].values():
+                        key=c.media_path(image)
+                        raw=c.check_media(raw_objects[key],image)
+                        if key not in objects:
+                            write_file(output/"objects",key,raw)
+                            objects[key]=image
+                        else:
+                            require(objects[key]==image,"MEDIA_DESCRIPTOR_CONFLICT")
+                    patch["metadata"].update(add["metadata"])
+                    patch["images"].update(add["images"])
+                    attempts.append({"game":gid,"provider":p,**evidence,
+                                     "fields":sorted(list(add["metadata"])+list(add["images"]))})
+                    continue
                 require(w["revision"](root,path)==before,"RESOURCE_CHANGED")
                 work=private_dir(private_dir(output/gid)/p)
                 cache,gamelists,media=(private_dir(work/d) for d in ("cache","gamelists","media"))
