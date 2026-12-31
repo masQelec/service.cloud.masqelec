@@ -13,19 +13,16 @@ import tempfile
 from tkinter import simpledialog
 from lib import gaming_catalog as c
 from lib.gaming_catalog_runtime import read_handoff
-from gaming_manager_operations import image_data, edited_row
+from gaming_manager_operations import image_data
+from gaming_manager_ui import (parse_editor_fields, gnome_dark, palette, native_picker,
+                               provider_choices)
 import gaming_manager_workspace as workspace
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, messagebox
 
 from gaming_manager_desktop_model import (Library, Jobs, STATUS, TASKS, batch_dirs,
                                           import_review)
 
-BG = "#111923"
-PANEL = "#1b2735"
-EDGE = "#304052"
-FG = "#e9f0f8"
-MUTED = "#a3b4c8"
-ACCENT = "#52d4b8"
+BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT = palette(False)
 PAGE = 250
 PLATFORMS = {"gba":"Game Boy Advance","gb":"Game Boy","gbc":"Game Boy Color",
  "nes":"Nintendo NES","snes":"Super Nintendo","n64":"Nintendo 64","nds":"Nintendo DS",
@@ -70,6 +67,8 @@ def options():
 
 class App:
     def __init__(self, root, args):
+        global BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT
+        BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT = palette(gnome_dark())
         self.root, self.args = root, args
         if getattr(args,"persistent",False):
             from gaming_manager_queue import PersistentJobs
@@ -104,17 +103,15 @@ class App:
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.style()
-        header = tk.Frame(root, bg=BG, padx=24, pady=18)
+        header = tk.Frame(root, bg=BG, padx=20, pady=12)
         header.pack(fill="x")
         brand = tk.Frame(header, bg=BG)
         brand.pack(side="left")
-        tk.Label(brand, text="masQelec  /  Gaming Manager", fg=FG, bg=BG,
+        tk.Label(brand, text="Gaming Manager", fg=FG, bg=BG,
                  font=("Sans", 15 if self.compact else 21, "bold")).pack(anchor="w")
         self.subtitle = tk.StringVar(value="Cargando biblioteca…")
         tk.Label(brand, textvariable=self.subtitle, fg=MUTED, bg=BG,
                  font=("Sans", 10)).pack(anchor="w", pady=(5, 0))
-        if not self.compact: tk.Label(header, text="OPERACIONES CONTROLADAS", bg="#234943", fg=ACCENT,
-                 font=("Sans", 10, "bold"), padx=15, pady=8).pack(side="right")
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(fill="both", expand=True, padx=20, pady=(0, 12))
         self.library_tab = self.tab("Biblioteca")
@@ -147,19 +144,19 @@ class App:
         s.configure("TButton", background=PANEL, foreground=FG, padding=(10, 7), borderwidth=1)
         s.map("TButton", background=[("active", EDGE), ("disabled", BG)],
               foreground=[("disabled", MUTED)])
-        s.configure("Accent.TButton", background=ACCENT, foreground="#102721", font=("Sans", 10, "bold"))
-        s.map("Accent.TButton", background=[("active", "#80e6d0"), ("disabled", EDGE)])
+        s.configure("Accent.TButton", background=ACCENT, foreground="#ffffff", font=("Sans", 10, "bold"))
+        s.map("Accent.TButton", background=[("active", "#a83c16"), ("disabled", EDGE)])
         s.configure("TEntry", fieldbackground=PANEL, foreground=FG, insertcolor=FG, padding=6)
         s.configure("TCombobox", fieldbackground=PANEL, foreground=FG, arrowcolor=FG, padding=6)
         s.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", FG)])
         s.configure("TCheckbutton", background=BG, foreground=FG)
         s.configure("TNotebook", background=BG, borderwidth=0)
-        s.configure("TNotebook.Tab", padding=(8 if self.compact else 20, 10), background=PANEL, foreground=MUTED)
-        s.map("TNotebook.Tab", background=[("selected", EDGE)], foreground=[("selected", FG)])
+        s.configure("TNotebook.Tab", padding=(8 if self.compact else 20, 8), background=BG, foreground=MUTED)
+        s.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", FG)])
         s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG,
                     rowheight=27, borderwidth=0)
         s.configure("Treeview.Heading", background=EDGE, foreground=FG, padding=6)
-        s.map("Treeview", background=[("selected", "#246c62")], foreground=[("selected", FG)])
+        s.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", FG)])
         s.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=EDGE)
 
     def tab(self, label):
@@ -182,8 +179,7 @@ class App:
         return row
 
     def browse(self, var, mode):
-        dialog = filedialog.askdirectory if mode == "dir" else filedialog.askopenfilename
-        value = dialog(parent=self.root)
+        value = native_picker(directory=mode == "dir",parent=self.root)
         if value:
             var.set(value)
 
@@ -261,7 +257,7 @@ class App:
         self.description.pack(fill="both", expand=True)
         self.description.configure(state="disabled")
         ttk.Button(right, text="Editar ficha…", command=self.edit_game).pack(anchor="w", pady=(8,0))
-        ttk.Button(right, text="Buscar ficha por título…", command=self.scrape_one).pack(anchor="w", pady=(5,0))
+        ttk.Button(right, text="Buscar ficha (ScreenScraper)…", command=self.scrape_one).pack(anchor="w", pady=(5,0))
         ttk.Button(right, text="Completar datos ausentes…", command=self.scrape_repair).pack(anchor="w", pady=(5,0))
         ttk.Button(right, text="Plan de retirada…", command=self.withdraw_plan).pack(anchor="w", pady=(5,0))
         ttk.Button(right, text="Preparar manifiestos seleccionados…",
@@ -491,10 +487,10 @@ class App:
         try:
             if self.pending_load is not None:
                 raise ValueError("Espera a que se valide la biblioteca activa.")
-            self.jobs.submit(action, fields)
+            jid = self.jobs.submit(action, fields)
             self.refresh_jobs()
             self.notebook.select(self.tasks_tab)
-            return True
+            return jid
         except (OSError, ValueError, KeyError) as exc:
             messagebox.showerror("Tarea bloqueada", str(exc), parent=self.root)
             return False
@@ -517,16 +513,16 @@ class App:
         if self.library is None or self.workspace is None:
             messagebox.showinfo("Firma nativa","Carga primero la biblioteca activa.",parent=self.root)
             return
-        inventory=filedialog.askopenfilename(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],initialdir=str(Path.home()/"Downloads"),parent=self.root)
+        inventory=native_picker(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],initialdir=str(Path.home()/"Downloads"),parent=self.root)
         if not inventory: return
-        key=filedialog.askopenfilename(title="Clave existente navigation-signing.pem",initialdir=str(Path.home()/".config/masqelec/gaming-producer"),parent=self.root)
+        key=native_picker(title="Clave existente navigation-signing.pem",initialdir=str(Path.home()/".config/masqelec/gaming-producer"),parent=self.root)
         if key and simpledialog.askstring("Firma nativa","Firmar el catálogo activo y SMG en un candidato Git local. No se publicará ni cambiará la biblioteca activa. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
             self.submit("native-release",{**self.base_fields(),"inventory":inventory,"signing-key":key,
                        "state":self.jobs.state,"stage":self.library.stage or "",
                        "generation":self.library.manifest["generation"],"approved":True})
 
     def native_draft(self):
-        path=filedialog.askopenfilename(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
+        path=native_picker(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
         if path:
             self.submit("native-draft",{"inventory":path})
 
@@ -534,19 +530,19 @@ class App:
         if self.library is None or self.library.stage is not None:
             messagebox.showinfo("Firma nativa","Selecciona primero una base autenticada sin candidato editorial pendiente.",parent=self.root)
             return
-        inventory=filedialog.askopenfilename(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
+        inventory=native_picker(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
         if not inventory: return
-        key=filedialog.askopenfilename(title="Clave privada existente",parent=self.root)
+        key=native_picker(title="Clave privada existente",parent=self.root)
         if key and simpledialog.askstring("Firma nativa","Candidato Git local; sin publicar ni habilitar juego. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
             self.submit("native-seal",{**self.base_fields(),"inventory":inventory,"signing-key":key,"approved":True})
 
     def plan_port(self):
-        path=filedialog.askdirectory(title="Carpeta con ports/ y ports_scripts/",parent=self.root)
+        path=native_picker(directory=True,title="Carpeta con ports/ y ports_scripts/",parent=self.root)
         if path:
             self.source.set(path); self.import_platform.set("ports"); self.plan()
 
     def open_plan(self):
-        path = filedialog.askdirectory(parent=self.root)
+        path = native_picker(directory=True,parent=self.root)
         if path:
             self.load_plan(Path(path))
 
@@ -629,19 +625,22 @@ class App:
         gid=selected[0]; row=self.library.games[gid]
         if row.get("format") == "native":
             messagebox.showinfo("Editor", "La ficha nativa está vinculada al manifiesto firmado.", parent=self.root); return
+        if any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):
+            messagebox.showinfo("Editor","Espera a que termine la tarea pendiente.",parent=self.root); return
         fields=self.candidate_fields()
         win=tk.Toplevel(self.root); win.title("Editar ficha · candidato local"); win.transient(self.root)
-        win.configure(bg=BG); win.geometry("590x700")
+        win.configure(bg=BG); win.geometry("650x730")
         frame=ttk.Frame(win,padding=10); frame.pack(fill="both",expand=True)
         variables={}
         for key in ("title","developer","publisher","genre","release_date","players","rating","region","language"):
             var=variables[key]=tk.StringVar(value=str(row.get(key,"")))
             self.input_row(frame,LABELS[key]+(" (0–1)" if key=="rating" else ""),var)
+        ttk.Label(frame,text="Fecha: AAAA (01/01 convencional), DD/MM/AAAA o AAAA-MM-DD.\nValoración: 0,8 · 8/10 · 80%.",style="Muted.TLabel",wraplength=600).pack(anchor="w",pady=(2,6))
         ttk.Label(frame,text="Descripción").pack(anchor="w")
-        desc=tk.Text(frame,height=5,wrap="word"); desc.pack(fill="x"); desc.insert("1.0",row.get("description",""))
+        desc=tk.Text(frame,height=5,wrap="word",bg=PANEL,fg=FG,insertbackground=FG,relief="solid",borderwidth=1); desc.pack(fill="x"); desc.insert("1.0",row.get("description",""))
         images={}
         def pick(role):
-            path=filedialog.askopenfilename(parent=win,title="Seleccionar imagen",filetypes=[("Imágenes","*.png *.jpg *.jpeg *.webp")])
+            path=native_picker(parent=win,title="Seleccionar imagen",filetypes=[("Imágenes","*.png *.jpg *.jpeg *.webp")])
             if path:
                 try:
                     image,_=image_data(path)
@@ -655,22 +654,35 @@ class App:
         ttk.Label(frame,textvariable=image_status).pack(anchor="w")
         def save():
             try:
-                changes={}
-                for k,v in variables.items():
-                    val=v.get().strip()
-                    if val==str(row.get(k,"")): continue
-                    changes[k]=(float(val) if k=="rating" and val else int(val) if k=="players" and val.isdigit() else val or None)
-                text=desc.get("1.0","end-1c")
-                if text!=row["description"]: changes["description"]=text
-                edited_row(row,changes)
+                if self.workspace is None or self.workspace["generation"] != fields["generation"]:
+                    raise ValueError("La biblioteca cambió. Abre de nuevo la ficha antes de guardar.")
+                if self.pending_load is not None or any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):
+                    raise ValueError("Espera a que termine la tarea pendiente.")
+                changes=parse_editor_fields(row,{k:v.get() for k,v in variables.items()},desc.get("1.0","end-1c"))
                 if not changes and not images: win.destroy(); return
                 raw=c.encode({"game":gid,"changes":changes,"images":images})
                 with tempfile.NamedTemporaryFile(dir=self.jobs.state,suffix=".json") as f:
                     f.write(raw); f.flush()
                     submitted=self.submit("edit",{**fields,"request":Path(f.name),"request-sha256":c.digest(raw)})
-                if submitted: win.destroy()
+                if submitted:
+                    save_button.configure(state="disabled")
+                    image_status.set("Guardando… la ventana se cerrará cuando se verifique.")
+                    def finish():
+                        if not win.winfo_exists(): return
+                        status=self.jobs.rows.get(submitted,{}).get("status")
+                        if status=="DONE":
+                            win.destroy()
+                        elif status in {"FAILED","CANCELLED","INTERRUPTED"}:
+                            save_button.configure(state="normal")
+                            image_status.set("Guardado no aplicado. Los datos del formulario se conservan.")
+                            log=self.jobs.log(submitted)
+                            messagebox.showerror("Guardado no aplicado",log[-1200:] or status,parent=win)
+                        else:
+                            win.after(450,finish)
+                    win.after(450,finish)
             except (ValueError,OSError) as exc: messagebox.showerror("Edición",str(exc),parent=win)
-        ttk.Button(frame,text="Guardar candidato revisado",style="Accent.TButton",command=save).pack(anchor="w",pady=8)
+        save_button=ttk.Button(frame,text="Guardar cambios",style="Accent.TButton",command=save)
+        save_button.pack(anchor="w",pady=8)
 
     def scrape_one(self):
         try: fields=self.candidate_fields()
@@ -691,8 +703,9 @@ class App:
         try:
             fields=self.candidate_fields()
             available=policy(policy_path())
-            if not available:
-                raise ValueError("No hay proveedores autorizados.")
+            ready=provider_choices(self.db.get(),available)
+            if not ready:
+                raise ValueError("No hay proveedores autorizados con configuración válida.")
         except (ValueError,OSError) as exc:
             messagebox.showinfo("Multiproveedor","Configura proveedores autorizados en scraper-providers.json. "+str(exc),parent=self.root)
             return
@@ -705,12 +718,21 @@ class App:
         if not eligible or len(selected)>100:
             messagebox.showinfo("Multiproveedor","No hay juegos pendientes o la selección supera 100.",parent=self.root)
             return
-        choice=simpledialog.askstring("Proveedor","auto (alternativas autorizadas) o uno de: "+", ".join(p for p in PROVIDERS if p in available),
-                                      initialvalue="auto",parent=self.root)
+        names={"launchbox":"LaunchBox","screenscraper":"ScreenScraper","thegamesdb":"TheGamesDB",
+               "mobygames":"MobyGames","igdb":"IGDB","openretro":"OpenRetro"}
+        choices={"Automático (proveedores autorizados)": "auto",
+                 **{f"{names[p]} · máximo {available[p]} consultas":p for p in ready}}
+        class ProviderDialog(simpledialog.Dialog):
+            def body(self, master):
+                ttk.Label(master,text="Proveedor de metadatos").pack(anchor="w",pady=6)
+                self.combo=ttk.Combobox(master,state="readonly",values=list(choices),width=42)
+                self.combo.current(0)
+                self.combo.pack(fill="x",pady=6)
+                return self.combo
+            def apply(self):
+                self.result=choices[self.combo.get()]
+        choice=ProviderDialog(self.root,title="Completar datos ausentes").result
         if choice is None: return
-        choice=choice.strip().lower()
-        if choice!="auto" and choice not in available:
-            messagebox.showinfo("Multiproveedor","Proveedor no autorizado.",parent=self.root); return
         limit=len(selected) if selected else simpledialog.askinteger("Completar fichas","Pendientes: "+str(len(eligible))+". Máximo a revisar:",
                       minvalue=1,maxvalue=min(100,len(eligible)),initialvalue=min(10,len(eligible)),parent=self.root)
         if not limit: return
@@ -720,6 +742,7 @@ class App:
                                           "ID de LaunchBox (gameid=123) o vacío para buscar por ROM." if choice=="launchbox" else "Introduce un título/consulta o deja vacío para buscar por ROM.",
                                           initialvalue="",parent=self.root)
             if query is None: return
+            query=query.strip() or None
         if messagebox.askyesno("Completar fichas","¿Autorizar consultas reales? Solo se añadirán datos ausentes a un candidato sin firma. Se revisará antes de activarlo.",parent=self.root):
             self.submit("scrape-repair",{**fields,"worker":self.worker.get(),"database":self.db.get(),
                         "provider":choice,"limit":str(limit),"games":",".join(selected),"query":query,"approved":True})
@@ -741,7 +764,7 @@ class App:
     def seal(self):
         try: fields=self.candidate_fields()
         except ValueError as exc: messagebox.showinfo("Firma",str(exc),parent=self.root); return
-        keydir=filedialog.askdirectory(title="Directorio privado de la clave de firma existente",parent=self.root)
+        keydir=native_picker(directory=True,title="Directorio privado de la clave de firma existente",parent=self.root)
         if keydir and simpledialog.askstring("Firma local","Se comprobarán todos los recursos vivos. No se publicará. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
             self.submit("seal",{**fields,"key-directory":keydir,"approved":True})
 
@@ -753,21 +776,21 @@ class App:
             messagebox.showinfo("Manifiestos", "Carga la base GitHub firmada (sin carpeta candidata). "
                                 "El productor exige inventario autenticado y recursos estables.", parent=self.root)
             return
-        policy = filedialog.askopenfilename(title="Política de dependencias firmada", parent=self.root)
+        policy = native_picker(title="Política de dependencias firmada", parent=self.root)
         if not policy:
             return
         sha = simpledialog.askstring("Política", "SHA-256 aprobado de esta política:", parent=self.root)
         if sha:
             fields={**self.base_fields(),"policy":policy,"policy-sha256":sha,"games":gids}
             if messagebox.askyesno("Manifiestos","¿Firmar localmente con la clave existente? No = preparar sin firma.",parent=self.root):
-                key=filedialog.askopenfilename(title="Clave privada existente",parent=self.root)
+                key=native_picker(title="Clave privada existente",parent=self.root)
                 if not key: return
                 if simpledialog.askstring("Firma","Escribe FIRMAR para autorizar:",parent=self.root)!="FIRMAR": return
                 fields.update({"signing-key":key,"approved":True})
             self.submit("manifest",fields)
 
     def policy_fields(self):
-        path=filedialog.askopenfilename(title="Política de dependencias firmada",parent=self.root)
+        path=native_picker(title="Política de dependencias firmada",parent=self.root)
         if not path: return None
         sha=simpledialog.askstring("Política","SHA-256 aprobado:",parent=self.root)
         if not sha: return None
@@ -781,7 +804,7 @@ class App:
         fields={**self.base_fields(),**rules}
         fields["pending"]=messagebox.askyesno("Manifiestos","¿Solo pendientes? No = todos los válidos.",parent=self.root)
         if messagebox.askyesno("Firma","¿Firmar con la clave existente? No = generar sin firma.",parent=self.root):
-            key=filedialog.askopenfilename(title="Clave privada existente",parent=self.root)
+            key=native_picker(title="Clave privada existente",parent=self.root)
             if not key or simpledialog.askstring("Firma","Escribe FIRMAR:",parent=self.root)!="FIRMAR": return
             fields.update({"signing-key":key,"approved":True})
         self.submit("batch",fields)
@@ -793,7 +816,7 @@ class App:
         if not parent: return
         fields={**self.base_fields(),"parent":parent.strip()}
         if messagebox.askyesno("Publicar","¿Incluir un lote de manifiestos firmado?",parent=self.root):
-            batch=filedialog.askdirectory(title="Resultado del lote firmado",parent=self.root)
+            batch=native_picker(directory=True,title="Resultado del lote firmado",parent=self.root)
             rules=self.policy_fields() if batch else None
             if not rules: return
             fields.update({"batch":batch,**rules})
@@ -832,6 +855,11 @@ class App:
             "VFS_WRITES_PENDING_OR_UNVERIFIED":"Hay escrituras pendientes o no se puede certificar la caché VFS. Espera a que se estabilice; RW está permitido.",
             "SCRAPER_NO_MATCH":"No hay ficha válida para esa consulta. Cambia el título o prueba un ID.",
             "SCRAPER_PLATFORM_NOT_QUALIFIED":"Plataforma no homologada en el scraper existente.",
+            "EDITORIAL_VALUE":"Campo editorial inválido; revisa el nombre del campo indicado.",
+            "EDITORIAL_TEXT":"Título o descripción inválidos; revisa longitud y contenido.",
+            "IMAGE_SIZE_LIMIT_8_MIB":"La imagen supera 8 MiB o está vacía.",
+            "EDIT_IMAGE_CHANGED":"La imagen cambió desde que fue seleccionada; vuelve a elegirla.",
+            "WORKSPACE_CHANGED":"La biblioteca cambió; abre la ficha de nuevo antes de editar.",
             "MISSING_GAMES_REQUIRE_REVIEW":"Faltan juegos ya publicados; no se elimina nada automáticamente.",
         }
         for code,msg in explanations.items():

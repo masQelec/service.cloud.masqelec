@@ -418,6 +418,29 @@ class Jobs:
             digest=fingerprint(c.decode(raw)) if action=="import" else c.digest(raw)
             expected=fields["sha256" if action=="import" else "request-sha256"]
             if digest!=expected: fail("APPROVED_CONTENT_CHANGED")
+            if action=="edit":
+                # Capture approved image bytes before publishing the queue row.
+                # The worker must not depend on a removable Downloads/USB file.
+                from gaming_manager_operations import image_data
+                req=c.decode(raw)
+                if (not isinstance(req,dict) or set(req)!={"game","changes","images"}
+                        or not isinstance(req["images"],dict) or not set(req["images"])<=nav.MEDIA):
+                    fail("EDIT_REQUEST_FIELDS")
+                if req["images"]:
+                    approved=raw
+                    for role,item in req["images"].items():
+                        if not isinstance(item,dict) or set(item)!={"path","sha256"}:
+                            fail("IMAGE_REQUEST")
+                        image,data=image_data(item["path"])
+                        if image["sha256"]!=item["sha256"]:
+                            fail("EDIT_IMAGE_CHANGED:"+role)
+                        target=root/("image-"+role)
+                        _replace_private(target,data)
+                        item["path"]=str(target)
+                    _replace_private(root/"request-approved.json",approved)
+                    raw=c.encode(req)
+                    sha_index=next(i for i,v in enumerate(cmd) if v.startswith("--request-sha256="))
+                    cmd[sha_index]="--request-sha256="+c.digest(raw)
             snapshot=root/(field+".json")
             _replace_private(snapshot,raw)
             cmd[index]="--"+field+"="+str(snapshot)

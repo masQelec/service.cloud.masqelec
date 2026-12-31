@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import sys
 import tempfile
 
@@ -47,7 +48,15 @@ def import_plan(path, digest, probe, output):
 
 def image_data(path):
     from PIL import Image
-    raw = read_handoff(Path(path).parent, Path(path).name, c.MEDIA_LIMIT)
+    # A user-selected local filename is not a catalog-relative handoff path.
+    # Preserve the bounded regular-file/no-final-symlink check, while allowing
+    # ordinary desktop filenames (including #, colon and accented characters).
+    path=Path(path)
+    require(path.is_absolute(),"IMAGE_PATH")
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode),"IMAGE_NOT_REGULAR")
+        raw=stream.read(c.MEDIA_LIMIT+1)
+    require(0<len(raw)<=c.MEDIA_LIMIT,"IMAGE_SIZE_LIMIT_8_MIB")
     with Image.open(io.BytesIO(raw)) as im:
         require(im.width*im.height <= 32_000_000 and getattr(im,"n_frames",1)==1, "IMAGE_LIMIT")
         kind = {"PNG":"image/png","JPEG":"image/jpeg","WEBP":"image/webp"}.get(im.format)
@@ -60,11 +69,12 @@ def image_data(path):
 def edited_row(row, changes):
     require(isinstance(changes,dict) and set(changes)<=EDITABLE, "EDITORIAL_FIELDS")
     optional = {k:v for k,v in changes.items() if k in nav.EDITORIAL and v is not None}
-    require(nav.editorial_fields(optional)==optional, "EDITORIAL_VALUE")
+    for key, value in optional.items():
+        require(nav.editorial_fields({key:value})=={key:value}, "EDITORIAL_VALUE:"+key)
     result = dict(row)
     for k,v in changes.items():
         if k in {"title","description"}:
-            require(nav.text(v,256 if k=="title" else 4096,empty=k=="description"), "EDITORIAL_TEXT")
+            require(nav.text(v,256 if k=="title" else 4096,empty=k=="description"), "EDITORIAL_TEXT:"+k)
         if v is None:
             require(k in nav.EDITORIAL, "REQUIRED_FIELD")
             result.pop(k,None)
@@ -328,7 +338,7 @@ def main():
                     require_stable_mount(binding)
         print(json.dumps(result,indent=2))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as e:
-        print("BLOCKED="+(str(e) if re.fullmatch(r"[A-Z0-9_]+",str(e)) else type(e).__name__))
+        print("BLOCKED="+(str(e) if re.fullmatch(r"(?:[A-Z0-9_]+|(?:EDITORIAL_VALUE|EDITORIAL_TEXT|EDIT_IMAGE_CHANGED):[a-z_]+)",str(e)) else type(e).__name__))
         raise SystemExit(2) from None
     finally:
         print("PUBLICATION=NO; MASTER_MODIFIED=NO; EMUELEC_MODIFIED=NO")
