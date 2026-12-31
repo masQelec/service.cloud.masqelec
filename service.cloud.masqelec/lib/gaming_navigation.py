@@ -14,7 +14,7 @@ import time
 
 from . import gaming_catalog as c, gaming_github as github, gaming_local_pilot as r48
 from . import gaming_editorial as editorial_v2
-from . import gaming_media_store, gaming_media_pins
+from . import gaming_media_store, gaming_media_pins, gaming_timing as timing
 from . import gaming_mixed, persistent_scheduler, quiesce as q, storage_retry
 from .gaming_resources import ROOTS, relative_path
 from .rclone_two_mount_journal import _private_dir, _replace_private, locked
@@ -404,17 +404,16 @@ def validate_bound_view(view):
     if not isinstance(view, dict) or set(view) not in (keys, keys | {"native"}):
         raise ValueError("Invalid signed Gaming view")
     m = manifest(c.encode(view["manifest"]))
-    indexed = validate_index(c.checked_bytes(c.encode(view["index"]), m["bytes"],
-                                             m["generation"], LIMIT))
-    if has_native(indexed):
-        if "native" not in view:
-            raise ValueError("NATIVE_CATALOG_REQUIRED")
+    if "native" in view:
         from . import gaming_native_navigation as nn, native_port_manifest as native
-        nn.verify_parts(m, indexed, view["resolver"], view["binding"],
+        # verify_parts authenticates the entire index, resolver and native row.
+        nn.verify_parts(m, view["index"], view["resolver"], view["binding"],
                         native.canonical(view["native"]))
     else:
-        if "native" in view:
-            raise ValueError("NATIVE_NAVIGATION_REQUIRED")
+        indexed = validate_index(c.checked_bytes(c.encode(view["index"]), m["bytes"],
+                                                 m["generation"], LIMIT))
+        if has_native(indexed):
+            raise ValueError("NATIVE_CATALOG_REQUIRED")
         validate_resolver(m, indexed, view["resolver"])
         authenticate_binding(m, view["resolver"], view["binding"])
     return m
@@ -449,12 +448,25 @@ class Store:
 
     def read(self):
         # Serialize recovery and snapshot authentication with activation.
-        with self.media_pins().lock():
-            self._recover_activation_locked()
+        with timing.stage("snapshot-lock"):
+            with self.media_pins().lock():
+                return self._read_locked()
 
-            from . import gaming_snapshot_cache
-            cache = gaming_snapshot_cache.active()
+    def _read_locked(self):
+        # Caller holds the media transaction lock, including pin acquisition.
+        with timing.stage("activation-recovery"):
+            self._recover_activation_locked()
+        from . import gaming_snapshot_cache
+        cache = gaming_snapshot_cache.active()
+        with timing.stage("snapshot-read"):
             return cache.read(self) if cache is not None else self._read_uncached()
+
+    def media_ready_view(self, view):
+        from . import gaming_snapshot_cache
+        cache = gaming_snapshot_cache.active()
+        if cache is not None and cache.contains(view):
+            return cache.media_ready(self, view)
+        return self.media_ready(view["index"])
 
     def _read_uncached(self):
         try:
@@ -514,6 +526,53 @@ class Store:
         finally:
             lock.__exit__(None, None, None)
 
+    def _record_changes_locked(self, view):
+        """One bounded transition, never a second catalogue or revision floor."""
+        try:
+            previous = self._read_locked()
+        except (OSError, ValueError, TypeError, KeyError):
+            previous = None
+        target = view["manifest"]
+        if previous and previous["manifest"] == target:
+            return
+        old = previous["index"]["games"] if previous and "binding" in previous else {}
+        new = view["index"]["games"]
+        record = {"from": previous["manifest"]["generation"] if previous and "binding" in previous else None,
+                  "to": target["generation"],
+                  "upsert": sorted(gid for gid, row in new.items() if old.get(gid) != row),
+                  "removed": sorted(old.keys() - new.keys())}
+        _replace_private(self.directory / "changes-v1.json", c.encode(record))
+
+    def changes(self, generation):
+        """Return one authenticated active transition or explicit full recovery."""
+        with self.media_pins().lock():
+            view = self._read_locked()
+            if not view or "binding" not in view or "resolver" not in view:
+                return {"result": "UNAVAILABLE"}
+            target = view["manifest"]
+            if generation == target["generation"]:
+                return {"result": "UNCHANGED", "manifest": target}
+            fallback = {"result": "SNAPSHOT_REQUIRED", "manifest": target}
+            try:
+                record = c.decode(gaming_media_store.read_private_document(
+                    self.directory / "changes-v1.json", 2 * LIMIT))
+                if (set(record) != {"from", "to", "upsert", "removed"}
+                        or record["from"] != generation or record["to"] != target["generation"]):
+                    return fallback
+                upsert, removed = record["upsert"], record["removed"]
+                games = view["index"]["games"]
+                if (not isinstance(upsert, list) or not isinstance(removed, list)
+                        or any(not fullmatch(re.compile(r"gc-[a-f0-9]{32}"), gid)
+                               for gid in upsert + removed)
+                        or len(upsert) != len(set(upsert)) or len(removed) != len(set(removed))
+                        or any(gid not in games for gid in upsert)
+                        or any(gid in games for gid in removed)):
+                    return fallback
+                return {"result": "OK", "manifest": target,
+                        "upsert": {gid: games[gid] for gid in upsert}, "removed": removed}
+            except (OSError, ValueError, TypeError, KeyError):
+                return fallback
+
     def activate(self, m, indexed, resolver, binding, *, guard=lambda: None, native=None):
         from .rclone_two_mount_journal import _sync
 
@@ -530,6 +589,10 @@ class Store:
             if len(payload) > VIEW_LIMIT:
                 raise ValueError("Oversized Gaming view")
 
+            # The transition is usable only if the active generation matches.
+            # A crash before activation may lose the previous delta, but never
+            # exposes unpublished content: callers explicitly request a snapshot.
+            self._record_changes_locked(view)
             # Allocate and persist the complete candidate first.
             _replace_private(pending, payload)
 
@@ -705,7 +768,9 @@ class Store:
                     if m != current:
                         raise ValueError("Stale or conflicting Gaming navigation revision")
                     if "resolver" in before:
-                        self.images(before["index"], transport, guard=guard)
+                        # Reuse the receipt of the already authenticated generation.
+                        if not self.media_ready_view(before):
+                            self.images(before["index"], transport, guard=guard)
                         guard()
                         with self.media_pins().lock():
                             self._recover_activation_locked()
@@ -1026,17 +1091,30 @@ def _handle_args(args):
     try:
         if args == ["editorial-capabilities"]:
             result = editorial_v2.capabilities()
-        elif args == ["view"]:
+        elif args in (["view"], ["status"]) or (len(args) == 2 and args[0] == "view" and fullmatch(c.SHA, args[1])):
             store = Store(PROFILE).read()
-            storage = "OFFLINE"
-            if storage_retry.link_available():
-                try:
-                    direct_receipts()
-                    storage = "UNVERIFIED"
-                except (OSError, ValueError):
-                    storage = "MOUNT_UNAVAILABLE"
-            result = ({"result": "OK", "storage": storage,
-                       "view": {key: store[key] for key in ("manifest", "index")}} if store else {"result": "UNAVAILABLE"})
+            if args == ["status"]:
+                # No network or mount probe: only the authenticated local snapshot.
+                result = ({"result": "OK", "manifest": store["manifest"],
+                           "native": "native" in store,
+                           "editorial_revision": store["manifest"]["revision"],
+                           "native_revision": (store["native"]["body"]["port"]["revision"]
+                                               if "native" in store else None)}
+                          if store and "binding" in store and "resolver" in store
+                          else {"result": "UNAVAILABLE"})
+            elif len(args) == 2 and store and "binding" in store and "resolver" in store and store["manifest"]["generation"] == args[1]:
+                result = {"result": "UNCHANGED", "manifest": store["manifest"]}
+            else:
+                storage = "OFFLINE"
+                with timing.stage("storage-observation"):
+                    if storage_retry.link_available():
+                        try:
+                            direct_receipts()
+                            storage = "UNVERIFIED"
+                        except (OSError, ValueError):
+                            storage = "MOUNT_UNAVAILABLE"
+                result = ({"result": "OK", "storage": storage,
+                           "view": {key: store[key] for key in ("manifest", "index")}} if store else {"result": "UNAVAILABLE"})
         elif len(args) == 2 and args[0] == "image" and fullmatch(c.SHA, args[1]):
             from base64 import b64encode
 
@@ -1063,8 +1141,15 @@ def handle_request(request):
     if not isinstance(request, dict):
         return {"version": VERSION, "result": "BLOCKED", "reason": "NAVIGATION_UNVERIFIED"}
     op = request.get("operation")
-    if op in ("view", "editorial-capabilities") and set(request) == {"operation"}:
+    if op == "changes" and set(request) == {"operation", "generation"} and fullmatch(c.SHA, request["generation"]):
+        try:
+            return {"version": VERSION, **Store(PROFILE).changes(request["generation"])}
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            return {"version": VERSION, "result": "BLOCKED", "reason": "NAVIGATION_UNVERIFIED"}
+    if op in ("view", "status", "editorial-capabilities") and set(request) == {"operation"}:
         return _handle_args([op])
+    if op == "view" and set(request) == {"operation", "generation"} and fullmatch(c.SHA, request["generation"]):
+        return _handle_args([op, request["generation"]])
     if op == "image" and set(request) == {"operation", "sha256"}:
         return _handle_args([op, request["sha256"]])
     fields = ("session", "boot", "system", "game", "generation")

@@ -61,6 +61,22 @@ class NativeActivation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.sync(self.base)
 
+    def test_r32_native_warm_ipc_does_not_reverify_index(self):
+        self.setup_views()
+        self.store.sync(self.new)
+        from lib import gaming_snapshot_cache
+        key = self.store.directory / "navigation-public.pem"
+        key.write_bytes(self.public)
+        key.chmod(0o600)
+        with patch.object(nav, "PROFILE", self.profile), gaming_snapshot_cache.using(gaming_snapshot_cache.SnapshotCache()):
+            active = self.store.read()
+            request = {"operation": "manifest", "generation": active["manifest"]["generation"]}
+            with patch.object(nn, "verify_parts", side_effect=AssertionError("warm authentication")):
+                self.assertEqual(nc.handle_request(request)["catalog"], active["native"])
+                self.assertEqual(nc.authenticated_embedded(active), native.canonical(active["native"]))
+                self.assertEqual(nav.handle_request({"operation": "status"})["native_revision"],
+                                 active["native"]["body"]["port"]["revision"])
+
     def test_recover_after_floor_commit_and_reject_corruption(self):
         self.setup_views()
         self.assertEqual(self.store.sync(self.new), "ACTIVATED")

@@ -47,6 +47,7 @@ class SnapshotCache:
     def __init__(self):
         self.lock = threading.Lock()
         self.marker = self.value = None
+        self.media_items = self.media_marker = self.media_receipt = None
         self.hits = self.misses = self.load_ns = 0
 
     def snapshot(self):
@@ -63,6 +64,7 @@ class SnapshotCache:
                 self.hits += 1
                 return self.value
             self.marker = self.value = None
+            self.media_items = self.media_marker = self.media_receipt = None
             self.misses += 1
             start = time.monotonic_ns()
             try:
@@ -79,3 +81,32 @@ class SnapshotCache:
                 raise ValueError("Navigation snapshot changed during verification")
             finally:
                 self.load_ns += time.monotonic_ns() - start
+
+    def contains(self, view):
+        with self.lock:
+            return self.value is view and self.value is not None
+
+    def media_ready(self, store, view):
+        """Cache parsing, not mutable filesystem identities or payload trust."""
+        from . import gaming_media_store as media, gaming_catalog as c
+        from . import gaming_navigation as nav, gaming_timing as timing
+        try:
+            path = store.directory / ("media-receipt-" + view["manifest"]["generation"] + ".json")
+            with timing.stage("editorial-receipt"):
+                with self.lock:
+                    if self.value is not view:
+                        return False
+                    if self.media_items is None:
+                        self.media_items = media.descriptors(view["index"])
+                    marker = (path, identity((path,)))
+                    if marker != self.media_marker:
+                        receipt = c.decode(media.read_private_document(path, 2 * nav.LIMIT))
+                        if marker != (path, identity((path,))):
+                            return False
+                        self.media_receipt, self.media_marker = receipt, marker
+                    items, receipt = self.media_items, self.media_receipt
+            # Detect missing or changed editorial objects, even in-place edits.
+            with timing.stage("editorial-stat"):
+                return media.verify_items(store.image_root(), items, receipt)
+        except (OSError, ValueError, TypeError, KeyError):
+            return False

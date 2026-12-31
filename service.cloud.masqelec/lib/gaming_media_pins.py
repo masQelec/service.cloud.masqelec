@@ -5,7 +5,7 @@ import re
 import secrets
 from pathlib import Path
 
-from . import gaming_catalog as c
+from . import gaming_catalog as c, gaming_timing as timing
 from .rclone_two_mount_journal import (
     _private_dir,
     _replace_private,
@@ -277,7 +277,8 @@ def handle_request(request, *, peer=None):
         def verify(generation):
             # acquire() already holds the shared activation lock.
             # Do not call Store.read(), which can recover recursively.
-            view = store._read_uncached()
+            with timing.stage("pin-snapshot"):
+                view = store._read_locked()
 
             if not view or "binding" not in view:
                 return "NOT_READY"
@@ -285,8 +286,9 @@ def handle_request(request, *, peer=None):
             if view["manifest"]["generation"] != generation:
                 return "STALE"
 
-            if not store.media_ready(view["index"]):
-                return "NOT_READY"
+            with timing.stage("pin-editorial"):
+                if not store.media_ready_view(view):
+                    return "NOT_READY"
 
             return "OK"
 

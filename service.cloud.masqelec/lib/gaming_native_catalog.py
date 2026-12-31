@@ -79,17 +79,28 @@ def embedded(view, public):
     return raw
 
 
+def authenticated_embedded(view):
+    """Reuse only an object originating from the live authenticated cache."""
+    from . import gaming_snapshot_cache
+    cache = gaming_snapshot_cache.active()
+    if cache is not None and cache.contains(view):
+        return native.canonical(view["native"]) if "native" in view else None
+    return embedded(view, nav.navigation_key())
+
+
 def sync(store, transport, guard=lambda: None, *, public=None):
     """No mutation of existing navigation. Absent sidecar is normal."""
     view = signed_view(store)
     manifest = view["manifest"]
-    public = nav.navigation_key() if public is None else public
     if "native" in view:
         guard()
-        embedded(view, public)
+        if public is not None:
+            embedded(view, public)
+        # Store.read authenticated the embedded envelope as part of the view.
         guard()
         native.require(snapshot(store) == manifest, "NATIVE_NAVIGATION_CHANGED")
         return "VERIFIED"
+    public = nav.navigation_key() if public is None else public
     path = store.directory / CACHE
     _private_dir(store.directory)
     guard()
@@ -107,11 +118,11 @@ def sync(store, transport, guard=lambda: None, *, public=None):
 def read_cached(store, *, public=None):
     view = signed_view(store)
     manifest = view["manifest"]
-    public = nav.navigation_key() if public is None else public
     if "native" in view:
-        raw = embedded(view, public)
-        native.require(snapshot(store) == manifest, "NATIVE_NAVIGATION_CHANGED")
+        raw = native.canonical(view["native"]) if public is None else embedded(view, public)
+        native.require(signed_view(store) == view, "NATIVE_NAVIGATION_CHANGED")
         return raw
+    public = nav.navigation_key() if public is None else public
     _private_dir(store.directory)
     path = store.directory / CACHE
     try:
@@ -136,13 +147,22 @@ def handle_request(request):
         return {"result":"BLOCKED","reason":"INVALID_SELECTION"}
     try:
         store = nav.Store(nav.PROFILE)
-        manifest = snapshot(store)
+        from . import gaming_timing as timing
+        with timing.stage("native-snapshot"):
+            view = signed_view(store)
+        manifest = view["manifest"]
         if manifest["generation"] != request["generation"]:
             return {"result":"BLOCKED","reason":"NAVIGATION_CHANGED"}
-        raw = read_cached(store)
-        if raw is None:
-            return {"result":"UNAVAILABLE"}
-        envelope = native.decode(raw)
+        with timing.stage("native-envelope"):
+            if "native" in view:
+                # The signed atomic snapshot is the authority; avoid another
+                # index/resolver verification and encode/decode of the envelope.
+                envelope = view["native"]
+            else:
+                raw = read_cached(store)
+                if raw is None:
+                    return {"result":"UNAVAILABLE"}
+                envelope = native.decode(raw)
         if envelope["body"]["navigation"] != manifest:
             return {"result":"BLOCKED","reason":"NAVIGATION_CHANGED"}
         return {"result":"OK","catalog":envelope,"launch":False,"download":False}

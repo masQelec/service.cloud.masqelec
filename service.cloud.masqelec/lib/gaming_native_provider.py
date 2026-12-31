@@ -32,8 +32,8 @@ def factory(request):
             return None
         # A capability grant requires an authenticated generation-bound object,
         # not merely runtime presence or an unsigned port row.
-        from . import gaming_native_catalog as nc, gaming_navigation as nav
-        if nc.embedded(direct.document(), nav.navigation_key()) is None:
+        from . import gaming_native_catalog as nc
+        if nc.authenticated_embedded(direct.document()) is None:
             return None
     else:
         # Revoking the grant must not strand an admitted reservation. Exact

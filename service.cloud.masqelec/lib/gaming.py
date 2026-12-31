@@ -140,14 +140,18 @@ def recovery_safe(unit_states=_unit_states, processes=_processes, identity=q.pro
 def assess(root, session, clock):
     now = clock()
     records = []
-    draining = not q.drained(root)
+    from . import gaming_timing as timing
+    with timing.stage("drain-check"):
+        draining = not q.drained(root)
     if draining:
         records = q.active_work(root, now)
         if not records:
             records.append({"id": "unattributed", "worker": "unknown", "phase": "lease",
                             "classification": "DEFER", "age_ms": 0, "reason": "LEASE_UNATTRIBUTED",
                             "cancel": "not_requested", "state": "active", "children": []})
-    for job in q.has_kodi_jobs(root):
+    with timing.stage("kodi-jobs"):
+        jobs = q.has_kodi_jobs(root)
+    for job in jobs:
         records.append({"id": "kodi-" + job["kind"], "worker": "kodi_library",
                         "phase": job["kind"],
                         "classification": (

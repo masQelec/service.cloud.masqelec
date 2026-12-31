@@ -108,8 +108,10 @@ def ensure(root, descriptor, fetch):
 
 def identity(path, descriptor):
     """Observe an immutable object without reading its payload."""
-    info = Path(path).lstat()
+    return _identity(os.stat(path, follow_symlinks=False), descriptor)
 
+
+def _identity(info, descriptor):
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.geteuid()
@@ -133,6 +135,8 @@ def descriptors(data):
     for row in data["games"].values():
         for image in row["images"].values():
             digest = image["sha256"]
+            if not isinstance(digest, str) or not c.SHA.fullmatch(digest):
+                raise ValueError("Invalid Gaming media digest")
             previous = items.setdefault(digest, image)
 
             if previous != image:
@@ -143,25 +147,43 @@ def descriptors(data):
 
 def verify_generation(root, data, receipt):
     """Validate identities against the last content-verified receipt."""
-    items = descriptors(data)
+    return verify_items(root, descriptors(data), receipt)
 
+
+def verify_items(root, items, receipt):
+    # Descriptor table already derived from the authenticated snapshot.
     if not isinstance(receipt, dict):
         return False
 
     if receipt.keys() != items.keys():
         return False
 
-    for digest, image in items.items():
-        try:
-            observed = identity(
-                object_path(root, digest),
-                image,
-            )
-        except (OSError, ValueError):
+    # Resolve the trusted directory once instead of traversing its full path
+    # and validating the already-authenticated digest for every object.
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
             return False
-
-        if receipt[digest] != observed:
+        for digest, image in items.items():
+            try:
+                observed = _identity(os.stat("image-" + digest, dir_fd=fd,
+                                             follow_symlinks=False), image)
+            except (OSError, ValueError):
+                return False
+            if receipt[digest] != observed:
+                return False
+        latest = os.stat(root, follow_symlinks=False)
+        if (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns) != (
+                latest.st_dev, latest.st_ino, latest.st_mtime_ns, latest.st_ctime_ns):
             return False
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
     return True
 

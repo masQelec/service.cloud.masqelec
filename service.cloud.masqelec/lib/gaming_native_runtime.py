@@ -37,7 +37,7 @@ def same(state, request):
 
 
 def selection(request, doc):
-    raw = nc.embedded(doc, nav.navigation_key())
+    raw = nc.authenticated_embedded(doc)
     require(raw is not None, "NATIVE_SELECTION_UNVERIFIED")
     selected = tree.Selection(raw, doc["manifest"], nav.navigation_key())
     require(doc["manifest"]["generation"] == request["generation"]
@@ -131,7 +131,7 @@ class NativeOwner:
             pin = self.owner.pin(session)
             require(bool(pin.get("extended")), "EXTENSION_UNSUPPORTED")
         doc = self.document()
-        raw = nc.embedded(doc, nav.navigation_key())
+        raw = nc.authenticated_embedded(doc)
         require(raw is not None, "NATIVE_SELECTION_UNVERIFIED")
         selected = tree.Selection(raw, doc["manifest"], nav.navigation_key())
         port = selected.port

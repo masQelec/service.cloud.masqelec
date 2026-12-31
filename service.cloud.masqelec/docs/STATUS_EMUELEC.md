@@ -1,5 +1,15 @@
 # Estado de coordinación Cloud / EmuELEC
 
+## R32-FIX3/FIX4 — catálogo persistente y rendimiento
+
+Cloud acepta la arquitectura persistente incremental. La optimización reutiliza
+la vista autenticada en pin y catálogo nativo, conserva la verificación de
+identidad editorial y añade status, view condicional y changes de una transición
+local sobre gaming-navigation/1. Sin cambios incompatibles ni timeouts.
+La publicación de deltas remotos y la adopción del consumidor requieren
+coordinación. MASTER NG físico pendiente; producción HOLD.
+Ver [R32_CLOUD_PERFORMANCE](../../R32_CLOUD_PERFORMANCE.md).
+
 ## R26-N23-G11-C-FIX1 — readiness FUSE real
 
 MASTER NG con EmuELEC 1.0.46 llegó a handoff, pero INIT abortó por

@@ -32,7 +32,7 @@ OPS = {
                  "cancel", "release", "reconcile"),
     "gaming-mixed/1": ("capabilities", "open", "view", "image", "prepare",
                        "status", "handoff", "attach", "cancel", "release", "reconcile"),
-    "gaming-navigation/1": ("editorial-capabilities", "view", "image", "resolve"),
+    "gaming-navigation/1": ("editorial-capabilities", "view", "image", "resolve", "status", "changes"),
     "gaming-media-ro/1": ("pin", "release"),
     "gaming-native-catalog/1": ("capabilities", "manifest"),
     "gaming-download/1": ("capabilities", "manifest", "start", "read", "status",
@@ -40,7 +40,7 @@ OPS = {
                           "navigation-enter", "navigation-status", "launch-pause", "navigation-return"),
 }
 BULK = {("gaming-mixed/1", op) for op in ("open", "view", "image")} | {
-    ("gaming-navigation/1", op) for op in ("view", "image")} | {
+    ("gaming-navigation/1", op) for op in ("view", "image", "changes")} | {
     ("gaming-media-ro/1", "pin"), ("gaming-download/1", "read"), ("gaming-native-catalog/1", "manifest")}
 LIGHT = {"capabilities", "status", "cancel", "editorial-capabilities", "role"}
 
@@ -238,13 +238,15 @@ class Dispatcher:
             if role in ("MASTER", "CLIENT"):
                 return {"result": "OK", "role": role}
             return {"result": "BLOCKED", "role": "UNKNOWN", "reason": "ROLE_UNVERIFIED"}
-        if protocol == "gaming-media-ro/1":
-            return self.handlers[protocol](req, peer=peer)
         if self.cache is None:
+            if protocol == "gaming-media-ro/1":
+                return self.handlers[protocol](req, peer=peer)
             return self.handlers[protocol](req)
         from .gaming_snapshot_cache import using
         from .gaming_arcade_runtime import using as arcade_using
         with using(self.cache), arcade_using(self.arcade_worker):
+            if protocol == "gaming-media-ro/1":
+                return self.handlers[protocol](req, peer=peer)
             return self.handlers[protocol](req)
 
     def delivery(self, protocol, op):
@@ -280,20 +282,20 @@ class Dispatcher:
             return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
         start = time.monotonic_ns()
         try:
-            if self.download is not None and (protocol, op) == ("gaming/1", "prepare_gaming"):
-                with self.download.gaming_admission() as ready:
-                    if not ready:
-                        return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
+            from . import gaming_timing
+            stage_protocol = "prepare-stage" if (protocol, op) == ("gaming-mixed/1", "prepare") else protocol + "/" + op + "-stage"
+            with gaming_timing.using(lambda name, elapsed:
+                    self.metrics.record(stage_protocol, name, elapsed)):
+                if self.download is not None and (protocol, op) == ("gaming/1", "prepare_gaming"):
+                    with gaming_timing.stage("download-barrier"):
+                        with self.download.gaming_admission() as ready:
+                            if not ready:
+                                return error(rid, "BUSY_NOT_DISPATCHED"), negotiated
+                            response = self.dispatch(protocol, req)
+                elif protocol == "gaming-media-ro/1":
+                    response = self.dispatch(protocol, req, peer=peer)
+                else:
                     response = self.dispatch(protocol, req)
-            elif (protocol, op) == ("gaming-mixed/1", "prepare"):
-                from . import gaming_timing
-                with gaming_timing.using(lambda name, elapsed:
-                        self.metrics.record("prepare-stage", name, elapsed)):
-                    response = self.dispatch(protocol, req)
-            elif protocol == "gaming-media-ro/1":
-                response = self.dispatch(protocol, req, peer=peer)
-            else:
-                response = self.dispatch(protocol, req)
             return {"transport": VERSION, "id": rid, "response": response}, True
         except Exception:
             # Unknown outcome: an unexpected handler error may follow mutation.
@@ -341,10 +343,14 @@ def connection(sock, dispatcher, stopping, *, authenticate=authorized):
                         if (protocol, req["operation"]) in BULK
                         else MAX_CONTROL
                     )
+                    wire_start = time.monotonic_ns()
                     encoded = encode(response)
+                    dispatcher.metrics.record(protocol + "/wire-encode", req["operation"], time.monotonic_ns() - wire_start)
                     if len(encoded) > limit:
                         encoded = encode(error(rid, "RESPONSE_LIMIT"))
+                    wire_start = time.monotonic_ns()
                     send(sock, encoded)
+                    dispatcher.metrics.record(protocol + "/wire-send", req["operation"], time.monotonic_ns() - wire_start)
             finally:
                 dispatcher.leave_request()
         except (ValueError, KeyError, TypeError, RecursionError):
