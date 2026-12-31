@@ -33,7 +33,7 @@ allocation is not cryptographic coverage: dm-verity remains the read path.
   activity markers, not live TVH/Kodi arbitration. No global shared-cache
   quota, no daemon/IPC integration or physical runtime guarantee yet.
 - 42 targeted tests passed in development workspace, including 11 new
-  tests; Ubuntu privileged execution and full regression still pending.
+  tests; Ubuntu privileged execution PASS (operator, 2027-01-01): 42 targeted tests, 512 MiB preload in 1.83 s, 576 MiB verified after adaptive window, persistent prefix 631230464 bytes, reservation released, laboratory unmounted, permanent service active. Full regression still pending.
 
 Next: validate real pressure and persistent range reuse on Ubuntu.
 Then integrate lifecycle and real activity observations into the existing
@@ -135,7 +135,7 @@ for r in sorted(meta["Rs"], key=lambda x:x["Pos"]):
 assert end>=603979776, end
 print("PERSISTENT_PREFIX_BYTES="+str(end))
 PY
-du -sh "$WORK/cache"
+sudo du -sh "$WORK/cache"
 cleanup
 trap - EXIT
 systemctl is-active gaming-cloud.service
