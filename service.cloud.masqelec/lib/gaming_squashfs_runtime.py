@@ -20,6 +20,7 @@ from . import gaming_squashfs_session as session, gaming_squashfs_volume as volu
 from . import gaming_squashfs_manifest as sq, gaming_squashfs_adaptive as adaptive
 from . import gaming_squashfs_verity as dv, native_port_manifest as native
 from . import gaming_runtime_evidence as evidence, gaming_runtime_observations as observations
+from . import gaming_port_calibration_platform as platform
 from .rclone_two_mount_journal import _private_dir, _sync
 
 PILOT = "native-squashfs-pilot-v1"
@@ -27,7 +28,6 @@ DIRECTORY = "native-squashfs-pilot-v1"
 AUTHORIZATION = "authorization-v1"
 AUTH_FIELDS = ("generation", "manifest_digest", "descriptor_sha256")
 CACHE = "native-squashfs-vfs"
-TARGET = "Amlogic-ng.arm"
 BUDGET = 6 * 1024**3
 FLOOR = 4 * 1024**3
 PREPARE_TIMEOUT = 600
@@ -64,8 +64,8 @@ def marker(root, boot):
 
 
 def platform_ready():
-    from . import gaming_editorial, gaming_native_fuse
-    return (os.geteuid() == 0 and gaming_native_fuse.target() == "NG"
+    from . import gaming_editorial
+    return (os.geteuid() == 0 and platform.target() in platform.EXISTING_RUNTIME_TARGETS
             and gaming_editorial.role() == "MASTER"
             and all(shutil.which(x) for x in TOOLS)
             and "squashfs" in Path("/proc/filesystems").read_text().split())
@@ -102,7 +102,7 @@ def bind(owner, request, selected):
     raw = checked(owner.profile / DIRECTORY / "descriptor.json",
                   row["descriptor_sha256"], native.LIMIT)
     pin = {k: row[k] for k in ("generation", "manifest_digest", "descriptor_sha256")}
-    return session.bind(request, selected, raw, nav.navigation_key(), target=TARGET, pin=pin)
+    return session.bind(request, selected, raw, nav.navigation_key(), target=platform.runtime_target(), pin=pin)
 
 
 def token(rid):
@@ -192,10 +192,11 @@ def configured_profile(boot, row, profile):
     native.require(row["boot"] == boot and row["generation"] == selected.navigation["generation"]
                    and row["manifest_digest"] == selected.digest, "SQUASHFS_DESCRIPTOR_PIN")
     body = sq.authenticate(raw, selected.port, public)
-    native.require(body["schema"] == sq.VERITY_SCHEMA and TARGET in body["profiles"],
+    target = platform.runtime_target()
+    native.require(body["schema"] == sq.VERITY_SCHEMA,
                    "SQUASHFS_TARGET")
     native.require(body["image"]["bytes"] <= BUDGET, "USB_REQUIRED")
-    return body["profiles"][TARGET]
+    return platform.profile(body, target)
 
 
 def pilot_mount_options(boot):
@@ -418,7 +419,8 @@ def serve(owner, state, ready, document):
         native.require(native.sha(bound.descriptor) == state["squashfs_digest"], "SQUASHFS_DESCRIPTOR_PIN")
         cache = owner.profile/CACHE
         _private_dir(cache)
-        config = native.decode(bound.body)["profiles"][TARGET]
+        native.require(bound.target == platform.runtime_target(), "SQUASHFS_TARGET")
+        config = platform.profile(native.decode(bound.body), bound.target)
         slot_identity = slot_profile(owner, cache, config)
         floor = max(FLOOR, owner.limits["reserve_bytes"])
         activity = Activity()
@@ -442,7 +444,7 @@ def serve(owner, state, ready, document):
             def cached():
                 return full_vfs_hint(cache, slot.CRYPT, relative, size, remote_mtime)
             warm = cached()
-            telemetry = evidence.start(owner, state, admission.body, selected.port, TARGET, warm)
+            telemetry = evidence.start(owner, state, admission.body, selected.port, bound.target, warm)
             if telemetry:
                 telemetry.event("phase", phase="PRELOADING")
                 reference = observations.marker(owner.root, state)

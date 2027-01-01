@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-only staging/preflight for the existing MASTER NG SquashFS pilot.
+"""Common MASTER NG/NE preflight; staging limited to the existing NG pilot.
 
 No mount, service restart, catalogue publication, credentials or save changes.
 Run from the installed addon directory with PYTHONPATH set to that directory.
@@ -16,6 +16,7 @@ import stat
 import subprocess
 
 from lib import gaming, gaming_editorial, gaming_native_fuse as fuse
+from lib import gaming_port_calibration_platform as calibration_platform
 from lib import gaming_native_catalog as nc, gaming_native_tree as tree
 from lib import gaming_navigation as nav, gaming_remote_direct as direct
 from lib import gaming_slot3_runtime as slot, gaming_squashfs_runtime as sr
@@ -25,8 +26,9 @@ from lib.rclone_two_mount_journal import _private_dir, _replace_private, _sync
 
 
 def platform():
-    native.require(os.geteuid() == 0 and fuse.target() == "NG"
-                   and gaming_editorial.role() == "MASTER", "MASTER_NG_REQUIRED")
+    native.require(os.geteuid() == 0 and gaming_editorial.role() == "MASTER", "MASTER_REQUIRED")
+    target = calibration_platform.require_target()
+    print("TARGET="+target)
     missing = [tool for tool in sr.TOOLS if not shutil.which(tool)]
     print("MISSING_TOOLS=" + (",".join(missing) or "NONE"))
     native.require(not missing, "SQUASHFS_TOOLS_UNAVAILABLE")
@@ -123,8 +125,10 @@ def inputs(boot, descriptor, expected, hash_tree):
     public = nav.navigation_key()
     selected = tree.Selection(envelope, doc["manifest"], public)
     body = sr.sq.authenticate(raw, selected.port, public)
-    native.require(body["schema"] == sr.sq.VERITY_SCHEMA and sr.TARGET in body["profiles"],
+    target = calibration_platform.require_target()
+    native.require(body["schema"] == sr.sq.VERITY_SCHEMA,
                    "SQUASHFS_TARGET")
+    calibration_platform.profile(body, target)
     size = body["image"]["bytes"]
     native.require(size <= sr.BUDGET, "USB_REQUIRED")
     v = body["verity"]
@@ -150,6 +154,7 @@ def private_dir(path):
 
 
 def stage(row, raw, payload):
+    calibration_platform.runtime_target()
     native.require(q.read_state(q.ROOT, sr.PILOT) is None, "PILOT_ALREADY_STAGED")
     info = nav.PROFILE.lstat()
     native.require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
@@ -180,11 +185,13 @@ def main():
         parser.error("descriptor, SHA256 and tree required")
     # Disarm still works if device tools became unavailable; never force teardown.
     if args.operation == "disarm":
-        native.require(os.geteuid() == 0 and fuse.target() == "NG"
-                       and gaming_editorial.role() == "MASTER", "MASTER_NG_REQUIRED")
+        native.require(os.geteuid() == 0 and gaming_editorial.role() == "MASTER", "MASTER_REQUIRED")
+        calibration_platform.runtime_target()
         boot = gaming.BOOT.read_text().strip()
     else:
         boot = platform()
+        if args.operation == "stage":
+            calibration_platform.runtime_target()
     # Even read-only check holds admission while validating the snapshot.
     # No lock persists after this operation; a later pilot needs its own proof.
     with pilot_fence():

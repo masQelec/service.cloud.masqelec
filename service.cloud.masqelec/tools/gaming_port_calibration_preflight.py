@@ -7,6 +7,7 @@ import hashlib
 import re
 import subprocess
 from lib import gaming_port_calibration as c
+from lib import gaming_port_calibration_platform as platform
 from lib import gaming_port_calibration_delivery as delivery
 from lib import gaming_runtime_evidence_export as ex
 from lib import gaming_runtime_evidence as ev
@@ -26,16 +27,20 @@ def main():
         except Exception: checks[name]="HOLD"
     test("ROOT",lambda:os.geteuid()==0)
     def role():
-        from lib import gaming_editorial,gaming_native_fuse
-        return gaming_editorial.role()=="MASTER" and gaming_native_fuse.target()=="NG"
-    test("MASTER_NG",role)
+        from lib import gaming_editorial
+        return gaming_editorial.role()=="MASTER" and platform.target() in platform.TARGETS.values()
+    test("MASTER_SUPPORTED_TARGET",role)
+    target=platform.target()
+    print("TARGET="+(target or "UNKNOWN"))
+    print("EXISTING_RUNTIME_LANE="+("AVAILABLE" if target in platform.EXISTING_RUNTIME_TARGETS else "HOLD"))
     test("PRIVATE_PROFILE",lambda:bool(ex.private_profile(a.profile)))
     test("HMAC_EXISTING",lambda:ex.credentials(ex.load_key(a.profile))[2]!=bytes(range(32)))
     test("LAN_DIRECT",lambda:delivery.route(a.host,a.source,a.interface))
     test("CAPTURE_MARKERS_ABSENT",lambda:not any(os.path.lexists(q.ROOT/n) for n in (ev.ENABLE,obs.ENABLE,ex.ENABLE,c.ENABLE)))
     test("SENDER_GATE_ABSENT",lambda:not os.path.lexists(a.profile/delivery.GATE))
     test("STORAGE_RESERVE",lambda:shutil.disk_usage(a.profile).free>=ex.MIN_FREE+128*1024**2)
-    test("TRACEFS_READABLE",lambda:any((r/"events/block/block_bio_queue/format").is_file() and (r/"instances").is_dir() for r in (Path("/sys/kernel/tracing"),Path("/sys/kernel/debug/tracing"))))
+    inventory=platform.trace_inventory()
+    test("TRACEFS_READABLE",lambda:inventory["events"]["block/block_bio_queue"]["status"]=="PRESENT")
     test("CPU_READABLE",lambda:c._cpu() is not None)
     test("INTERFACE_READABLE",lambda:c._interface(a.interface) is not None)
     for k,v in checks.items():print(k+"="+v)
@@ -63,11 +68,11 @@ def main():
     for name,value in readings.items():
         print(name.upper()+"="+(str(value) if value is not None else "UNKNOWN"))
     print("CAPTURE_RESOURCE_SAFETY="+(capture.abort_reason(readings) or "NO_THRESHOLD_OBSERVED"))
-    for event in ("syscalls/sys_enter_read","syscalls/sys_enter_pread64",
-                  "filemap/mm_filemap_add_to_page_cache","fuse/fuse_request_send"):
-        present=any((r/"events"/event/"format").is_file() for r in
-                    (Path("/sys/kernel/tracing"),Path("/sys/kernel/debug/tracing")))
-        print("TRACEPOINT_"+event.replace("/","_").upper()+"="+("PRESENT" if present else "UNKNOWN"))
+    for event,row in inventory["events"].items():
+        name=event.replace("/","_").upper()
+        print("TRACEPOINT_"+name+"="+row["status"])
+        if row["sha256"]:
+            print("TRACE_FORMAT_"+name+"="+row["sha256"]+" FIELDS="+",".join(row["fields"]))
     print("RAW_CAPTURE_LOCAL=PREPARED")
     print("LOGICAL_READS_COMPLETE=UNKNOWN")
     print("RCLONE_PAYLOAD_ATTRIBUTION=UNKNOWN")
