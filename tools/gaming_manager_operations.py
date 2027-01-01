@@ -20,7 +20,8 @@ from gaming_import_transfer import validate, fingerprint, execute, private_dir, 
 from gaming_remote_qualification import (discover, STATE, MOUNT, JOB, DirectRead,
                                          preflight, probe_prepare, probe_resume)
 from gaming_import import canonical_root, separate
-from gaming_ubuntu_stage import write_file, validate_baseline, preview_resolver, carried_native
+from gaming_ubuntu_stage import write_file, validate_baseline, preview_resolver, carried_native, verify_media
+from gaming_manager_timing import phase
 from gaming_ubuntu_download import pinned_public
 
 EDITABLE = nav.EDITORIAL | {"title", "description"}
@@ -114,12 +115,14 @@ def import_plan(path, digest, probe, output):
     private_dir(STATE)
     if probe is None:
         print("ONEDRIVE_QUALIFICATION=CHECKING", flush=True)
-        probe = automatic_probe(binding, digest, STATE)
+        with phase("import_qualification"):
+            probe = automatic_probe(binding, digest, STATE)
         print("ONEDRIVE_QUALIFICATION=PASS", flush=True)
     else:
         require(JOB.fullmatch(probe), "PROBE_ID_REQUIRED")
     remote = ImportRemote(binding, probe, {row["destination"]:(digest,) for row in doc["files"]}, True)
-    receipt = execute(doc, digest, STATE, remote, authorized=True)
+    with phase("import_transfer_verified"):
+        receipt = execute(doc, digest, STATE, remote, authorized=True)
     require(all(row["status"]=="VERIFIED" for row in receipt["files"].values()), "IMPORT_NOT_VERIFIED")
     private_dir(output)
     record(output, receipt)
@@ -161,15 +164,24 @@ def edited_row(row, changes):
             result[k]=v
     return result
 
-def copy_media(lib, indexed, output, replacements=None):
+def copy_media(lib, indexed, output, replacements=None, *, full=True):
     replacements = replacements or {}
-    count=0
+    count=0; inherited=[]
+    # Only signed baseline descriptors may be reused without rereading bytes
+    # for a local editorial preview; the seal still verifies the complete set.
+    known={}
+    if not full:
+        _, previous, _=validate_baseline(lib.baseline,pinned_public_for(lib))
+        known=gaming_media_store.descriptors(previous)
     for digest, image in gaming_media_store.descriptors(indexed).items():
         path=c.media_path(image)
-        # Existing immutable blobs are always verified, not rewritten.
-        existing=lib.baseline.read(path,c.MEDIA_LIMIT)
-        if existing is not None:
-            c.check_media(existing,image)
+        if path in lib.baseline.paths:
+            mode,kind,_=lib.baseline.paths[path]
+            require(mode=="100644" and kind=="blob","BASELINE_MEDIA_MODE")
+            if full or known.get(digest)!=image:
+                inherited.append(image)
+            if digest in replacements:
+                c.check_media(replacements[digest],image)
             continue
         raw=replacements.get(digest)
         if raw is None:
@@ -177,12 +189,14 @@ def copy_media(lib, indexed, output, replacements=None):
             raw=read_handoff(lib.stage,path,c.MEDIA_LIMIT)
         write_file(output,path,c.check_media(raw,image))
         count+=1
+    verify_media(lib.baseline,inherited)
     return count
 
+
 def edit_candidate(lib, gid, expected, changes, images, output):
-    require(lib.stage is not None and lib.manifest["generation"]==expected, "CANDIDATE_CHANGED")
+    require(lib.manifest["generation"]==expected, "CANDIDATE_CHANGED")
     require(gid in lib.games and set(images)<=nav.MEDIA,"GAME_OR_IMAGE_INVALID")
-    safe_output(output,(MOUNT,lib.stage,lib.baseline.repo))
+    safe_output(output,(MOUNT,lib.baseline.repo,*([lib.stage] if lib.stage else [])))
     require(lib.games[gid].get("format") != "native", "NATIVE_EDITORIAL_REQUIRES_MANIFEST_WORKFLOW")
     row=edited_row(lib.games[gid],changes)
     row["images"]=dict(row["images"])
@@ -202,10 +216,12 @@ def edit_candidate(lib, gid, expected, changes, images, output):
                   revision=old["revision"]+int(old["generation"]!=generation))
     resolver=preview_resolver(manifest,indexed,nav.resolver_object(manifest,lib.resolver),previous)
     private_dir(output)
-    new_media=copy_media(lib,indexed,output,replacements)
+    new_media=copy_media(lib,indexed,output,replacements,full=False)
+    mapping_raw=(read_handoff(lib.stage,"mapping.json",32*1024**2) if lib.stage else
+                 c.encode({"library":nav.LIBRARY,"generation":old["generation"],"games":{
+                     p:{"gc_id":g,"resource_revision":lib.games[g]["resource_revision"]} for g,p in lib.resolver.items()}}))
     for path,payload in ((nav.object_path(manifest),raw),(nav.resolver_path(manifest),c.encode(resolver)),
-                         ("candidate.json",c.encode(manifest)),
-                         ("mapping.json",read_handoff(lib.stage,"mapping.json",32*1024**2))):
+                         ("candidate.json",c.encode(manifest)),("mapping.json",mapping_raw)):
         write_file(output,path,payload)
     report={"baseline":old,"candidate":manifest,"signed":False,"published":False,
             "new_media":new_media,"manual_game":gid,"previous_generation":expected}
@@ -236,7 +252,8 @@ def signed_commit(lib, expected, keys, output, scanner):
     read_private(keys / "navigation-signing.pem")
     safe_output(output,(baseline.repo,lib.stage,MOUNT,keys))
     wanted={gid:(path,lib.games[gid]["resource_revision"]) for gid,path in lib.resolver.items()}
-    require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
+    with phase("seal_inventory"):
+        require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     private_dir(output)
     indexed={"schema":nav.VERSION,"library":nav.LIBRARY,"games":lib.games}
     raw=c.encode(indexed)
@@ -244,10 +261,10 @@ def signed_commit(lib, expected, keys, output, scanner):
     require(all(nav.editorial_fields(row)=={k:row[k] for k in nav.EDITORIAL if k in row} for row in lib.games.values()),"EDITORIAL_FIELDS_INVALID")
     c.checked_bytes(raw,m["bytes"],m["generation"],nav.LIMIT)
     resolver=preview_resolver(m,indexed,nav.resolver_object(m,lib.resolver),previous)
-    fresh=copy_media(lib,indexed,output)
+    with phase("seal_media"):
+        fresh=copy_media(lib,indexed,output)
     binding=nav.sign_binding(m,resolver,keys,public_key=public)
     nav.authenticate_binding(m,resolver,binding,public_key=public)
-    require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     payloads={nav.object_path(m):raw,nav.resolver_path(m):c.encode(resolver),
               nav.binding_path(m):c.encode(binding),nav.MANIFEST:c.encode(m)}
     payloads.update(carried_native(baseline,old,previous,m,indexed,resolver,binding,keys,public))
@@ -362,7 +379,8 @@ def main():
     imp.add_argument("--confirm-exclusive-account-writer",action="store_true",required=True)
     for action in ("edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan"):
         cmd=sub.add_parser(action)
-        for x in ("dist","public-key","stage","output"): cmd.add_argument("--"+x,type=Path,required=True)
+        for x in ("dist","public-key","output"): cmd.add_argument("--"+x,type=Path,required=True)
+        cmd.add_argument("--stage",type=Path,required=action not in {"edit","scrape-one","scrape-repair"})
         for x in ("ref","generation"): cmd.add_argument("--"+x,required=True)
         if action=="edit":
             cmd.add_argument("--request",type=Path,required=True)

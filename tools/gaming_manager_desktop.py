@@ -258,8 +258,8 @@ class App:
         counts=self.library.counts()
         for title,n,icon,style in (
             ("Juegos",len(self.library.games),"view-grid-symbolic","accent"),
-            ("Completos",counts["READY"],"emblem-ok-symbolic","success"),
-            ("Incompletos",counts["INCOMPLETE"],"dialog-warning-symbolic","warning"),
+            ("Fichas completas",counts["READY"],"emblem-ok-symbolic","success"),
+            ("Fichas incompletas",counts["INCOMPLETE"],"dialog-warning-symbolic","warning"),
             ("Ports",counts["NATIVE"],"applications-games-symbolic","accent"),
             ("Otros",len(self.library.games)-counts["READY"]-counts["INCOMPLETE"]-counts["NATIVE"],"view-list-symbolic","dim-label")):
             card=box(False,10); card.add_css_class("card"); card.set_hexpand(True)
@@ -337,6 +337,10 @@ class App:
         self.detail.append(Gtk.Separator())
         self.detail.append(label("Descripción","heading"))
         desc=label(row.get("description") or "Sin descripción");desc.set_max_width_chars(65);self.detail.append(desc)
+        if self.library.state(gid)!="NATIVE":
+            missing=self.library.missing_editorial(gid)
+            if missing:self.detail.append(label("Datos ausentes: "+", ".join(missing),"dim-label"))
+            self.detail.append(label("Historial scraper: "+STATUS[self.library.worker_state(gid)],"dim-label"))
         if self.library.state(gid)=="NATIVE":
             self.detail.append(button("Gestionar port",lambda:self.select_port(gid),"applications-games-symbolic",True))
         else:
@@ -348,6 +352,8 @@ class App:
     def base_fields(self):
         if not self.library or not self.workspace or self.pending_load: raise ValueError("LIBRARY_NOT_READY")
         return {k:self.workspace[k] for k in ("dist","ref","public-key")}
+    def editorial_fields(self):
+        return {**self.base_fields(),"stage":self.workspace["stage"],"generation":self.workspace["generation"]}
     def candidate_fields(self):
         if not self.library or not self.library.stage: raise ValueError("Carga primero un candidato local")
         return {**self.base_fields(),"stage":self.workspace["stage"],"generation":self.workspace["generation"]}
@@ -507,7 +513,7 @@ class App:
         p=self.pages["catalog"]; self.title(p,"Catálogo","Preparación incremental, firma local y publicación explícita")
         self.catalog_state=label("Pendiente de verificar","title-3"); p.append(self.catalog_state)
         self.batch_status=label("","dim-label"); p.append(self.batch_status)
-        for t,cb,ic,accent in [("Preparar catálogo sin firma",self.catalog,"document-new-symbolic",True),("Reconciliar copia editorial",self.editorial,"view-refresh-symbolic",False),("Scraping de novedades",self.scrape,"system-search-symbolic",False),("Completar fichas pendientes",lambda:self.scrape_repair(True),"list-add-symbolic",False),("Firmar candidato local",self.seal,"document-properties-symbolic",False),("Verificar revisión publicada",self.check_remote,"network-server-symbolic",False),("Publicar catálogo",self.publish_catalog,"document-send-symbolic",False),("Lote de manifiestos",self.batch_manifests,"folder-documents-symbolic",False)]:
+        for t,cb,ic,accent in [("Preparar catálogo sin firma",self.catalog,"document-new-symbolic",True),("Reconciliar copia editorial",self.editorial,"view-refresh-symbolic",False),("Scraping de novedades",self.scrape,"system-search-symbolic",False),("Completar fichas pendientes",lambda:self.scrape_repair(True),"list-add-symbolic",False),("Firmar candidato local",self.seal,"document-properties-symbolic",False),("Verificar revisión publicada",self.check_remote,"network-server-symbolic",False),("Publicar catálogo",self.publish_catalog,"document-send-symbolic",False),("Publicar con lote firmado",lambda:self.publish_catalog(include_batch=True),"document-send-symbolic",False),("Lote de manifiestos",self.batch_manifests,"folder-documents-symbolic",False)]:
             p.append(button(t,lambda f=cb:self.guarded(f),ic,accent))
         self.catalog_log=textview(); p.append(scroll(self.catalog_log))
     def refresh_catalog(self):
@@ -574,20 +580,19 @@ class App:
             if not self.authorize("Firma","Firma local de manifiestos.","FIRMAR"):return
             fields.update({"signing-key":key,"approved":True})
         self.submit("batch",fields)
-    def publish_catalog(self):
+    def publish_catalog(self,include_batch=False):
         if not self.library or self.library.stage: raise ValueError("Activa explícitamente el candidato firmado desde Tareas antes de publicar.")
-        parent=self.ask("Publicación","Commit remoto esperado de lab/gaming-catalog-v2",value="")
-        if not parent:return
-        fields={**self.base_fields(),"parent":parent.strip()}
-        if self.ask("Manifiestos","¿Incluir un lote firmado?",confirm="Incluir"):
+        fields={**self.base_fields(),"parent":"auto"}
+        if include_batch:
             batch=self.choose_path(directory=True,title="Resultado del lote firmado")
             rules=self.policy_fields() if batch else None
             if not rules:return
             fields.update({"batch":batch,**rules})
-        if self.authorize("Publicación real","Solo lab/gaming-catalog-v2. Verifica catálogo y lote.","PUBLICAR"):self.submit("publish",{**fields,"approved":True})
+        if self.authorize("Publicación real","Solo lab/gaming-catalog-v2. Se comprobará automáticamente el commit remoto y no se sobrescribirán cambios concurrentes.","PUBLICAR"):
+            self.submit("publish",{**fields,"approved":True})
     def edit_game(self):
         try:
-            fields=self.candidate_fields(); gid=self.selected; row=self.library.games[gid]
+            fields={**self.base_fields(),"stage":self.workspace["stage"],"generation":self.workspace["generation"]}; gid=self.selected; row=self.library.games[gid]
             if self.library.state(gid)=="NATIVE": raise ValueError("Ficha vinculada al manifiesto nativo")
             if any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):raise ValueError("Espera a que termine la tarea pendiente.")
         except (KeyError,ValueError) as e: self.notify(e); return
@@ -625,7 +630,7 @@ class App:
         win.connect("close-request",closed); win.present()
     def scrape_one(self):
         def run():
-            fields=self.candidate_fields(); gid=self.selected
+            fields=self.editorial_fields(); gid=self.selected
             if gid not in self.library.resolver:raise ValueError("Selecciona una ROM")
             query=self.ask("ScreenScraper","Título o gameid=123",value=self.library.games[gid]["title"])
             if query and self.ask("Consulta real","¿Autorizar una búsqueda real? Se revisará el resultado."):
@@ -634,7 +639,7 @@ class App:
     def scrape_repair(self,all_pending=False):
         def run():
             from gaming_manager_repair import plan,policy,policy_path
-            fields=self.candidate_fields(); budgets=policy(policy_path()); ready=provider_choices(self.workspace["database"],budgets)
+            fields=self.editorial_fields(); budgets=policy(policy_path()); ready=provider_choices(self.workspace["database"],budgets)
             if not ready:raise ValueError("No hay proveedores autorizados configurados.")
             eligible={r["game"] for r in plan(self.library) if r["qualified"]}
             selected=[] if all_pending else [self.selected]

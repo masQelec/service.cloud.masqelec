@@ -23,7 +23,7 @@ from lib import gaming_catalog as c, gaming_navigation as nav
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_import_transfer import lock, private_dir, lease_fds
 from gaming_remote_qualification import discover, STATE, DirectRead
-from gaming_manager import safe_output, require_stable_mount, direct_scan, identities, build_candidate
+from gaming_manager import editorial_mapping, safe_output, require_stable_mount, direct_scan, identities, build_editorial_candidate
 from gaming_ubuntu_stage import write_file
 from gaming_manager_operations import WORKER_FILES, require, pinned_public_for
 from gaming_manager_editorial_db import worker_base, exclusive_file
@@ -97,7 +97,7 @@ def plan(lib):
     rows=[]
     for gid in sorted(lib.resolver,key=lambda g:(lib.games[g]["platform"],lib.games[g]["title"].casefold(),g)):
         row=lib.games[gid]
-        absent=missing(row)
+        absent=lib.missing_editorial(gid) if hasattr(lib,"missing_editorial") else missing(row)
         if absent:
             rows.append({"game":gid,"title":row["title"],"platform":row["platform"],
                          "missing":absent,"qualified":row["platform"] not in EXCLUDED
@@ -136,7 +136,7 @@ def quota_stop(log, provider):
 
 
 def repair(lib, expected, worker, database, output, *, provider="auto", limit=10, gids=None, query=None):
-    require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
+    require(lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(provider=="auto" or provider in PROVIDERS,"PROVIDER_UNKNOWN")
     require(type(limit) is int and 1<=limit<=100,"SCRAPE_LIMIT")
     candidates=plan(lib)
@@ -163,7 +163,7 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
     binding=discover()
     # Ubuntu remains RW. No mount transition is performed.
     require_stable_mount(binding)
-    safe_output(output,(binding.mount,base,lib.stage,lib.baseline.repo,worker.parent))
+    safe_output(output,(binding.mount,base,*([lib.stage] if lib.stage else []),lib.baseline.repo,worker.parent))
     private_dir(output)
     ready={p:credential_ready(config,p) for p in order}
     require(any(ready.values()),"PROVIDER_CREDENTIALS_MISSING")
@@ -184,7 +184,7 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
         require(exporter.is_file(),"C13_EXPORTER_MISSING")
         helptext=subprocess.run([str(binary),"--help"],capture_output=True,check=True,timeout=30).stdout.decode(errors="replace")
         require("--query" in helptext,"SCRAPER_QUERY_UNSUPPORTED")
-    mapping=c.decode(read_handoff(lib.stage,"mapping.json",32*1024**2))
+    mapping=editorial_mapping(lib)
     wanted={g:(p,lib.games[g]["resource_revision"]) for g,p in lib.resolver.items()}
     require(mapping["games"]=={p:{"gc_id":g,"resource_revision":rev} for g,(p,rev) in wanted.items()},"MAPPING_CHANGED")
     root=binding.mount/"roms"
@@ -317,7 +317,8 @@ def repair(lib, expected, worker, database, output, *, provider="auto", limit=10
             for image in objects.values():
                 key=c.media_path(image)
                 write_file(batch,key,c.check_media(read_handoff(output/"objects",key,c.MEDIA_LIMIT),image))
-            result=build_candidate(lib.baseline,pinned_public_for(lib),scanner,output/"candidate",[batch],previous_stage=lib.stage)
+            result=build_editorial_candidate(lib,pinned_public_for(lib),output/"candidate",[batch])
+            scanner()
             candidate=result["candidate"]
             # Final proof: no preexisting field, media, native row or other game changed.
             from gaming_manager_desktop_model import Library

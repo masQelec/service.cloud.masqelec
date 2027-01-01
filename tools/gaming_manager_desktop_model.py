@@ -113,7 +113,7 @@ class Library:
         return cls(m, indexed["games"], resolved["paths"], open_database(database),
                    stage, baseline, mapping)
 
-    def state(self, gid):
+    def worker_state(self, gid):
         if gid in self.games and gid not in self.resolver:
             return "NATIVE"
         status = self.statuses.get(gid)
@@ -124,6 +124,20 @@ class Library:
         if revision != current or (state == "READY" and processed != current):
             return "STALE"
         return state if state in STATUS else "UNKNOWN"
+
+    def missing_editorial(self, gid):
+        row=self.games[gid]
+        # Same policy as multiprovider repair: description and three images.
+        absent=sorted(nav.MEDIA-set(row["images"]))
+        if not row.get("description","").strip(): absent.append("description")
+        return absent
+
+    def state(self, gid):
+        if gid in self.games and gid not in self.resolver:
+            return "NATIVE"
+        if gid not in self.games:
+            return "UNKNOWN"
+        return "INCOMPLETE" if self.missing_editorial(gid) else "READY"
 
     def counts(self):
         return Counter(self.state(gid) for gid in self.games)
@@ -308,7 +322,9 @@ def command(action, fields, output, *, executable=sys.executable):
             cmd.extend(["--authorize-import","--confirm-exclusive-account-writer"])
         else:
             for key in ("dist","ref","public-key","stage","generation"):
-                option(key)
+                if key=="stage" and action in {"edit","scrape-one","scrape-repair"} and fields.get(key)=="":
+                    fields.pop(key)
+                else: option(key)
             if action=="edit":
                 for key in ("request","request-sha256"): option(key)
             elif action=="seal":
@@ -387,6 +403,7 @@ class Jobs:
             self.child = None
             self.active = None
             self.cancel_at = None
+            self.started_at = None
             for path in sorted(state.glob("job-*")):
                 if path.is_symlink() or not path.is_dir() or not re.fullmatch(r"job-[a-f0-9]{32}", path.name):
                     continue
@@ -621,6 +638,10 @@ class Jobs:
                             log.write(b"\nBLOCKED=WORKSPACE_CHANGED_OR_INVALID; RESULT_PRESERVED\n")
                 row["status"] = "CANCELLED" if self.cancel_at is not None else "DONE" if code == 0 else "FAILED"
                 row["returncode"] = code
+                if self.started_at is not None:
+                    with (self.state / row["id"] / "output.log").open("ab") as log:
+                        log.write(f"\nTIMING phase=job_total seconds={time.monotonic()-self.started_at:.3f}\n".encode())
+                self.started_at = None
                 self.save(row)
                 self.active = self.child = self.cancel_at = None
                 changed = True
@@ -642,6 +663,7 @@ class Jobs:
                     self.child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log,
                         stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(self.fd,))
                 self.active = jid
+                self.started_at = time.monotonic()
                 row["status"] = "RUNNING"
             except (OSError,ValueError,TypeError,KeyError) as exc:
                 self.fail_job(row, exc)

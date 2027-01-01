@@ -47,8 +47,8 @@ class GitBaseline:
             self.paths[path.decode()] = (mode, kind, oid)
 
 
-    def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args], stderr=subprocess.DEVNULL, timeout=120)
+    def git(self, *args, **kwargs):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], stderr=subprocess.DEVNULL, timeout=120, **kwargs)
 
     def read(self, path, maximum):
         require(github.CONTENT_PATH.fullmatch(path), "BASELINE_PATH")
@@ -61,6 +61,47 @@ class GitBaseline:
         raw = self.git("cat-file", "blob", oid)
         require(len(raw) == size, "BASELINE_READ")
         return raw
+
+    def verify_media(self, descriptors):
+        """Check immutable blobs with bounded Git batches, not 2 processes/image.
+        Object IDs come only from the pinned tree. Size check precedes payload.
+        """
+        from gaming_manager_timing import phase
+        def chunk(items):
+            query=b"".join(oid.encode()+b"\n" for oid,image in items)
+            head=self.git("cat-file","--batch-check",input=query).splitlines()
+            expected=[f'{oid} blob {image["bytes"]}'.encode() for oid,image in items]
+            require(head==expected,"BASELINE_MEDIA_SIZE_OR_TYPE")
+            payload=self.git("cat-file","--batch",input=query)
+            offset=0
+            for line,(_,image) in zip(expected,items):
+                prefix=line+b"\n"
+                require(payload[offset:offset+len(prefix)]==prefix,"BASELINE_MEDIA_HEADER")
+                offset+=len(prefix)
+                end=offset+image["bytes"]
+                require(payload[end:end+1]==b"\n","BASELINE_MEDIA_READ")
+                c.check_media(payload[offset:end],image)
+                offset=end+1
+            require(offset==len(payload),"BASELINE_MEDIA_TRAILING")
+        with phase("git_media_verify"):
+            items=[]; total=0
+            for image in descriptors:
+                path=c.media_path(image)
+                require(path in self.paths,"BASELINE_MEDIA_MISSING")
+                mode,kind,oid=self.paths[path]
+                require(mode=="100644" and kind=="blob" and 0<image["bytes"]<=c.MEDIA_LIMIT,"BASELINE_MEDIA_MODE")
+                if items and (len(items)>=256 or total+image["bytes"]>32*1024**2):
+                    chunk(items);items=[];total=0
+                items.append((oid,image));total+=image["bytes"]
+            if items: chunk(items)
+
+
+def verify_media(transport, descriptors):
+    if isinstance(transport,GitBaseline):
+        transport.verify_media(descriptors)
+    else:
+        for image in descriptors:
+            c.check_media(c.fetch(transport,c.media_path(image),c.MEDIA_LIMIT),image)
 
 
 def validate_baseline(transport, public):
@@ -137,15 +178,19 @@ class StageMedia:
                     file.write(raw)
             self.objects[digest] = dict(image)
 
-    def verify_all(self, indexed):
+    def verify_all(self, indexed, *, inherited=None):
         wanted = gaming_media_store.descriptors(indexed)
+        trusted=gaming_media_store.descriptors(inherited) if inherited is not None else {}
+        remaining=[]
         for digest, image in wanted.items():
             path = c.media_path(image)
             if digest in self.objects and digest not in self.reused:
-                raw = read_handoff(self.root, path, c.MEDIA_LIMIT)
+                c.check_media(read_handoff(self.root,path,c.MEDIA_LIMIT),image)
             else:
-                raw = c.fetch(self.baseline, path, c.MEDIA_LIMIT)
-            c.check_media(raw, image)
+                if trusted.get(digest)==image and self.baseline.paths.get(path,())[:2]==("100644","blob"):
+                    continue
+                remaining.append(image)
+        verify_media(self.baseline,remaining)
         require(self.objects.keys() <= wanted.keys(), "UNREFERENCED_STAGE_MEDIA")
 
 

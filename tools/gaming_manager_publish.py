@@ -9,13 +9,14 @@ import tempfile
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_media_store
 from lib import gaming_download_manifest as m, gaming_direct_policy as policy
 from lib.gaming_catalog_runtime import read_handoff
-from gaming_ubuntu_stage import GitBaseline, validate_baseline, native_rows, native_port
+from gaming_ubuntu_stage import GitBaseline, validate_baseline, native_rows, native_port, verify_media
 from lib import gaming_native_catalog as nc
 from gaming_ubuntu_download import pinned_public, verified_policy, manifest_path, Source
 from gaming_manager_batch import live_matches
 from gaming_manager import direct_scan, identities, require_stable_mount, safe_output
 from gaming_remote_qualification import STATE, discover, DirectRead
 from gaming_import_transfer import private_dir, lock, record
+from gaming_manager_timing import phase
 
 BRANCH = "refs/heads/lab/gaming-catalog-v2"
 ORIGINS = {"git@github.com:masQelec/cloud.masqelec.git",
@@ -69,14 +70,12 @@ def prepare_commit(repo, parent, candidate, public, rules, source, scanner, outp
     port=native_port(base,old,public)
     m.require(native_port(signed,new,public)==port,"NATIVE_MANIFEST_CHANGED")
     wanted={gid:(path,index["games"][gid]["resource_revision"]) for gid,path in resolver["paths"].items()}
-    m.require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     allowed={nav.MANIFEST,nav.object_path(new),nav.resolver_path(new),nav.binding_path(new)}
     if port is not None:
         allowed.add(nc.object_path(new))
-    for image in gaming_media_store.descriptors(index).values():
-        path=c.media_path(image)
-        allowed.add(path)
-        c.check_media(signed.read(path,c.MEDIA_LIMIT),image)
+    descriptors=gaming_media_store.descriptors(index)
+    allowed.update(c.media_path(image) for image in descriptors.values())
+    verify_media(signed,descriptors.values())
     changes=changed(repo,parent,candidate)
     m.require(all(p in allowed and (s=="A" or (p==nav.MANIFEST and s=="M"))
                   for p,s in changes.items()),"CANDIDATE_CHANGE_NOT_ALLOWED")
@@ -102,8 +101,15 @@ def prepare_commit(repo, parent, candidate, public, rules, source, scanner, outp
             live_matches(verified.body,m.closure(doc,gid,rules),source)
             if raw!=signed.read(path,m.MAX_MANIFEST):
                 updates[path]=raw
-    m.require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
+    with phase("publish_inventory"):
+        m.require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     m.require(changes or updates,"NOTHING_TO_PUBLISH")
+    if not updates:
+        # Exact already-authenticated signed direct child, no needless new tree/commit.
+        report={"parent":parent,"commit":candidate,"candidate":candidate,"generation":new["generation"],
+                "revision":new["revision"],"files_changed":len(changes),"manifests_changed":0,"published":False}
+        record(output,report,"report.json")
+        return report
     # Retain exact original tree, change only explicitly verified objects.
     with tempfile.TemporaryDirectory() as temp:
         env={"GIT_INDEX_FILE":str(Path(temp)/"index")}
@@ -134,8 +140,13 @@ def publish(repo, report):
     observed=remote_head(repo)
     if observed != report["commit"]:
         m.require(observed==report["parent"],"REMOTE_HEAD_CHANGED")
-        # No force push. Concurrent divergent updates are rejected by Git.
-        git(repo,"push","--porcelain","origin",report["commit"]+":"+BRANCH)
+        # Exact compare-and-swap, including concurrent remote rewind. Require
+        # direct-child ancestry before the lease; no non-fast-forward allowed.
+        m.require(git(repo,"rev-list","--parents","-n","1",report["commit"]).decode().split()
+                  ==[report["commit"],report["parent"]],"CANDIDATE_PARENT_INVALID")
+        with phase("publish_push"):
+            git(repo,"push","--porcelain","--force-with-lease="+BRANCH+":"+report["parent"],
+                "origin",report["commit"]+":"+BRANCH)
     m.require(remote_head(repo)==report["commit"],"REMOTE_READBACK_MISMATCH")
     return dict(report,published=True)
 
@@ -153,9 +164,18 @@ def main():
     p.add_argument("--authorize-publish",action="store_true",required=True)
     a=p.parse_args()
     try:
-        m.require(SHA.fullmatch(a.parent) and SHA.fullmatch(a.ref),"INVALID_COMMIT")
+        m.require((a.parent=="auto" or SHA.fullmatch(a.parent)) and SHA.fullmatch(a.ref),"INVALID_COMMIT")
         check_origin(a.dist)
-        m.require(remote_head(a.dist)==a.parent,"REMOTE_HEAD_CHANGED")
+        with phase("publish_remote_head"):
+            observed=remote_head(a.dist)
+        if a.parent=="auto":
+            a.parent=observed
+        m.require(observed==a.parent,"REMOTE_HEAD_CHANGED")
+        if a.ref!=a.parent:
+            m.require(git(a.dist,"rev-list","--parents","-n","1",a.ref).decode().split()==[a.ref,a.parent],
+                      "REMOTE_HEAD_CHANGED")
+        else:
+            m.require(a.batch is not None,"NOTHING_TO_PUBLISH")
         public=pinned_public(a.public_key)
         rules=None
         if a.batch:

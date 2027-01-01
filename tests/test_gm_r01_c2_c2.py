@@ -73,7 +73,7 @@ class EditorialTests(unittest.TestCase):
     def test_native_state_ignores_rom_receipts(self):
         lib = Library({}, {"port":{"title":"Port","platform":"ports","images":{}}, "rom":{"title":"ROM","resource_revision":"x","platform":"nes","images":{}}}, {"rom":"roms/a"},
                       {"port":("x","x","READY"), "rom":("x","x","READY")}, None, None, None)
-        self.assertEqual(lib.counts(), {"NATIVE":1,"READY":1})
+        self.assertEqual(lib.counts(), {"NATIVE":1,"INCOMPLETE":1})
         self.assertEqual(lib.select(state="NATIVE"), ["port"])
     def test_workspace_db_fence_and_cli(self):
         fields = {"dist":"/d","ref":"ref","public-key":"/k","stage":"/s","generation":"g",

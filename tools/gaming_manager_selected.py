@@ -11,7 +11,8 @@ from lib import gaming_catalog as c, gaming_navigation as nav
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_import_transfer import private_dir, lock, lease_fds
 from gaming_remote_qualification import discover, STATE, DirectRead
-from gaming_manager import safe_output, require_stable_mount, direct_scan, identities, build_candidate
+from gaming_manager import editorial_mapping, safe_output, require_stable_mount, direct_scan, identities, build_editorial_candidate, direct_revision
+from gaming_manager_timing import phase
 from gaming_ubuntu_stage import write_file
 from gaming_manager_operations import WORKER_FILES, require, pinned_public_for
 
@@ -52,7 +53,7 @@ def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=Fals
                 not any(k in lib.games[gid] for k in nav.EDITORIAL),"AUTOMATIC_EDITED_GAME")
     else:
         query=query_value(query)
-    require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
+    require(lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(gid in lib.games,"GAME_NOT_FOUND")
     row=lib.games[gid]
     require(gid in lib.resolver,"NATIVE_SCRAPE_UNSUPPORTED")
@@ -66,7 +67,7 @@ def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=Fals
     require(worker.name=="gamingcloud-worker.py","WORKER_PATH")
     binding=discover()
     require_stable_mount(binding)
-    safe_output(output,(binding.mount,base,lib.stage,lib.baseline.repo,worker.parent))
+    safe_output(output,(binding.mount,base,*([lib.stage] if lib.stage else []),lib.baseline.repo,worker.parent))
     private_dir(output)
     tools=private_dir(output/"worker-tools")
     for name,digest in WORKER_FILES.items():
@@ -82,7 +83,7 @@ def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=Fals
     require(exporter.is_file(),"C13_EXPORTER_MISSING")
     helptext=subprocess.run([str(binary),"--help"],capture_output=True,check=True,timeout=30).stdout.decode(errors="replace")
     if not automatic: require("--query" in helptext,"SCRAPER_QUERY_UNSUPPORTED")
-    mapping=c.decode(read_handoff(lib.stage,"mapping.json",32*1024**2))
+    mapping=editorial_mapping(lib)
     require(mapping["games"]=={p:{"gc_id":g,"resource_revision":lib.games[g]["resource_revision"]} for g,p in lib.resolver.items()},"MAPPING_CHANGED")
     root=binding.mount/"roms"
     private_dir(STATE)
@@ -93,24 +94,26 @@ def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=Fals
             require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and stat.S_IMODE(info.st_mode)==0o600 and info.st_nlink==1,"WORKER_LOCK_UNSAFE")
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             fds=(*lease_fds(),fd)
-            def scanner():
-                check_scrape_mount(binding,root,path)
-                return direct_scan(DirectRead(binding))
             def fence():
-                require(identities(scanner())=={g:(p,lib.games[g]["resource_revision"]) for g,p in lib.resolver.items()},"RESOURCE_CHANGED")
-                return w["revision"](root,path)
+                check_scrape_mount(binding,root,path)
+                revision,remote_identity=direct_revision(DirectRead(binding),path,with_identity=True)
+                require(revision==row["resource_revision"],"RESOURCE_CHANGED")
+                stamp=w["revision"](root,path)
+                require(stamp[0]==row["resource_revision"],"RESOURCE_CHANGED")
+                return stamp,remote_identity
             check_scrape_mount(binding,root,path)
             info=root.stat()
             print(f"SCRAPE_MOUNT_ID={binding.mount_id}; PID={binding.pid}; DEVICE={info.st_dev}; ROMS_INODE_OBSERVED={info.st_ino}",flush=True)
             before=fence()
-            require(before[0]==row["resource_revision"],"RESOURCE_CHANGED")
+            require(before[0][0]==row["resource_revision"],"RESOURCE_CHANGED")
             cache=private_dir(output/"cache")
             gamelists=private_dir(output/"gamelists")
             media=private_dir(output/"media")
             platform=row["platform"]
             rom=binding.mount/path
             try:
-                w["run"]([binary,"-c",config,"-p",platform,"-s","screenscraper","-i",root/platform,
+                with phase("scrape_provider"):
+                    w["run"]([binary,"-c",config,"-p",platform,"-s","screenscraper","-i",root/platform,
                       "-d",cache,"-g",gamelists,"-o",media,"-t","1",*([] if automatic else ["--query="+query]),rom],
                      output/"scrape.log",fds)
             except (ValueError,subprocess.SubprocessError) as exc:
@@ -131,7 +134,8 @@ def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=Fals
             subset={**mapping,"games":{path:mapping["games"][path]}}
             write_file(output,"mapping-export.json",c.encode(subset))
             try:
-                w["run"]([sys.executable,exporter,"--editorial",editorial,"--mapping",output/"mapping-export.json",
+                with phase("scrape_c13_export"):
+                    w["run"]([sys.executable,exporter,"--editorial",editorial,"--mapping",output/"mapping-export.json",
                       "--output",output/"c13"],output/"export.log",fds,180)
             except (ValueError,subprocess.SubprocessError):
                 if automatic: raise ValueError("SCRAPER_EXPORT_PROCESS_FAILED") from None
@@ -140,8 +144,7 @@ def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=Fals
             require(set(rows)=={gid},"SCRAPER_NO_MATCH")
             batch=output/"c13"/rows[gid]["batch"]
             require(fence()==before,"RESOURCE_CHANGED")
-            result=build_candidate(lib.baseline,pinned_public_for(lib),scanner,output/"candidate",
-                                   [batch],previous_stage=lib.stage)
+            result=build_editorial_candidate(lib,pinned_public_for(lib),output/"candidate",[batch])
             require(fence()==before,"RESOURCE_CHANGED")
             entry=c.decode(read_handoff(batch,"editorial.json",8*1024**2))["games"][gid]
             report={"game":gid,"query":query,"previous_generation":expected,"previous_title":row["title"],

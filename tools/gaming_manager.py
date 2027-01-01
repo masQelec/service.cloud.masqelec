@@ -3,6 +3,7 @@
 No automatic publication or device mutation. Explicit approval for import/sign.
 """
 import argparse
+from gaming_manager_timing import phase
 from collections import Counter
 from contextlib import closing
 import json
@@ -131,6 +132,10 @@ class ImportRemote(DirectRead):
 
 
 def direct_scan(remote):
+    with phase("direct_inventory"):
+        return _direct_scan(remote)
+
+def _direct_scan(remote):
     paths, metadata, seen = [], {}, set()
     for root in sorted(nav.ROOTS):
         entries = json.loads(remote.run("lsjson", remote.path(root), "-R", "--files-only",
@@ -164,12 +169,48 @@ def direct_scan(remote):
     return nav.index(paths, versions=versions, resolver=True)
 
 
+def direct_revision(remote, path, *, with_identity=False):
+    """Reuse the direct source's strict name, size and timestamp binding."""
+    from gaming_ubuntu_download import Source
+    with phase("selected_remote_revision"):
+        identity=Source(remote).identity(path)
+    rev=c.digest(c.encode([path,identity[2],identity[4]]))
+    return (rev,identity) if with_identity else rev
+
+
+def editorial_mapping(lib):
+    if lib.stage:
+        return c.decode(read_handoff(lib.stage,"mapping.json",32*1024**2))
+    return {"library":nav.LIBRARY,"generation":lib.manifest["generation"],"games":{
+        p:{"gc_id":g,"resource_revision":lib.games[g]["resource_revision"]} for g,p in lib.resolver.items()}}
+
+
+def editorial_snapshot(lib):
+    # A local, verified view: never infer a new inventory from editorial edits.
+    return {"schema":nav.VERSION,"library":nav.LIBRARY,"games":{
+        gid:{**lib.games[gid],"relative_path":path,"images":dict(lib.games[gid]["images"])}
+        for gid,path in lib.resolver.items()}}
+
+
+def build_editorial_candidate(lib, public, output, batches):
+    """No global network scan for editorial-only changes. Callers fence targets.
+    Catalogue preparation/seal/publication still audit the full live inventory.
+    """
+    if not batches:
+        fail("EDITORIAL_CANDIDATE_REQUIRED")
+    with phase("editorial_candidate"):
+        return build_candidate(lib.baseline,public,lambda:editorial_snapshot(lib),output,batches,
+                               previous_stage=lib.stage,editorial_only=True)
+
+
 def identities(data):
     return {gid: (row["relative_path"], row["resource_revision"])
             for gid, row in data["games"].items()}
 
 
-def build_candidate(baseline, public, scanner, output, batches=(), *, key_directory=None, previous_stage=None):
+def build_candidate(baseline, public, scanner, output, batches=(), *, key_directory=None, previous_stage=None, editorial_only=False):
+    if editorial_only and (key_directory is not None or not batches):
+        fail("EDITORIAL_ONLY_INVALID")
     old, previous, resolver = validate_baseline(baseline, public)
     live = scanner()
     before = identities(live)
@@ -184,10 +225,14 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
         fail("MISSING_GAMES_REQUIRE_REVIEW")
     if prior_view and not prior_view.resolver.keys() <= live["games"].keys():
         fail("PREVIOUS_CANDIDATE_MISSING_GAMES")
-    raw_inventory, _ = nav.split_index(live)
-    mapping_generation = c.digest(c.encode(raw_inventory))
     if prior_view and before == {gid:(path,prior_view.games[gid]["resource_revision"]) for gid,path in prior_view.resolver.items()}:
-        mapping_generation = c.decode(read_handoff(prior_view.stage,"mapping.json",32*1024**2))["generation"]
+        mapping_raw=read_handoff(prior_view.stage,"mapping.json",32*1024**2)
+        mapping_generation=c.decode(mapping_raw)["generation"]
+    else:
+        raw_inventory, _ = nav.split_index(live)
+        mapping_generation=c.digest(c.encode(raw_inventory))
+        mapping_raw=c.encode({"library":nav.LIBRARY,"generation":mapping_generation,
+                     "games":{p:{"gc_id":gid,"resource_revision":rev} for gid,(p,rev) in before.items()}})
     prior_games = prior_view.games if prior_view else previous["games"]
     for gid, row in live["games"].items():
         prior = prior_games.get(gid)
@@ -198,11 +243,8 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
                 elif key in nav.EDITORIAL:
                     row.pop(key,None)
     indexed, _ = nav.split_index(live)
-    mapping = {"library": nav.LIBRARY, "generation": mapping_generation,
-               "games": {p: {"gc_id": gid, "resource_revision": rev}
-                         for gid, (p, rev) in before.items()}}
     output.mkdir(mode=0o700, exist_ok=False)
-    write_file(output, "mapping.json", c.encode(mapping))
+    write_file(output, "mapping.json", mapping_raw)
     media = StageMedia(baseline, output)
     counts, seen = Counter(), set()
     with tempfile.TemporaryDirectory(dir=output) as temp:
@@ -253,7 +295,8 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
         media.put_media_grouped(missing,
             lambda image: c.check_media(read_handoff(prior_view.stage,c.media_path(image),c.MEDIA_LIMIT),image),
             lambda: None)
-    media.verify_all(indexed)
+    with phase("catalog_media"):
+        media.verify_all(indexed, inherited=previous if editorial_only else None)
     write_file(output, nav.object_path(candidate), raw)
     write_file(output, nav.resolver_path(candidate), c.encode(resolved))
     write_file(output, "candidate.json", c.encode(candidate))

@@ -46,8 +46,9 @@ class LibraryTests(unittest.TestCase):
         base, candidate = self.load(False), self.load()
         self.assertEqual(base.manifest["revision"], 15)
         self.assertEqual(candidate.manifest["revision"], 16)
-        self.assertEqual(candidate.counts(), {"READY": 1})
-        self.assertEqual(candidate.select("new title", "gba", "READY", True), [self.gid])
+        self.assertEqual(candidate.counts(), {"INCOMPLETE": 1})
+        self.assertEqual(candidate.worker_state(self.gid),"READY")
+        self.assertEqual(candidate.select("new title", "gba", "INCOMPLETE", True), [self.gid])
         self.assertEqual(candidate.select(platform="nes"), [])
         self.assertEqual(candidate.image(self.gid, "cover"), self.image)
         self.assertIsNone(candidate.image(self.gid, "logo"))
@@ -71,7 +72,8 @@ class LibraryTests(unittest.TestCase):
         self.prepare()
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE jobs SET processed_revision='old'")
-        self.assertEqual(self.load().counts(), {"STALE": 1})
+        self.assertEqual(self.load().counts(), {"INCOMPLETE": 1})
+        self.assertEqual(self.load().worker_state(self.gid),"STALE")
 
     def test_published_report_rejected(self):
         self.prepare()
