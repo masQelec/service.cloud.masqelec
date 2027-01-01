@@ -51,13 +51,15 @@ def bind(request, selected, raw, public, *, target, pin):
 
 
 @contextmanager
-def admitted(bound, request, remote_root, cache_root, *, budget, floor, guard, token=None):
+def admitted(bound, request, remote_root, cache_root, *, budget, floor, guard, token=None,
+             reclaim_seconds=0, reclaim_guard=lambda: None):
     """Reuse the already authenticated envelope under the live owner fence."""
     bound.check(request)
     guard()
     with volumes.admitted_body(native.decode(bound.body), native.sha(bound.descriptor),
                                bound.target, remote_root, cache_root,
-                               budget=budget, floor=floor, token=token) as lease:
+                               budget=budget, floor=floor, token=token,
+                               reclaim_seconds=reclaim_seconds, reclaim_guard=reclaim_guard) as lease:
         guard()
         yield lease
 

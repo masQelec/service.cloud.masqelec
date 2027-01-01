@@ -1362,3 +1362,18 @@ and shared verified preload, and implements a separate SquashFS mount/bind
 proof. 77 targeted tests PASS in development environment. Existing
 native-tree/1 wire unchanged; backend dispatch and advertised SquashFS
 capability remain HOLD. See SQUASHFS_R01_K2.md.
+
+### SquashFS R01-K2-B–K6 — backend / IPC source integration
+Ubuntu operator validation PASS: verified warm 512 MiB in 1.47 s,
+cleanup/release PASS, persistent cache 604 MiB, GamingCloud active.
+Experimental native-squashfs/1 extension of gaming-mixed/1; see
+SQUASHFS_R01_K6.md for effective contract. Physical qualification HOLD.
+
+### SquashFS R01-L/M — cache admission and runtime simplification
+Native rclone cache cleaner, bounded admission wait, terminal USB_REQUIRED
+when the authenticated image exceeds capacity or free-space protection
+cannot be satisfied. MQPACK no longer selected by the native runtime;
+historical lab artifacts preserved. No IPC schema changes. UI should
+offer USB installation for USB_REQUIRED without silently retrying Cloud.
+Development 174 tests, 19 skipped, zero failures. See SQUASHFS_R01_L_M.md.
+Ubuntu source regression, NG/NE physical, production HOLD.

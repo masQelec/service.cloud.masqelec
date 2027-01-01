@@ -26,6 +26,7 @@ TARGET = "Amlogic-ng.arm"
 BUDGET = 6 * 1024**3
 FLOOR = 4 * 1024**3
 PREPARE_TIMEOUT = 600
+RECLAIM_SECONDS = 12
 TOOLS = ("veritysetup", "dmsetup", "losetup", "mount", "umount")
 
 
@@ -141,6 +142,7 @@ def flag(argv, name):
 def check_profile(argv, cache, config):
     expected = {"--cache-dir": str(cache), "--vfs-cache-mode": "full",
                 "--vfs-cache-max-size": "6G", "--vfs-cache-min-free-space": "4G",
+                "--vfs-cache-max-age": "720h", "--vfs-cache-poll-interval": "10s",
                 "--vfs-read-chunk-size": str(config["read_chunk_mib"])+"M",
                 "--vfs-read-chunk-streams": str(config["read_streams"]),
                 "--vfs-read-ahead": str(config["read_ahead_mib"])+"M"}
@@ -276,9 +278,14 @@ def serve(owner, state, ready, document):
         floor = max(FLOOR, owner.limits["reserve_bytes"])
         activity = Activity()
         native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
+        def reclaim_guard():
+            guard()
+            native.require(not stopping, "SQUASHFS_CANCELLED")
+            native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
         from . import gaming_slot3_runtime as slot
         with session.admitted(bound, request, Path(slot.plan.GAMING_ROOT), cache, budget=BUDGET, floor=floor,
-                              guard=guard, token=token(rid)) as admission:
+                              guard=guard, token=token(rid), reclaim_seconds=RECLAIM_SECONDS,
+                              reclaim_guard=reclaim_guard) as admission:
             native.require(admission.receipt[:2] == (state["receipt"][0]["id"], state["receipt"][0]["device"]),
                            "MOUNT_CHANGED")
             native.require(admission.record == record_for(owner, state), "SQUASHFS_RESERVATION_MISMATCH")

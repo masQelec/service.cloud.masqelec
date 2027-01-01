@@ -63,6 +63,54 @@ class Lease(unittest.TestCase):
             with a.reservation(self.root, too_big, free=lambda: 1000, absent=self.absent):
                 self.fail("admitted")
 
+    def test_native_cleaner_wait_and_no_direct_eviction(self):
+        now = [0]
+        sentinel = self.root/"vfs-data"
+        sentinel.write_bytes(b"keep")
+        check = Mock()
+        with a.reservation(self.root, self.record, free=lambda: 109 if now[0] < 2 else 115,
+                           absent=self.absent, reclaim_seconds=3, reclaim_guard=check,
+                           clock=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0]+t)):
+            self.assertEqual(now[0], 2)
+            self.assertEqual(q.read_state(self.state, a.RECORD), self.record)
+            self.assertEqual(sentinel.read_bytes(), b"keep")
+        self.assertEqual(check.call_count, 3)
+        self.assertIsNone(q.read_state(self.state, a.RECORD))
+
+    def test_reclaim_timeout_guard_and_residual(self):
+        now = [0]
+        def attempt(free, guard=lambda: None, absent=None):
+            return a.reservation(self.root, self.record, free=free,
+                absent=absent or self.absent, reclaim_seconds=2, reclaim_guard=guard,
+                clock=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0]+t))
+        with self.assertRaisesRegex(ValueError, "USB_REQUIRED"):
+            with attempt(lambda: 109):
+                self.fail("admitted")
+        self.assertEqual(now[0], 2)
+        with self.assertRaisesRegex(ValueError, "MEDIA_BUSY"):
+            with attempt(lambda: 109, Mock(side_effect=ValueError("MEDIA_BUSY"))):
+                self.fail("admitted")
+        with self.assertRaisesRegex(ValueError, "SQUASHFS_CANCELLED"):
+            with attempt(lambda: 109, Mock(side_effect=ValueError("SQUASHFS_CANCELLED"))):
+                self.fail("admitted")
+        with self.assertRaisesRegex(ValueError, "RECOVERY_REQUIRED"):
+            with attempt(lambda: 115, absent=Mock(side_effect=[True, False])):
+                self.fail("admitted")
+        with self.assertRaisesRegex(ValueError, "USB_REQUIRED"):
+            with attempt(Mock(side_effect=[115,109])):
+                self.fail("admitted")
+        self.assertIsNone(q.read_state(self.state, a.RECORD))
+
+    def test_over_budget_does_not_wait(self):
+        record = a.reservation_record("a"*32, "b"*64, 201, 200, 10, "/remote/image")
+        free, sleep = Mock(), Mock()
+        with self.assertRaisesRegex(ValueError, "USB_REQUIRED"):
+            with a.reservation(self.root, record, free=free, absent=self.absent,
+                               reclaim_seconds=12, sleep=sleep):
+                self.fail("admitted")
+        free.assert_not_called()
+        sleep.assert_not_called()
+
     def test_untracked_residual_rejected(self):
         with self.assertRaisesRegex(ValueError, "RECOVERY_REQUIRED"):
             with self.lease(absent=lambda _: False):

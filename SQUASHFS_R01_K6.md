@@ -124,3 +124,8 @@ and permanent service health, uses sudo du for the root-owned lease
 directory, and leaves cache ranges intact. It does NOT run the real NG
 backend against TVH or launch a game. No production service/credential
 changes and no addon publication. MASTER NG/NE physical and production HOLD.
+
+## R01-L/M follow-up
+See SQUASHFS_R01_L_M.md for the bounded cache-cleaner admission window,
+additional required rclone flags and MQPACK runtime retirement. Wire
+contract is unchanged.

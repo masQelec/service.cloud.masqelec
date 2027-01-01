@@ -39,7 +39,8 @@ def validate_record(record):
 
 
 @contextmanager
-def reservation(cache, record, *, free, absent):
+def reservation(cache, record, *, free, absent, reclaim_seconds=0,
+                reclaim_guard=lambda: None, clock=time.monotonic, sleep=time.sleep):
     """One exclusive lease per dedicated VFS cache. Durable before device creation.
 
     Never estimate cache coverage from allocation. On any failure, only
@@ -55,8 +56,23 @@ def reservation(cache, record, *, free, absent):
             (root/RECORD).unlink()
             _sync(root)
         require(absent(record) is True, "SQUASHFS_RECOVERY_REQUIRED")
-        require(dv.admission(record["size"], budget=record["budget"], free=free(),
-                             reserve=record["reserve"]), "USB_REQUIRED")
+        # rclone owns eviction. Never unlink VFS files or metadata, and do
+        # not count sparse allocation as verified/reusable capacity.
+        require(record["size"] <= record["budget"], "USB_REQUIRED")
+        require(type(reclaim_seconds) is int and 0 <= reclaim_seconds <= 12,
+                "SQUASHFS_RECLAIM_WINDOW")
+        deadline = clock() + reclaim_seconds
+        while not dv.admission(record["size"], budget=record["budget"], free=free(),
+                               reserve=record["reserve"]):
+            if clock() >= deadline:
+                raise ValueError("USB_REQUIRED")
+            reclaim_guard()
+            sleep(min(1, max(0, deadline-clock())))
+        if reclaim_seconds:
+            reclaim_guard()
+            require(absent(record) is True, "SQUASHFS_RECOVERY_REQUIRED")
+            require(dv.admission(record["size"], budget=record["budget"], free=free(),
+                                 reserve=record["reserve"]), "USB_REQUIRED")
         q.write_state(root, RECORD, record)
         try:
             yield

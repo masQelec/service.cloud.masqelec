@@ -166,10 +166,6 @@ class SystemProjection:
             native = None
             memory = "384M"
         elif private:
-            from . import gaming_pack_pilot as pack, gaming_mixed as mixed
-            state = q.read_state(self.root, mixed.GAME)
-            if pack.marker(self.root, state.get("boot"), state["native"]):
-                memory = "384M"
             runtime = gaming_native_fuse.install(self.native_runtime_root())
             native = runtime / "lib"
         else:

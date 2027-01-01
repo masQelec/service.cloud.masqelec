@@ -116,7 +116,7 @@ class VerifiedTree:
             row = dict(event=event, path=name, seq=self.trace_count,
                        elapsed_ns=time.monotonic_ns()-self.trace_start, **fields)
             try:
-                print("MQPACK_TRACE " + json.dumps(row, ensure_ascii=True),
+                print("NATIVE_TREE_TRACE " + json.dumps(row, ensure_ascii=True),
                       file=sys.stderr, flush=True)
             except (OSError, ValueError):
                 pass

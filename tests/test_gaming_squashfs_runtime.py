@@ -125,6 +125,7 @@ class Runtime(TestCase):
         profile = dict(read_chunk_mib=4, read_streams=4, read_ahead_mib=16)
         argv = ["rclone", "--cache-dir=/cache", "--vfs-cache-mode=full",
                 "--vfs-cache-max-size=6G", "--vfs-cache-min-free-space=4G",
+                "--vfs-cache-max-age=720h", "--vfs-cache-poll-interval=10s",
                 "--vfs-read-chunk-size=4M", "--vfs-read-chunk-streams=4",
                 "--vfs-read-ahead=16M"]
         sr.check_profile(argv, "/cache", profile)
@@ -176,3 +177,14 @@ class Runtime(TestCase):
                 patch.object(recovery, "kodi_process_absent", return_value=True), \
                 patch.object(tvh, "check_tvh_activity", return_value=SimpleNamespace(allowed=True)):
             self.assertTrue(sr.Activity().media_idle())
+
+    def test_oversized_is_usb_required_without_worker_mount(self):
+        binding = sr.bind
+        self.body["image"]["bytes"] = sr.BUDGET + 4096
+        binding.return_value.body = native.canonical(self.body)
+        self.assertEqual(self.rpc("prepare")["result"], "PREPARING")
+        self.wait_worker()
+        self.assertEqual(self.rpc("status")["result"], "CANCELLED")
+        self.assertEqual(self.rpc("status")["reason"], "USB_REQUIRED")
+        self.projection.start.assert_not_called()
+        self.assertIsNone(q.read_state(self.root, mixed.GAME))
