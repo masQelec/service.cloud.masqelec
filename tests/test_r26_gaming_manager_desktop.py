@@ -200,7 +200,11 @@ class QueueTests(unittest.TestCase):
         jobs.cancel(second)
         wait(jobs,first)
         self.assertEqual(jobs.rows[first]["status"],"DONE")
-        self.assertEqual(jobs.log(first).strip(),"ok")
+        log = jobs.log(first).strip()
+        self.assertRegex(
+            log,
+            r"\Aok\n\nTIMING phase=job_total seconds=\d+\.\d{3}\Z",
+        )
         self.assertEqual(jobs.rows[second]["status"],"CANCELLED")
         jobs.close()
         jobs=Jobs(self.root)
