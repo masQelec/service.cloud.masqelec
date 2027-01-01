@@ -20,7 +20,7 @@ import gaming_runtime_evidence_delivery as sender
 
 SOURCE = Path(__file__).resolve().parents[1]
 ADDON = Path("/storage/.kodi/addons/service.cloud.masqelec")
-# Only O12/O13 additions and two known modified blobs, from 7c163d3.
+# O12/O13 additions and three known modified blobs, from 7c163d3.
 # Runtime imported last, removed first. No unrelated code or addon.xml.
 FILES = {
     "lib/gaming_runtime_evidence.py": None,
@@ -31,6 +31,7 @@ FILES = {
     "lib/gaming_squashfs_binding.py": None,
     "tools/gaming_runtime_evidence_export.py": None,
     "tools/gaming_runtime_evidence_delivery.py": None,
+    "lib/cloud_daemon.py": "8a620ea1d3199848e33df1fea5c9d83ec00e0b48",
     "lib/gaming_squashfs_volume.py": "cc1604518630d42c10e19c3d576edbe085a00c9b",
     "lib/gaming_squashfs_runtime.py": "90136455011a3f4cff0a29c337b80346d09e5ebe",
 }
@@ -100,7 +101,7 @@ def plan(source, addon):
 
 
 def unit(name):
-    raw = subprocess.check_output(["/usr/bin/systemctl", "show", name,
+    raw = subprocess.check_output(["/usr/bin/systemctl", "--no-pager", "show", name,
         "-p", "ActiveState", "-p", "MainPID", "-p", "InvocationID", "-p", "NRestarts"], text=True, timeout=3)
     return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
 
@@ -159,9 +160,21 @@ def gate():
         require(not any(base.glob("mqe-o12-*")), "TRACE_PRESENT")
     require(not os.path.lexists(nav.PROFILE/sr.CACHE/".masqelec-reservation"/adaptive.RECORD),
             "RESERVATION_PRESENT")
-    state = cloud_daemon.status()
-    require(state and state.get("mode")=="NORMAL", "BACKEND_NOT_NORMAL")
-    return protected()
+    return backend_normal_snapshot()
+
+
+def backend_normal_snapshot():
+    backend = unit(BACKEND)
+    require(backend.get("ActiveState") == "active" and
+            backend.get("MainPID", "").isdecimal() and int(backend["MainPID"]) > 0 and
+            bool(backend.get("InvocationID")), "BACKEND_STATUS_UNAVAILABLE")
+    pid = int(backend["MainPID"])
+    state = cloud_daemon.status(expected_pid=pid)
+    require(state is not None, "BACKEND_STATUS_UNAVAILABLE")
+    require(state["mode"] == "NORMAL", "BACKEND_NOT_NORMAL")
+    snapshot = protected()
+    require(snapshot["units"][BACKEND] == backend, "BACKEND_STATUS_CHANGED")
+    return snapshot
 
 
 def replace(path, raw, mode):

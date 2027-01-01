@@ -16,6 +16,8 @@ from . import backend_owner, gaming, persistent_scheduler, quiesce, storage_obse
 SOCKET = "backend-v1.sock"
 INTERVAL = 5
 MAX_REQUEST = 48
+# Status includes accumulated gaming IPC metrics; keep a finite wire budget.
+MAX_STATUS_RESPONSE = 256 * 1024
 CAPABILITIES = {"version": 1, "operations": ["capabilities", "status"]}
 
 
@@ -64,9 +66,12 @@ def proc_metrics(proc=Path("/proc/self"), *, pss_fallback=True):
             "processes": 1 + children}
 
 
+def peer_credentials(connection):
+    return struct.unpack("iII", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+
+
 def peer_uid(connection):
-    _, uid, _ = struct.unpack("iII", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    return uid
+    return peer_credentials(connection)[1]
 
 
 def receive_line(connection, limit, timeout=0.25):
@@ -350,19 +355,27 @@ class Daemon:
                 self.log(f"Cloud: servicio de mantenimiento detenido tras {self.ticks} ciclos.")
 
 
-def status(root=quiesce.ROOT):
+def status(root=quiesce.ROOT, *, expected_pid=None):
+    """Authenticated, bounded status frame; unknown or malformed is None."""
     try:
+        if expected_pid is not None and (type(expected_pid) is not int or expected_pid <= 0):
+            return None
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(0.25)
             client.connect(str(root / SOCKET))
-            if peer_uid(client) != os.geteuid():
+            pid, uid, _ = peer_credentials(client)
+            if uid != os.geteuid() or (expected_pid is not None and pid != expected_pid):
                 return None
             client.sendall(b"status\n")
-            response = receive_line(client, 8192)
-            result = json.loads(response) if response.endswith(b"\n") else None
-        if isinstance(result, dict) and result.get("version") == 1 and isinstance(result.get("storage"), dict):
+            response = receive_line(client, MAX_STATUS_RESPONSE)
+            if not response.endswith(b"\n") or response.count(b"\n") != 1:
+                return None
+            result = json.loads(response.decode("utf-8"), object_pairs_hook=gaming._unique_fields)
+        if (isinstance(result, dict) and type(result.get("version")) is int
+                and result["version"] == 1 and isinstance(result.get("storage"), dict)
+                and result.get("mode") in ("NORMAL", "DRAINING", "GAMING")):
             return result
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
     return None
 
