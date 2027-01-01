@@ -141,7 +141,7 @@ def inputs(boot, descriptor, expected, hash_tree):
     native.require(image.resolve(strict=True) == image and stat.S_ISREG(info.st_mode)
                    and info.st_size == size, "SQUASHFS_REMOTE_IMAGE")
     native.require(receipt == volumes.remote_check(root, image), "MOUNT_CHANGED")
-    row = {"boot": boot, "generation": selected.navigation["generation"],
+    row = {"boot": boot, "schema": calibration_platform.PIN_SCHEMA, "target": target, "generation": selected.navigation["generation"],
            "manifest_digest": selected.digest, "descriptor_sha256": hashlib.sha256(raw).hexdigest()}
     return row, body, raw, payload
 
@@ -154,7 +154,9 @@ def private_dir(path):
 
 
 def stage(row, raw, payload):
-    calibration_platform.runtime_target()
+    target = calibration_platform.runtime_target()
+    native.require(row.get("schema") == calibration_platform.PIN_SCHEMA, "SQUASHFS_PILOT")
+    calibration_platform.authorization_target(row, boot=True, expected=target)
     native.require(q.read_state(q.ROOT, sr.PILOT) is None, "PILOT_ALREADY_STAGED")
     info = nav.PROFILE.lstat()
     native.require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
@@ -167,7 +169,7 @@ def stage(row, raw, payload):
     # Reauthenticate the installed descriptor before allowing the marker.
     sr.configured_profile(row["boot"], row, nav.PROFILE)
     safe()
-    q.write_state(base, sr.AUTHORIZATION, {k: row[k] for k in sr.AUTH_FIELDS})
+    q.write_state(base, sr.AUTHORIZATION, {k: v for k, v in row.items() if k != "boot"})
     q.write_state(q.ROOT, sr.PILOT, row)
 
 
@@ -198,12 +200,20 @@ def main():
         safe(require_receipts=args.operation != "disarm")
         if args.operation == "disarm":
             base = nav.PROFILE/sr.DIRECTORY
+            target = calibration_platform.runtime_target()
+            persistent = None
             if os.path.lexists(base/sr.AUTHORIZATION):
                 _private_dir(base)
-                q.read_state(base, sr.AUTHORIZATION)
+                persistent = q.read_state(base, sr.AUTHORIZATION)
+                calibration_platform.authorization_target(persistent, expected=target)
+            live = q.read_state(q.ROOT, sr.PILOT)
+            if live is not None:
+                calibration_platform.authorization_target(live, boot=True, expected=target)
+            # Check both pins before changing either. Never revoke another target.
+            if persistent is not None:
                 (base/sr.AUTHORIZATION).unlink()
                 _sync(base)
-            if q.read_state(q.ROOT, sr.PILOT) is not None:
+            if live is not None:
                 (q.ROOT/sr.PILOT).unlink()
                 _sync(q.ROOT)
             print("PILOT_DISARMED=PASS")

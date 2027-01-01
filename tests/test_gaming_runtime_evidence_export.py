@@ -192,6 +192,19 @@ class Export(unittest.TestCase):
         self.assertEqual(ex.retry_latest(self.owner,ident["boot"],ident["reservation"]),"EXPORTED")
         self.assertEqual(ex.retry_latest(self.owner,ident["boot"],ident["reservation"]),"EXISTS")
 
+    def test_retry_scoped_pilot(self):
+        self.provision()
+        from lib import gaming_port_calibration_platform as platform
+        ident=self.report["identity"]
+        pin={k:ident[k] for k in ("boot",*platform.PIN_FIELDS)}
+        q.write_state(self.root,"native-squashfs-pilot-v1",
+                      dict(pin,schema=platform.PIN_SCHEMA,target=platform.TARGETS["NE"]))
+        with self.assertRaisesRegex(ValueError,"SQUASHFS_TARGET"):
+            ex.retry_latest(self.owner,ident["boot"],ident["reservation"])
+        q.write_state(self.root,"native-squashfs-pilot-v1",
+                      dict(pin,schema=platform.PIN_SCHEMA,target=ident["target"]))
+        self.assertEqual(ex.retry_latest(self.owner,ident["boot"],ident["reservation"]),"EXPORTED")
+
     def test_lock_contention_and_no_gameplay_error(self):
         self.provision()
         out=ex.Outbox(self.profile,self.key)

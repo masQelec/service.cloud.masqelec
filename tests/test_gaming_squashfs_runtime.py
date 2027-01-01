@@ -64,8 +64,17 @@ class Runtime(TestCase):
                 raise ValueError("fixture timeout")
             self.assertFalse(cancelled())
         self.projection.start.side_effect = start
+        submit = self.worker.submit_job
+        def submit_after_progress(job, fence):
+            submit(job, fence)
+            # Force worker progress before submit returns: the initial reply
+            # must not reread it against a pre-binding descriptor snapshot.
+            self.assertTrue(entered.wait(2))
         try:
-            self.assertEqual(self.rpc("prepare")["result"], "PREPARING")
+            with patch.object(self.worker, "submit_job", side_effect=submit_after_progress):
+                initial = self.rpc("prepare")
+            self.assertEqual(initial["result"], "PREPARING", initial)
+            self.assertEqual(initial["progress"]["phase"], "VALIDATING")
             self.assertTrue(entered.wait(2))
             self.assertEqual(self.rpc("status")["progress"]["bytes_verified"], 1024)
             self.assertEqual(self.rpc("handoff")["result"], "BLOCKED")

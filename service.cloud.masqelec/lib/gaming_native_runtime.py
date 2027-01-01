@@ -225,6 +225,9 @@ class NativeOwner:
                 return self._finish(request, pin, lambda: False)
             fence = stack.pop_all()
             try:
+                # Take the initial reply before the worker can publish progress
+                # with a descriptor not yet present in this PREPARING snapshot.
+                initial = self.reply(state)
                 self.worker.submit_job(lambda stopping: self._background(request, pin, stopping), fence)
             except BaseException:
                 # No worker took ownership; retain journal if absence uncertain.
@@ -236,7 +239,7 @@ class NativeOwner:
                 finally:
                     fence.close()
                 raise
-            return self.reply(state)
+            return initial
 
     def _background(self, request, pin, stopping):
         try:

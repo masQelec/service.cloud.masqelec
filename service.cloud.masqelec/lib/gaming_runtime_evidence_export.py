@@ -12,6 +12,7 @@ import stat
 
 from . import native_port_manifest as native
 from . import gaming_runtime_evidence as evidence
+from . import gaming_port_calibration_platform as platform
 from . import quiesce as q
 from .rclone_two_mount_journal import _private_dir, _sync, _write_new
 
@@ -451,9 +452,10 @@ def retry_latest(owner, boot, reservation):
     require(ident["boot"] == boot and ident["reservation"] == reservation
             and ident["descriptor_sha256"] == row.get("descriptor_sha256"),"EVIDENCE_EXPORT_IDENTITY")
     # Same boot and still-authorized descriptor/generation/native manifest.
-    require(q.read_state(owner.root,"native-squashfs-pilot-v1") ==
-            {"boot":boot,"generation":ident["generation"],"manifest_digest":ident["manifest_digest"],
-             "descriptor_sha256":ident["descriptor_sha256"]},"EVIDENCE_EXPORT_PILOT")
+    pilot=q.read_state(owner.root,"native-squashfs-pilot-v1")
+    platform.authorization_target(pilot,boot=True,expected=ident["target"])
+    require(all(pilot[k]==ident[k] for k in ("boot", *platform.PIN_FIELDS)),
+            "EVIDENCE_EXPORT_PILOT")
     state = {"boot":boot,"reservation":reservation,"generation":ident["generation"],
              "squashfs_digest":ident["descriptor_sha256"],"game":ident["game_id"],
              "native":{"manifest_digest":ident["manifest_digest"]}}

@@ -51,8 +51,9 @@ def import_sidecar(folder, raw, credentials, pins, *, receiver_id):
         side=Path(str(path)+suffix)
         if side.exists() or side.is_symlink(): pe.check_file(side)
     db=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)
-    db.execute("PRAGMA trusted_schema=OFF")
-    try: parent_digest,parent_raw=parent_row(db,eid)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        parent_digest,parent_raw=parent_row(db,eid)
     finally: db.close()
     ext,body,parent,secret=authenticate(raw,parent_raw,credentials,pins)
     need(parent_digest==parent["report_sha256"],"PARENT_CORRUPT")

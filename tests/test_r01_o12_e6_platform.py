@@ -49,6 +49,39 @@ class Platforms(unittest.TestCase):
             self.assertEqual(pilot.platform(), "test-boot")
             self.assertFalse(sr.platform_ready())
 
+    def test_authorization_scope_and_persisted_pin(self):
+        ng, ne = p.TARGETS["NG"], p.TARGETS["NE"]
+        pin = {k: "a"*64 for k in p.PIN_FIELDS}
+        scoped = dict(pin, schema=p.PIN_SCHEMA, target=ne)
+        self.assertEqual(p.authorization_target(pin, expected=ng), ng)
+        with self.assertRaisesRegex(ValueError, "SQUASHFS_TARGET"):
+            p.authorization_target(pin, expected=ne)
+        self.assertEqual(p.authorization_target(scoped, expected=ne), ne)
+        with self.assertRaisesRegex(ValueError, "SQUASHFS_TARGET"):
+            p.authorization_target(scoped, expected=ng)
+        for bad in (dict(pin, target=ne),dict(scoped, schema="unknown"),
+                    dict(scoped, target="other"),dict(scoped, extra=1)):
+            with self.assertRaisesRegex(ValueError,"SQUASHFS_PILOT"):
+                p.authorization_target(bad)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            profile=root/"profile"
+            profile.mkdir(mode=0o700)
+            base=profile/sr.DIRECTORY
+            base.mkdir(mode=0o700)
+            pilot.q.write_state(base,sr.AUTHORIZATION,scoped)
+            pilot.q.write_state(root,sr.PILOT,dict(scoped,boot="fixture"))
+            with patch.object(p.fuse,"target",return_value="NE"):
+                self.assertEqual(sr.persistent_row(profile,"fixture")["target"],ne)
+                self.assertEqual(sr.marker(root,"fixture")["target"],ne)
+                self.assertIsNone(sr.marker(root,"stale"))
+                self.assertFalse(sr.platform_ready())
+            with patch.object(p.fuse,"target",return_value="NG"):
+                with self.assertRaisesRegex(ValueError,"SQUASHFS_TARGET"):
+                    sr.persistent_row(profile,"fixture")
+                with self.assertRaisesRegex(ValueError,"SQUASHFS_TARGET"):
+                    sr.marker(root,"fixture")
+
     def test_passive_trace_schema_inventory(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

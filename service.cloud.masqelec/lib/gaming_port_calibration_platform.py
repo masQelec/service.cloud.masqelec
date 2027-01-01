@@ -11,6 +11,9 @@ TARGETS = {"NG": "Amlogic-ng.arm", "NE": "Amlogic-ne.aarch64"}
 # by an older unscoped NG marker or by the presence of tracepoints.
 EXISTING_RUNTIME_TARGETS = frozenset((TARGETS["NG"],))
 
+PIN_FIELDS = ("generation", "manifest_digest", "descriptor_sha256")
+PIN_SCHEMA = "squashfs-authorization/2"
+
 EVENTS = (
     "block/block_bio_queue",
     "syscalls/sys_enter_read", "syscalls/sys_exit_read",
@@ -42,6 +45,22 @@ def require_target():
 def runtime_target():
     result = require_target()
     native.require(result in EXISTING_RUNTIME_TARGETS, "SQUASHFS_TARGET_UNQUALIFIED")
+    return result
+
+
+def authorization_target(row, *, boot=False, expected=None):
+    """Legacy authorization was NG-only; new pins explicitly bind a target."""
+    fields = set(PIN_FIELDS) | ({"boot"} if boot else set())
+    native.require(type(row) is dict and fields <= set(row)
+                   and all(native.valid_hash(row[k]) for k in PIN_FIELDS), "SQUASHFS_PILOT")
+    if set(row) == fields:
+        result = TARGETS["NG"]
+    else:
+        native.require(set(row) == fields | {"schema", "target"}
+                       and row["schema"] == PIN_SCHEMA
+                       and row["target"] in TARGETS.values(), "SQUASHFS_PILOT")
+        result = row["target"]
+    native.require(expected is None or expected == result, "SQUASHFS_TARGET")
     return result
 
 

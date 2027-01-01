@@ -6,17 +6,17 @@ import os
 from lib import gaming_editorial, gaming_navigation as nav, gaming_native_navigation as nn
 from lib import gaming_runtime_evidence_export as ex, gaming_squashfs_runtime as runtime
 from lib import gaming_squashfs_manifest as sq, native_port_manifest as native
-from lib import gaming_catalog as c
+from lib import gaming_catalog as c, gaming_port_calibration_platform as platform
 
 
-def audit(profile):
+def audit(profile, expected_target=None):
     profile=ex.private_profile(profile)
     directory=profile/runtime.DIRECTORY
     ex._private_dir(directory)
     pin_path=directory/runtime.AUTHORIZATION
     pin_raw=ex.private_read(pin_path,8192)
     pin=native.decode(pin_raw)
-    ex.require(set(pin)==set(runtime.AUTH_FIELDS) and all(native.valid_hash(v) for v in pin.values()),"IDENTITY_PIN")
+    target=platform.authorization_target(pin,expected=expected_target)
     # Read the existing signed snapshot directly: Store.read can recover a live
     # activation and navigation_key can create a cached key. Neither is used.
     navdir=profile/nav.DIRECTORY
@@ -38,6 +38,7 @@ def audit(profile):
     ex.require(native.sha(raw)==pin["descriptor_sha256"],"IDENTITY_DESCRIPTOR")
     descriptor=sq.authenticate(raw,port,public)
     ex.require(descriptor["schema"]==sq.VERITY_SCHEMA,"IDENTITY_V2")
+    platform.profile(descriptor,target)
     v=descriptor["verity"]
     tree=directory/"hash.verity"
     data=ex.private_read(tree,v["tree_bytes"])
@@ -45,7 +46,7 @@ def audit(profile):
     ex.require(ex.private_read(pin_path,8192)==pin_raw and ex.private_read(view_path,nav.VIEW_LIMIT)==view_raw
                and ex.private_read(file,native.LIMIT)==raw and ex.private_read(tree,v["tree_bytes"])==data,
                "IDENTITY_CHANGED")
-    return {"generation":pin["generation"],"catalog_revision":view["manifest"]["revision"],
+    return {"target":target,"generation":pin["generation"],"catalog_revision":view["manifest"]["revision"],
             "manifest_digest":pin["manifest_digest"],"descriptor_sha256":pin["descriptor_sha256"],
             "game_id":nn.game_id(view["manifest"]["library"],port["port_id"],port["variant"]),
             "engine":port["engine"],"resource_revision":port["revision"],"port_digest":descriptor["port_digest"],
@@ -58,7 +59,7 @@ def audit(profile):
 def main():
     try:
         ex.require(os.geteuid()==0 and gaming_editorial.role()=="MASTER","IDENTITY_MASTER")
-        print(json.dumps(audit(nav.PROFILE),sort_keys=True,separators=(",",":")))
+        print(json.dumps(audit(nav.PROFILE,platform.require_target()),sort_keys=True,separators=(",",":")))
         return 0
     except Exception:
         print("SQUASHFS_IDENTITY=HOLD_INPUTS")

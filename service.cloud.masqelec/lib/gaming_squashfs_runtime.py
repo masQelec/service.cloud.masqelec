@@ -26,7 +26,7 @@ from .rclone_two_mount_journal import _private_dir, _sync
 PILOT = "native-squashfs-pilot-v1"
 DIRECTORY = "native-squashfs-pilot-v1"
 AUTHORIZATION = "authorization-v1"
-AUTH_FIELDS = ("generation", "manifest_digest", "descriptor_sha256")
+AUTH_FIELDS = platform.PIN_FIELDS
 CACHE = "native-squashfs-vfs"
 BUDGET = 6 * 1024**3
 FLOOR = 4 * 1024**3
@@ -56,10 +56,7 @@ def marker(root, boot):
     row = q.read_state(root, PILOT)
     if row is None or row.get("boot") != boot:
         return None
-    native.require(set(row) == {"boot", "generation", "manifest_digest", "descriptor_sha256"}
-                   and all(native.valid_hash(row[k]) for k in
-                           ("generation", "manifest_digest", "descriptor_sha256")),
-                   "SQUASHFS_PILOT")
+    platform.authorization_target(row, boot=True, expected=platform.require_target())
     return row
 
 
@@ -81,9 +78,7 @@ def persistent_row(profile, boot):
         return None
     _private_dir(base)
     row = q.read_state(base, AUTHORIZATION)
-    native.require(row is not None and set(row) == set(AUTH_FIELDS)
-                   and all(native.valid_hash(row[k]) for k in AUTH_FIELDS),
-                   "SQUASHFS_PILOT")
+    platform.authorization_target(row, expected=platform.require_target())
     return dict(row, boot=boot)
 
 
@@ -193,6 +188,7 @@ def configured_profile(boot, row, profile):
                    and row["manifest_digest"] == selected.digest, "SQUASHFS_DESCRIPTOR_PIN")
     body = sq.authenticate(raw, selected.port, public)
     target = platform.runtime_target()
+    platform.authorization_target(row, boot=True, expected=target)
     native.require(body["schema"] == sq.VERITY_SCHEMA,
                    "SQUASHFS_TARGET")
     native.require(body["image"]["bytes"] <= BUDGET, "USB_REQUIRED")

@@ -1,4 +1,5 @@
 """Cloud A3 ZIP fixture tests, entirely isolated from Ubuntu state."""
+from contextlib import closing
 import copy
 import hashlib
 import hmac
@@ -52,7 +53,7 @@ class Vectors(unittest.TestCase):
         return cal.import_sidecar(self.folder,raw,self.keys,self.pins,receiver_id="lab")
 
     def snapshot(self):
-        with sqlite3.connect(self.folder/pe.DB) as db:
+        with closing(sqlite3.connect(self.folder/pe.DB)) as db:
             return tuple(db.iterdump())
 
     def seed(self,p):
