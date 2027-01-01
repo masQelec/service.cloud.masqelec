@@ -376,9 +376,8 @@ def unit_action(action):
         # Only the existing slot3 start applies a boot-bound signed pilot.
         # Ordinary ROM/multimedia settings are not changed.
         args = mount_args()
-        if os.path.lexists(quiesce.ROOT / "native-squashfs-pilot-v1"):
-            from . import gaming, gaming_squashfs_runtime as squash
-            args += squash.pilot_mount_options(gaming.BOOT.read_text().strip())
+        from . import gaming, gaming_squashfs_runtime as squash
+        args += squash.pilot_mount_options(gaming.BOOT.read_text().strip())
         os.execve(args[0], args, {"PATH": "/usr/bin:/bin", "LANG": "C",
                                 "NOTIFY_SOCKET": os.environ["NOTIFY_SOCKET"]})
 

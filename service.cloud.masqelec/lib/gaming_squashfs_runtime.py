@@ -21,6 +21,8 @@ from .rclone_two_mount_journal import _private_dir, _sync
 
 PILOT = "native-squashfs-pilot-v1"
 DIRECTORY = "native-squashfs-pilot-v1"
+AUTHORIZATION = "authorization-v1"
+AUTH_FIELDS = ("generation", "manifest_digest", "descriptor_sha256")
 CACHE = "native-squashfs-vfs"
 TARGET = "Amlogic-ng.arm"
 BUDGET = 6 * 1024**3
@@ -58,12 +60,28 @@ def marker(root, boot):
     return row
 
 
-def enabled(boot):
+def platform_ready():
     from . import gaming_editorial, gaming_native_fuse
     return (os.geteuid() == 0 and gaming_native_fuse.target() == "NG"
-            and gaming_editorial.role() == "MASTER" and marker(q.ROOT, boot) is not None
+            and gaming_editorial.role() == "MASTER"
             and all(shutil.which(x) for x in TOOLS)
             and "squashfs" in Path("/proc/filesystems").read_text().split())
+
+
+def enabled(boot):
+    return platform_ready() and marker(q.ROOT, boot) is not None
+
+
+def persistent_row(profile, boot):
+    base = profile/DIRECTORY
+    if not os.path.lexists(base/AUTHORIZATION):
+        return None
+    _private_dir(base)
+    row = q.read_state(base, AUTHORIZATION)
+    native.require(row is not None and set(row) == set(AUTH_FIELDS)
+                   and all(native.valid_hash(row[k]) for k in AUTH_FIELDS),
+                   "SQUASHFS_PILOT")
+    return dict(row, boot=boot)
 
 
 def request_for(state):
@@ -180,17 +198,26 @@ def configured_profile(boot, row, profile):
 def pilot_mount_options(boot):
     """Normal slot3 stays available if the optional pilot cannot be granted.
 
-    No worker, mount, directory creation or service changes here. This only
-    supplies arguments on a separately authorized slot3 start.
+    Restore only an operator-persisted pin, after local signature and generation
+    verification. No service restart or remote content read here.
     """
     from . import gaming_navigation as nav
     import sys
     try:
         row = marker(q.ROOT, boot)
-        if row is None:
-            return []
-        native.require(enabled(boot), "SQUASHFS_PILOT")
-        config = configured_profile(boot, row, nav.PROFILE)
+        if row is not None:
+            native.require(enabled(boot), "SQUASHFS_PILOT")
+            config = configured_profile(boot, row, nav.PROFILE)
+        else:
+            if not os.path.lexists(nav.PROFILE/DIRECTORY/AUTHORIZATION):
+                return []
+            with q._lock("squashfs-policy", fcntl.LOCK_EX, q.ROOT):
+                native.require(platform_ready(), "SQUASHFS_PILOT")
+                row = persistent_row(nav.PROFILE, boot)
+                if row is None:
+                    return []
+                config = configured_profile(boot, row, nav.PROFILE)
+                q.write_state(q.ROOT, PILOT, row)
         return [part for key, value in profile_options(nav.PROFILE/CACHE, config).items()
                 for part in (key, value)]
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):

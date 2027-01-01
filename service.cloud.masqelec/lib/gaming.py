@@ -63,6 +63,20 @@ def _unit_states():
     return states
 
 
+def pid_in_group(pid, group, proc=Path("/proc")):
+    """Positive membership proof needs only the nominated PID, not all tasks."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        rows = (proc / str(pid) / "cgroup").read_text().splitlines()
+        memberships = [entry for hierarchy, controller, entry in
+                       (row.split(":", 2) for row in rows)
+                       if (hierarchy, controller) == ("0", "") or controller == "name=systemd"]
+        return any(entry == group or entry.startswith(group + "/") for entry in memberships)
+    except (OSError, ValueError):
+        return False
+
+
 def _processes(groups, proc=Path("/proc")):
     by_group = {group: [] for group in groups}
     for path in proc.iterdir():

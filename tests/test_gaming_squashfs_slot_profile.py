@@ -58,3 +58,33 @@ class PilotProfile(unittest.TestCase):
             body["image"]["bytes"] = sr.BUDGET+1
             with self.assertRaisesRegex(ValueError, "USB_REQUIRED"):
                 sr.configured_profile("boot", ROW, Path("/profile"))
+
+
+class PersistentPilot(unittest.TestCase):
+    def test_reboot_reauth_and_failed_generation(self):
+        import tempfile
+        from lib import quiesce as q
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)/"profile"
+            base = profile/sr.DIRECTORY
+            base.mkdir(parents=True, mode=0o700)
+            root = Path(tmp)/"run"
+            auth = {k: ROW[k] for k in sr.AUTH_FIELDS}
+            q.write_state(base, sr.AUTHORIZATION, auth)
+            with patch.object(nav, "PROFILE", profile), patch.object(q, "ROOT", root), \
+                 patch.object(sr, "platform_ready", return_value=True), \
+                 patch.object(sr, "configured_profile", return_value=CONFIG) as verify:
+                args = sr.pilot_mount_options("new-boot")
+                sr.check_profile(args, profile/sr.CACHE, CONFIG)
+                self.assertEqual(q.read_state(root, sr.PILOT), dict(auth, boot="new-boot"))
+                verify.assert_called_once_with("new-boot", dict(auth, boot="new-boot"), profile)
+                (root/sr.PILOT).unlink()
+                verify.side_effect = ValueError("SQUASHFS_DESCRIPTOR_PIN")
+                self.assertEqual(sr.pilot_mount_options("other-boot"), [])
+                self.assertIsNone(q.read_state(root, sr.PILOT))
+                verify.side_effect = None
+                with patch.object(sr, "platform_ready", return_value=False):
+                    self.assertEqual(sr.pilot_mount_options("other-boot"), [])
+                self.assertIsNone(q.read_state(root, sr.PILOT))
+                (base/sr.AUTHORIZATION).unlink()
+                self.assertEqual(sr.pilot_mount_options("other-boot"), [])

@@ -1397,3 +1397,15 @@ with recovery receipts and no veritysetup requirement. Producer unchanged.
 Managed slot3 persistent VFS, temporary per-session verified volume, no
 manual local port mount. No IPC changes. Integrated MASTER NG and NE
 qualification pending; production HOLD. See SQUASHFS_R01_O4.md.
+
+### SquashFS R01-O8 — reboot and runtime performance candidate
+MASTER NG O6/O7: full dm-verity cache and warm replay physically fluid;
+cold progressive replay had stutters. Reboot retained cache but lost volatile
+pilot authorization. O8 persists explicit operator authorization and restores
+a newly authenticated boot marker on slot3 start. Existing pilot requires
+one explicit migration stage. Targeted regression 192 tests/24 skipped PASS.
+Positive running proof no longer scans all tasks; negative exit proof retained.
+Earlier adaptive pause/throttle; internal native IPC timings; unsigned trace
+candidate tool. No wire changes and no EmuELEC consumer changes required.
+Final per-game priority tuning, full Ubuntu, physical NG/NE and production HOLD.
+See SQUASHFS_R01_O8.md.

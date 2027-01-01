@@ -76,7 +76,7 @@ def prove(owner, state, observed):
     require(pid > 0 and observed == ("RUNNING", invocation))
     proc = Path("/proc") / str(pid)
     before = stamp(proc)
-    require(pid in {p for p,_ in gaming._processes((mixed.GROUP,))[mixed.GROUP]})
+    require(gaming.pid_in_group(pid, mixed.GROUP))
     host = Path("/proc/self/mountinfo").read_text()
     raw = (proc / "mountinfo").read_text()
     from . import gaming_native_protocol as protocol
@@ -87,5 +87,5 @@ def prove(owner, state, observed):
         lane = bindings(host, raw, state["native_projection"],
                         owner.projector.identity(state["reservation"]))
     require(before == stamp(proc) and (pid, invocation) == systemd_pid() and
-            owner.probe() == observed and raw == (proc / "mountinfo").read_text())
+            owner.probe() == observed and gaming.pid_in_group(pid, mixed.GROUP) and raw == (proc / "mountinfo").read_text())
     return {"pid": pid, "start": before[0], "namespace": before[1], "lane":lane}

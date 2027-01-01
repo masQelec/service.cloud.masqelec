@@ -29,6 +29,8 @@ class Stage(unittest.TestCase):
                  patch.object(master, "safe"), patch.object(sr, "configured_profile", side_effect=prove):
                 master.stage(row, b"descriptor", b"tree")
                 self.assertEqual(q.read_state(root, sr.PILOT), row)
+                self.assertEqual(q.read_state(profile/sr.DIRECTORY, sr.AUTHORIZATION),
+                                 {k: row[k] for k in sr.AUTH_FIELDS})
                 with self.assertRaisesRegex(ValueError, "PILOT_ALREADY_STAGED"):
                     master.stage(row, b"replacement", b"other")
                 self.assertEqual((profile/sr.DIRECTORY/"descriptor.json").read_bytes(), b"descriptor")

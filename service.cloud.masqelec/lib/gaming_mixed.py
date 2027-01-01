@@ -55,18 +55,21 @@ def game_unit():
         return fields
 
     before = read()
-    members = gaming._processes((GROUP,))[GROUP]
-    if before != read() or before["Job"] not in gaming.NO_JOB:
-        raise Denied("GAME_EXIT_UNVERIFIED")
     load, state = before["LoadState"], before["ActiveState"]
     pid, group = int(before["MainPID"]), before["ControlGroup"]
     invocation = before["InvocationID"]
-    if load == "loaded" and state == "active" and group == GROUP and pid in {p for p, _ in members}:
-        if len(invocation) == 32 and invocation != "0" * 32:
+    if load == "loaded" and state == "active" and group == GROUP:
+        if (len(invocation) == 32 and invocation != "0" * 32
+                and before["Job"] in gaming.NO_JOB and gaming.pid_in_group(pid, GROUP)
+                and before == read() and gaming.pid_in_group(pid, GROUP)):
             return ("RUNNING", invocation)
-    if (load in ("loaded", "not-found") and state in ("inactive", "failed")
-            and pid == 0 and group in ("", GROUP) and not members):
-        return ("EXITED", invocation if invocation != "0" * 32 else "")
+    elif (load in ("loaded", "not-found") and state in ("inactive", "failed")
+          and pid == 0 and group in ("", GROUP)):
+        # Exit/recovery requires the full negative membership proof.
+        members = gaming._processes((GROUP,))[GROUP]
+        if not members and before == read() and before["Job"] in gaming.NO_JOB:
+            return ("EXITED", invocation if invocation != "0" * 32 else "")
+
     raise Denied("GAME_EXIT_UNVERIFIED")
 
 

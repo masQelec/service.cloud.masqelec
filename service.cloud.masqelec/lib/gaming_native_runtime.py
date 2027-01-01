@@ -14,7 +14,7 @@ from . import gaming_mixed as mixed, quiesce as q
 from . import gaming_native_protocol as protocol, gaming_native_tree as tree
 from . import gaming_native_catalog as nc, gaming_navigation as nav
 from . import gaming_native_attach as attachment
-from . import gaming_catalog as catalog, gaming_native_navigation as nn
+from . import gaming_catalog as catalog, gaming_native_navigation as nn, gaming_timing as timing
 from . import native_port_manifest as native
 from .rclone_two_mount_journal import _private_dir
 
@@ -364,20 +364,24 @@ class NativeOwner:
                 phase = state["state"]
                 if op == "status" and phase != "RUNNING":
                     return self.status(state)
-            observed = self.owner.probe()
+            with timing.stage("game-unit"):
+                observed = self.owner.probe()
             restored = self.owner.recovery() if op == "reconcile" else None
             attached = None
             if op in ("attach", "status") and observed[0] == "RUNNING" and phase in ("OFFERED", "RUNNING"):
-                attached = self.attach_proof(self.owner, state, observed)
+                with timing.stage("attachment"):
+                    attached = self.attach_proof(self.owner, state, observed)
             with self.lock("admission"):
                 self.authorize(request, recovery=op == "reconcile", expired=op != "handoff")
                 require(self.state() == state)
                 if op in ("handoff", "attach", "status"):
                     require(not state.get("native_revoked"), "NATIVE_RECOVERY_PENDING")
-                    proof = self.descriptor(self.owner, state)
+                    with timing.stage("projection"):
+                        proof = self.descriptor(self.owner, state)
                     require(proof == state["native_projection"], "NATIVE_PROJECTION_UNVERIFIED")
                     require(self.owner.clock() < state["expires_at"])
-                    require(self.owner.receipts() == state["receipt"], "MOUNT_CHANGED")
+                    with timing.stage("receipts"):
+                        require(self.owner.receipts() == state["receipt"], "MOUNT_CHANGED")
                     if op == "handoff":
                         require(phase == "PREPARED" and observed[0] == "EXITED")
                         state.update(state="OFFERED", previous_invocation=observed[1])
@@ -392,7 +396,8 @@ class NativeOwner:
                             require(attached == state["native_attachment"], "GAME_INSTANCE_UNVERIFIED")
                         state.update(state="RUNNING", invocation=observed[1], native_attachment=attached)
                     state["expires_at"] = self.owner.clock() + LEASE
-                    self.write(state)
+                    with timing.stage("journal"):
+                        self.write(state)
                     return self.reply(state)
                 if op == "release":
                     require(phase == "RUNNING" and observed[0] == "EXITED"

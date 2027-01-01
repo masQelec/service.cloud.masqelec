@@ -113,6 +113,7 @@ def stage(row, raw, payload):
     # Reauthenticate the installed descriptor before allowing the marker.
     sr.configured_profile(row["boot"], row, nav.PROFILE)
     safe()
+    q.write_state(base, sr.AUTHORIZATION, {k: row[k] for k in sr.AUTH_FIELDS})
     q.write_state(q.ROOT, sr.PILOT, row)
 
 
@@ -137,10 +138,16 @@ def main():
         boot = platform()
     with ExitStack() as stack:
         if args.operation != "check":
-            for lock in ("mixed-work", "admission"):
+            for lock in ("mixed-work", "admission", "squashfs-policy"):
                 stack.enter_context(q._lock(lock, mixed.EXCLUSIVE, q.ROOT))
         safe(require_receipts=args.operation != "disarm")
         if args.operation == "disarm":
+            base = nav.PROFILE/sr.DIRECTORY
+            if os.path.lexists(base/sr.AUTHORIZATION):
+                _private_dir(base)
+                q.read_state(base, sr.AUTHORIZATION)
+                (base/sr.AUTHORIZATION).unlink()
+                _sync(base)
             if q.read_state(q.ROOT, sr.PILOT) is not None:
                 (q.ROOT/sr.PILOT).unlink()
                 _sync(q.ROOT)

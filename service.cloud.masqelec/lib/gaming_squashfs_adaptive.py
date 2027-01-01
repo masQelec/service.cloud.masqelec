@@ -102,9 +102,9 @@ def rate_for(cap, *, media_idle, foreground_busy, cpu, iowait, adaptive=True):
         return 0, "FOREGROUND"
     if not all(type(v) in (float, int) and 0 <= v <= 100 for v in (cpu, iowait)):
         return 0, "PRESSURE_UNKNOWN"
-    if cpu >= 90 or iowait >= 20:
+    if cpu >= 90 or iowait >= 20 or (adaptive and (cpu >= 85 or iowait >= 15)):
         return 0, "PRESSURE"
-    if adaptive and (cpu >= 75 or iowait >= 10):
+    if adaptive and (cpu >= 65 or iowait >= 8):
         return max(1, cap//4) if cap else 0, "THROTTLED"
     return cap, "RUNNING"
 
