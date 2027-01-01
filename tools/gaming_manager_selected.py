@@ -23,8 +23,35 @@ def query_value(value):
             not any(ord(ch)<32 for ch in value),"SCRAPE_QUERY_INVALID")
     return value
 
-def selected_scrape(lib, expected, gid, query, worker, output):
-    query=query_value(query)
+def check_scrape_mount(binding,root,path):
+    """Same identity/account/process/cache fence as the producer, plus no nested
+    mount or symlink for the selected ROM. Directory inode is observational only.
+    The existing worker revision check still fences the actual file."""
+    from gaming_remote_qualification import unescape_mount
+    require_stable_mount(binding)
+    target=binding.mount/path
+    require(root.resolve(strict=True)==root and target.resolve(strict=True)==target,
+            "SCRAPE_PATH_CHANGED")
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields=line.split(" - ",1)[0].split()
+        mounted=Path(unescape_mount(fields[4]))
+        if mounted!=binding.mount and (mounted==root or root in mounted.parents) and (mounted==target or mounted in target.parents or mounted==root):
+            raise ValueError("SCRAPE_NESTED_MOUNT")
+    require(root.stat().st_dev==binding.mount.stat().st_dev and
+            target.stat().st_dev==root.stat().st_dev,"SCRAPE_DEVICE_CHANGED")
+    require_stable_mount(binding)
+
+
+def selected_scrape(lib, expected, gid, query, worker, output, *, automatic=False):
+    if automatic:
+        require(query is None,"AUTOMATIC_QUERY_FORBIDDEN")
+        from gaming_ubuntu_stage import validate_baseline
+        _, historical, _ = validate_baseline(lib.baseline,pinned_public_for(lib))
+        require(gid not in historical["games"],"AUTOMATIC_EXISTING_GAME")
+        require(gid in lib.games and not lib.games[gid]["images"] and
+                not any(k in lib.games[gid] for k in nav.EDITORIAL),"AUTOMATIC_EDITED_GAME")
+    else:
+        query=query_value(query)
     require(lib.stage is not None and lib.manifest["generation"]==expected,"CANDIDATE_CHANGED")
     require(gid in lib.games,"GAME_NOT_FOUND")
     row=lib.games[gid]
@@ -54,7 +81,7 @@ def selected_scrape(lib, expected, gid, query, worker, output):
     w["inspect_config"](config)
     require(exporter.is_file(),"C13_EXPORTER_MISSING")
     helptext=subprocess.run([str(binary),"--help"],capture_output=True,check=True,timeout=30).stdout.decode(errors="replace")
-    require("--query" in helptext,"SCRAPER_QUERY_UNSUPPORTED")
+    if not automatic: require("--query" in helptext,"SCRAPER_QUERY_UNSUPPORTED")
     mapping=c.decode(read_handoff(lib.stage,"mapping.json",32*1024**2))
     require(mapping["games"]=={p:{"gc_id":g,"resource_revision":lib.games[g]["resource_revision"]} for g,p in lib.resolver.items()},"MAPPING_CHANGED")
     root=binding.mount/"roms"
@@ -67,11 +94,14 @@ def selected_scrape(lib, expected, gid, query, worker, output):
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
             fds=(*lease_fds(),fd)
             def scanner():
-                require_stable_mount(binding)
+                check_scrape_mount(binding,root,path)
                 return direct_scan(DirectRead(binding))
             def fence():
                 require(identities(scanner())=={g:(p,lib.games[g]["resource_revision"]) for g,p in lib.resolver.items()},"RESOURCE_CHANGED")
                 return w["revision"](root,path)
+            check_scrape_mount(binding,root,path)
+            info=root.stat()
+            print(f"SCRAPE_MOUNT_ID={binding.mount_id}; PID={binding.pid}; DEVICE={info.st_dev}; ROMS_INODE_OBSERVED={info.st_ino}",flush=True)
             before=fence()
             require(before[0]==row["resource_revision"],"RESOURCE_CHANGED")
             cache=private_dir(output/"cache")
@@ -79,12 +109,16 @@ def selected_scrape(lib, expected, gid, query, worker, output):
             media=private_dir(output/"media")
             platform=row["platform"]
             rom=binding.mount/path
-            w["run"]([binary,"-c",config,"-p",platform,"-s","screenscraper","-i",root/platform,
-                      "-d",cache,"-g",gamelists,"-o",media,"-t","1","--query="+query,rom],
+            try:
+                w["run"]([binary,"-c",config,"-p",platform,"-s","screenscraper","-i",root/platform,
+                      "-d",cache,"-g",gamelists,"-o",media,"-t","1",*([] if automatic else ["--query="+query]),rom],
                      output/"scrape.log",fds)
+            except (ValueError,subprocess.SubprocessError) as exc:
+                if automatic: raise ValueError("SCRAPER_PROVIDER_PROCESS_FAILED") from None
+                raise
             require(fence()==before,"RESOURCE_CHANGED")
             caches=[d for d in (cache,cache/platform) if (d/"db.xml").is_file() and (d/"quickid.xml").is_file()]
-            require(len(caches)==1,"SCRAPER_NO_MATCH_OR_CACHE")
+            require(len(caches)==1,"SCRAPER_CACHE_UNAVAILABLE" if automatic else "SCRAPER_NO_MATCH_OR_CACHE")
             adapter=w["module"](tools/"prepare-skyscraper-editorial.py","r26_selected_adapter")
             editorial=output/"editorial"
             try:
@@ -96,8 +130,12 @@ def selected_scrape(lib, expected, gid, query, worker, output):
             require(idx.get("schema")=="retrobat-editorial/1" and set(idx["games"])=={path},"SCRAPER_WRONG_GAME")
             subset={**mapping,"games":{path:mapping["games"][path]}}
             write_file(output,"mapping-export.json",c.encode(subset))
-            w["run"]([sys.executable,exporter,"--editorial",editorial,"--mapping",output/"mapping-export.json",
+            try:
+                w["run"]([sys.executable,exporter,"--editorial",editorial,"--mapping",output/"mapping-export.json",
                       "--output",output/"c13"],output/"export.log",fds,180)
+            except (ValueError,subprocess.SubprocessError):
+                if automatic: raise ValueError("SCRAPER_EXPORT_PROCESS_FAILED") from None
+                raise
             rows=w["validate_delivery"](output/"c13",mapping,[path])
             require(set(rows)=={gid},"SCRAPER_NO_MATCH")
             batch=output/"c13"/rows[gid]["batch"]

@@ -35,6 +35,7 @@ TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "seal": "Firmar candidato local", "scrape": "Scraping de novedades",
          "scrape-one": "Scraping individual", "scrape-repair": "Completar fichas (multiproveedor)", "withdraw-plan": "Plan de retirada",
          "native-draft": "Preparar port nativo SMG", "native-seal": "Firmar catálogo nativo local", "native-release": "Preparar catálogo firmado con SMG", "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
+TASKS["import-flow"]="Importación y metadatos"
 PORT_TASKS = {"port-profile", "port-evidence-cycle", "port-galaxy-check"}
 TASKS.update({"port-profile":"Perfil automático de port",
               "port-evidence-cycle":"Importar evidencias y optimizar perfil",
@@ -247,6 +248,10 @@ def command(action, fields, output, *, executable=sys.executable):
                 if not re.fullmatch(r"gc-[a-f0-9]{32}", gid):
                     fail("INVALID_GAME_SELECTION")
                 cmd.extend(["--game", gid])
+    elif action == "import-flow":
+        cmd[1] = str(Path(__file__).with_name("gaming_manager_import_flow.py"))
+        for key in ("state","request","request-sha256"): option(key)
+        if not c.SHA.fullmatch(cmd[-1]): fail("FLOW_REQUEST_CHANGED")
     elif action in PORT_TASKS:
         cmd[1] = str(Path(__file__).with_name("gaming_manager_port_tasks.py"))
         for key in ("state","request","request-sha256"):
@@ -352,7 +357,7 @@ def command(action, fields, output, *, executable=sys.executable):
             result.append(cmd[i]); i += 1
         else:
             result.append(cmd[i] + "=" + cmd[i+1]); i += 2
-    if action in {"batch","publish","native-draft","native-seal","native-release"}: result.pop(2)
+    if action in {"batch","publish","native-draft","native-seal","native-release","import-flow"}: result.pop(2)
     return result + ["--output=" + str(output)]
 
 
@@ -411,7 +416,26 @@ class Jobs:
         root = self.state / jid
         from gaming_manager_workspace import check_submission
         workspace = check_submission(self.state, action, fields)
-        if action in PORT_TASKS:
+        if action == "import-flow":
+            from gaming_manager_import_flow import request_check, plan_rows
+            if workspace is None or set(fields)!={"mode","worker","plan","sha256","limit","approved"}:
+                fail("FLOW_REQUEST_INVALID")
+            req={**fields,"workspace":workspace,"worker":str(fields["worker"]),"plan":str(fields["plan"])}
+            request_check(req)
+            plan_rows(req)
+            private_dir(root)
+            if req["mode"]=="import":
+                path=Path(req["plan"])
+                raw=read_handoff(path.parent,path.name,64*1024**2)
+                if fingerprint(c.decode(raw))!=req["sha256"]: fail("APPROVED_CONTENT_CHANGED")
+                snapshot=root/"flow-plan.json"
+                _replace_private(snapshot,raw)
+                req["plan"]=str(snapshot)
+            raw=c.encode(req)
+            snapshot=root/"flow-request.json"
+            _replace_private(snapshot,raw)
+            cmd=command(action,{"state":self.state,"request":snapshot,"request-sha256":c.digest(raw)},root/"result")
+        elif action in PORT_TASKS:
             from gaming_manager_port_tasks import validate_request, MAX_REQUEST
             if set(fields)!={"request"}:
                 fail("PORT_REQUEST_FIELDS")
@@ -512,7 +536,7 @@ class Jobs:
                     jid=row["id"]
                     if jid not in self.rows:
                         self.rows[jid]=row
-                    if jid != self.active and (path/"resume").exists() and self.rows[jid]["action"]=="batch" and self.rows[jid]["status"] in {"FAILED","INTERRUPTED","CANCELLED"}:
+                    if jid != self.active and (path/"resume").exists() and self.rows[jid]["action"] in {"batch","import-flow"} and self.rows[jid]["status"] in {"FAILED","INTERRUPTED","CANCELLED"}:
                         (path/"resume").unlink()
                         (path/"cancel").unlink(missing_ok=True)
                         self.rows[jid]["status"]="QUEUED"
@@ -521,7 +545,7 @@ class Jobs:
                     if item["status"]=="QUEUED" and not any(j==jid for j,_ in self.pending):
                         cmd=json_at(path,"command.json",4*1024**2)
                         # No generic command executor; fixed executable/script and output.
-                        names={"native-release":"gaming_native_release.py","native-seal":"gaming_native_catalog_prepare.py","native-draft":"gaming_native_prepare.py","batch":"gaming_manager_batch.py","publish":"gaming_manager_publish.py",
+                        names={"import-flow":"gaming_manager_import_flow.py","native-release":"gaming_native_release.py","native-seal":"gaming_native_catalog_prepare.py","native-draft":"gaming_native_prepare.py","batch":"gaming_manager_batch.py","publish":"gaming_manager_publish.py",
                                "import":"gaming_manager_operations.py","edit":"gaming_manager_operations.py",
                                "seal":"gaming_manager_operations.py","scrape":"gaming_manager_operations.py",
                                "scrape-one":"gaming_manager_operations.py","scrape-repair":"gaming_manager_operations.py","withdraw-plan":"gaming_manager_operations.py"}
@@ -531,6 +555,10 @@ class Jobs:
                                 or not all(isinstance(s,str) for s in cmd)
                                 or cmd[-1]!="--output="+str(path/"result")):
                             fail("QUEUE_COMMAND_INVALID")
+                        if item["action"]=="import-flow":
+                            expected=command(item["action"],{"state":self.state,"request":path/"flow-request.json",
+                               "request-sha256":c.digest(read_handoff(path,"flow-request.json",65536))},path/"result")
+                            if cmd!=expected: fail("QUEUE_COMMAND_INVALID")
                         if item["action"] in PORT_TASKS:
                             expected=command(item["action"],{"state":self.state,
                                "request":path/"port-request.json",

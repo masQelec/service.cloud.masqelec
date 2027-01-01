@@ -142,7 +142,7 @@ KNOWN = {
 }
 CODE = re.compile(r"[A-Z][A-Z0-9_]{1,95}\Z")
 FIELD = re.compile(r"(?:EDITORIAL_VALUE|EDITORIAL_TEXT|EDIT_IMAGE_CHANGED):(?:title|description|developer|publisher|genre|region|language|release_date|players|rating|cover|logo|screenshot)")
-ACTIONS = frozenset("plan catalog manifest import edit seal scrape scrape-one scrape-repair withdraw-plan scraper-preview native-seal native-release batch publish".split())
+ACTIONS = frozenset("plan catalog manifest import import-flow edit seal scrape scrape-one scrape-repair withdraw-plan scraper-preview native-seal native-release batch publish".split())
 
 
 def diagnostic(action, exc):

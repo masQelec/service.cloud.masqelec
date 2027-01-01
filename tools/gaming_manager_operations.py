@@ -342,6 +342,11 @@ def scrape_new(lib, expected, worker, limit, platform, output, database=None):
     write_file(output,"report.json",c.encode(report))
     # REVIEW must not be presented as complete, even if some C13 receipts exist.
     print(json.dumps(report,indent=2),flush=True)
+    if proc.returncode:
+        with (output/"worker.log").open("rb") as f:
+            f.seek(max(0,os.fstat(f.fileno()).st_size-32768))
+            if b"WORKER_BLOCKED=ValueError: GamingCloud mount changed" in f.read().splitlines():
+                raise ValueError("SCRAPER_MOUNT_IDENTITY_CHANGED")
     require(proc.returncode==0,"SCRAPER_REVIEW_REQUIRED")
     return report
 

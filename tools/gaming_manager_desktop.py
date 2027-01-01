@@ -495,8 +495,14 @@ class App:
     def import_approved(self):
         if not self.plan_path or not self.plan_rows or any(r["state"] not in {"NEW","IDENTICAL"} for r in self.plan_rows): raise ValueError("Revisa primero un plan sin conflictos.")
         new=[r for r in self.plan_rows if r["state"]=="NEW"]
-        if self.authorize("Escritura real",f"{len(new)} nuevos · {human_bytes(sum(r['size'] for r in new))}\nSHA: {self.plan_sha}\nSe realizará una prueba sintética privada de OneDrive antes de transferir. Confirma que no hay otros escritores ni cargas pendientes.","IMPORTAR"):
-            self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"approved":True})
+        auto=all(r["destination"].startswith("roms/") for r in self.plan_rows)
+        extra="\nSe actualizará la biblioteca local y se consultará ScreenScraper para hasta 100 juegos nuevos." if auto else ""
+        if self.authorize("Escritura real",f"{len(new)} nuevos · {human_bytes(sum(r['size'] for r in new))}\nSHA: {self.plan_sha}\nSe realizará una prueba sintética privada de OneDrive antes de transferir. Confirma que no hay otros escritores ni cargas pendientes."+extra,"IMPORTAR"):
+            if auto:
+                self.submit("import-flow",{"mode":"import","plan":self.plan_path,"sha256":self.plan_sha,
+                    "worker":self.args.worker,"limit":100,"approved":True})
+            else:
+                self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"approved":True})
     def build_catalog(self):
         p=self.pages["catalog"]; self.title(p,"Catálogo","Preparación incremental, firma local y publicación explícita")
         self.catalog_state=label("Pendiente de verificar","title-3"); p.append(self.catalog_state)
@@ -647,15 +653,19 @@ class App:
     def scrape(self):
         fields=self.candidate_fields(); n=self.ask("Scraping de novedades","Máximo de juegos nuevos (1–100)",value="10")
         if n and 1<=int(n)<=100 and self.ask("Consulta real","¿Autorizar consultas reales a ScreenScraper?"):
-            self.submit("scrape",{**fields,"worker":self.args.worker,"limit":n,"database":self.workspace["database"],"approved":True})
+            self.submit("import-flow",{"mode":"new","worker":self.args.worker,"limit":int(n),"plan":"","sha256":"","approved":True})
     def withdraw_plan(self):
         self.guarded(lambda:self.submit("withdraw-plan",{**self.candidate_fields(),"games":self.selected}) if self.selected and self.ask("Retirada","Solo preparar plan, no eliminar recursos.") else None)
     def build_tasks(self):
         p=self.pages["tasks"]; self.title(p,"Tareas","Cola persistente · progreso y resultados reales")
         self.task_list=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE); self.task_list.add_css_class("boxed-list")
         self.task_list.connect("row-selected",self.task_selected); p.append(scroll(self.task_list))
-        self.buttons(p,[("Ver resultado",lambda:self.guarded(self.open_result),"document-open-symbolic",True),("Cancelar",lambda:self.guarded(lambda:self.jobs.cancel(self.job_id)) if self.job_id else None,"process-stop-symbolic",False),("Reanudar lote",lambda:self.guarded(lambda:self.jobs.resume(self.job_id)) if self.job_id else None,"media-playback-start-symbolic",False)])
+        self.buttons(p,[("Ver resultado",lambda:self.guarded(self.open_result),"document-open-symbolic",True),("Cancelar",lambda:self.guarded(lambda:self.jobs.cancel(self.job_id)) if self.job_id else None,"process-stop-symbolic",False),("Reanudar tarea",lambda:self.guarded(self.resume_task) if self.job_id else None,"media-playback-start-symbolic",False)])
         exp=Gtk.Expander(label="Registro y diagnóstico"); self.task_log=textview(); self.task_log.set_monospace(True); sc=scroll(self.task_log); sc.set_min_content_height(180); exp.set_child(sc); p.append(exp)
+    def resume_task(self):
+        if self.jobs.rows[self.job_id]["action"]=="import-flow" and not self.ask("Reanudar importación","Continuar desde la última fase verificada. Puede repetir una consulta interrumpida."):
+            return
+        self.jobs.resume(self.job_id)
     def refresh_jobs(self):
         selected=self.job_id; clear(self.task_list)
         for jid,r in sorted(self.jobs.rows.items(),key=lambda x:x[1]["created"],reverse=True):
@@ -681,7 +691,10 @@ class App:
             self.load_library();self.navigate("library");return
         report=prefs.result_report(self.jobs.state,jid) if (out/"report.json").is_file() else {}
         self.catalog_log.get_buffer().set_text(json.dumps(report,indent=2,ensure_ascii=False) if report else self.jobs.log(jid)); self.navigate("catalog")
-        if action=="catalog" and self.ask("Activar candidato","¿Activar explícitamente este candidato local?"):self.use_job_result(jid,stage=str(out))
+        if action=="import-flow":
+            self.load_library(); self.navigate("library")
+            self.ask("Resultado local",f'Fichas incorporadas: {len(report["completed"])} · pendientes de revisión: {len(report["review"])}. No publicado.')
+        elif action=="catalog" and self.ask("Activar candidato","¿Activar explícitamente este candidato local?"):self.use_job_result(jid,stage=str(out))
         elif action=="seal":
             if not self.library or not self.workspace:raise ValueError("Carga la biblioteca")
             verified=prefs.verified_seal(self.jobs.state,{jid:row},self.library,self.workspace)
