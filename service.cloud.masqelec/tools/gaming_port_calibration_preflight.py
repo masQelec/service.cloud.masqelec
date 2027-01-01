@@ -58,6 +58,17 @@ def main():
         if not names: print("PROTECTED_SERVICE_SNAPSHOT=UNKNOWN")
     except (OSError,ValueError,subprocess.SubprocessError): print("PROTECTED_SERVICE_SNAPSHOT=UNKNOWN")
     print("READ_ONLY_CAPABILITY_AUDIT="+("PASS" if all(v=="PASS" for v in checks.values()) else "HOLD"))
+    from lib import gaming_port_calibration_capture as capture
+    readings=capture.health()
+    for name,value in readings.items():
+        print(name.upper()+"="+(str(value) if value is not None else "UNKNOWN"))
+    print("CAPTURE_RESOURCE_SAFETY="+(capture.abort_reason(readings) or "NO_THRESHOLD_OBSERVED"))
+    for event in ("syscalls/sys_enter_read","syscalls/sys_enter_pread64",
+                  "filemap/mm_filemap_add_to_page_cache","fuse/fuse_request_send"):
+        present=any((r/"events"/event/"format").is_file() for r in
+                    (Path("/sys/kernel/tracing"),Path("/sys/kernel/debug/tracing")))
+        print("TRACEPOINT_"+event.replace("/","_").upper()+"="+("PRESENT" if present else "UNKNOWN"))
+    print("RAW_CAPTURE_LOCAL=PREPARED")
     print("LOGICAL_READS_COMPLETE=UNKNOWN")
     print("RCLONE_PAYLOAD_ATTRIBUTION=UNKNOWN")
     print("CACHE_HIT_MISS_EXACT=UNKNOWN")

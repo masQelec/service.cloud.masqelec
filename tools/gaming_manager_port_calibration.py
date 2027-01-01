@@ -139,7 +139,7 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
     records=verified_sidecars(folder,credentials,pins,receiver_id=receiver_id)
     result={}; size=base["image"]["bytes"]; tree=base["verity"]["tree_bytes"]
     for target,ident in bindings.items():
-        groups={}; diagnostics=[]; budgets=[]; floors=[]
+        groups={}; diagnostics=[]; budgets=[]; floors=[]; reservations={}
         for body,parent in records:
             if pe.binding(parent["report"])!=ident: continue
             e=evaluate(body); s=body["scenario"]
@@ -150,7 +150,11 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
             cfg=parent["report"]["configuration"]; profile=base["profiles"][target]
             if any(cfg[k]!=profile[p] for k,p in (("strategy","strategy"),("preload_bytes","preload_bytes"),
                     ("signed_background_bytes_s","background_bytes_s"),("adaptive","adaptive"))): continue
-            group=(s["scenario_id"],s["workload_sha256"],s["coexistence_sha256"])
+            group=(s["scenario_id"],s["workload_sha256"],s["coexistence_sha256"],
+                   body["identity"]["producer_id"],body["identity"]["key_id"],
+                   sha(ex.canonical(parent["report"]["hardware"])))
+            identity=parent["report"]["identity"]
+            reservations[body["identity"]["parent_evidence_id"]]=(identity["boot"],identity["reservation"])
             groups.setdefault(group,{}).setdefault((s["cache_state"],s["mode"]),[]).append((body,e["observed"]))
         candidates=[]
         for group,cells in sorted(groups.items()):
@@ -160,6 +164,11 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
             if any(len({b["scenario"]["replicate"] for b,_ in cells.get(k,[])})<3 or
                    len(cells.get(k,[]))!=len({b["scenario"]["replicate"] for b,_ in cells.get(k,[])}) for k in needed): continue
             good=True
+            # At least three *independent* reservations per matched cell.
+            # Sidecars share a parent ID only on exact replay; a producer can
+            # still reuse a reservation across different boot IDs.
+            run_ids=[reservations[b["identity"]["parent_evidence_id"]] for k in needed for b,_ in cells[k]]
+            if len(set(run_ids))!=len(run_ids): continue
             for c in ("COLD","WARM"):
                 a={b["scenario"]["replicate"]:o for b,o in cells[c,"BASELINE"]}
                 z={b["scenario"]["replicate"]:o for b,o in cells[c,"INSTRUMENTED"]}
@@ -198,7 +207,37 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
             rate=min(network,max(0,assumed["link_bps"]*assumed["efficiency_permille"]//1000-assumed["competing_bps"])//8)
             cached=sim.scenario_check(assumed,[target],len(base["image"]["blocks"]))
             scenarios.append(dict(name=assumed["name"],assumed_rate_bytes_s=rate,model=sim.model_profile(size,profile,assumed,cached,rate)))
-        result[target]=dict(state=strategy,profile=profile,proposal=proposal,scenarios=scenarios,
+        # Counterfactual strategies are model-only, never selected on partial
+        # evidence, never signed, and never replace the conservative fallback.
+        alternatives=[]
+        for name,cfg in (("PRELOAD_FULL",pf.full(size)),("CURRENT_SIGNED",base["profiles"][target])):
+            alternatives.append(dict(name=name,profile=copy.deepcopy(cfg),
+                model=sim.model_profile(size,cfg,row,set(),network),validated=False))
+        if candidates:
+            # Compare generic counterfactual strategies only on qualified
+            # paired data. The first demand window is a heuristic, not a
+            # validated startup working set. No candidate becomes authorized.
+            _,cold,_,_=candidates[0]
+            early=set()
+            for body,_ in cold:
+                demand=body["windows"]["block_demand"]["rows"]
+                first=min(x[0] for x in demand)
+                early.update(x[1] for x in demand if x[0]==first)
+            cap=min(pf.EXPERIMENTAL_BACKGROUND_CAP,network)
+            if cap and 0<len(early)<=pf.MAX_PRIORITY:
+                current=copy.deepcopy(base["profiles"][target])
+                current.pop("background_priority_blocks",None)
+                for name,blocks in (("PRELOAD_PROGRESSIVE",sorted(early)),("STREAM_CACHED",[])):
+                    cfg=dict(current,strategy=name,priority_blocks=blocks,
+                             preload_bytes=pf.unique_bytes(size,blocks),
+                             background_bytes_s=cap,adaptive=True,validated=False)
+                    sq.profile(cfg,size,allow_background_priority=True)
+                    alternatives.append(dict(name=name,profile=cfg,
+                        model=sim.model_profile(size,cfg,row,set(),network),validated=False))
+        if proposal is not None:
+            alternatives.append(dict(name="OPTIMIZED_DRAFT",profile=copy.deepcopy(proposal),
+                model=sim.model_profile(size,proposal,row,set(),network),validated=False))
+        result[target]=dict(state=strategy,profile=profile,proposal=proposal,scenarios=scenarios,alternatives=alternatives,
             simulation=sim.model_profile(size,profile,row,set(),network),
             storage=sim.storage(size,tree,row),recommendation="LOCAL_OR_USB" if sim.storage(size,tree,row)["status"]=="INSUFFICIENT" else "REVIEW_DRAFT",reference_link_bps=reference_link_bps,
             modeled_bytes_s=network,diagnostics=diagnostics,validated=False)
@@ -208,6 +247,10 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
     if changed: descriptor["profile_revision"]+=1
     sq.validate(descriptor,port)
     return dict(targets=result,descriptor_draft=descriptor,changed_targets=changed,validated=False,
+                rollback=dict(original_descriptor_body_sha256=sha(ex.canonical(base)),
+                              draft_descriptor_body_sha256=sha(ex.canonical(descriptor)),
+                              original_profile_revision=base["profile_revision"],state="PLAN_ONLY",
+                              requires_original_signed_descriptor=True),
                 scope="OFFLINE_DRAFT_ONLY",storage_free_observed=False,
                 eligible_for_signing=False,signed=False,published=False,image_rebuilt=False)
 

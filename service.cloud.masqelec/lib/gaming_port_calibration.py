@@ -8,6 +8,7 @@ import shutil
 import stat
 from . import gaming_runtime_evidence_export as ex
 from . import gaming_port_calibration_wire as w
+from . import gaming_port_calibration_capture as capture
 from .rclone_two_mount_journal import _private_dir, _sync
 
 OUTBOX = "runtime-calibration-outbox-v1"
@@ -177,20 +178,25 @@ def _interface(name):
 
 class Session:
     """Bounded, common baseline/instrumented device sampling, no active network I/O."""
-    def __init__(self, recorder, scenario, resources, interface, *, clock=None, cpu=_cpu, net=_interface):
+    def __init__(self, recorder, scenario, resources, interface, *, clock=None, cpu=_cpu, net=_interface, health=capture.health):
         self.recorder=recorder; self.scenario=scenario; self.resources=resources
         self.interface=interface; self.clock=clock or recorder.clock; self.cpu=cpu; self.net=net
         self.samples=[]; self.reset=0; self.limited=False
+        self.health=health; self.capture=capture.Capture(); self.abort=None
     def tick(self, force=False):
         try:
+            if self.abort: return
             now=self.clock()
             if now-self.recorder.origin>MAX_SESSION_NS or len(self.samples)>=901:
-                self.limited=True; return
+                self.limited=True; self.abort="CAPTURE_LIMIT"; return
             if self.samples and not force and now-self.samples[-1][0]<SAMPLE_INTERVAL_NS: return
             def safe(fn):
                 try: return fn()
                 except (OSError,ValueError,TypeError): return None
-            self.samples.append((now,safe(self.cpu),safe(lambda:self.net(self.interface))))
+            resources=safe(self.health)
+            self.samples.append((now,safe(self.cpu),safe(lambda:self.net(self.interface)),resources))
+            if resources:
+                self.abort=capture.abort_reason(resources)
         except Exception:
             self.limited=True
     def enrich(self, body):
@@ -214,9 +220,29 @@ class Session:
                     metrics[names[0]]=metric(names[0],(totals[0]-totals[1])*100000//totals[0],cov,1000000)
                 else:
                     for j,k in enumerate(names): metrics[k]=metric(k,totals[j],cov,1000000)
+        # Samples are not continuous monitoring. Use estimates with explicit method;
+        # never grant full observed coverage to sampled peaks or PSI averages.
+        for k in ("memory_used_bytes","temperature_mc","io_pressure_ppm"):
+            values=[(r[0],r[3][k]) for r in self.samples
+                    if r[3] is not None and r[3].get(k) is not None]
+            if len(values)>=2:
+                cov=min(body["clock"]["duration_ns"],values[-1][0]-values[0][0])
+                if cov>0:
+                    metrics[k]=metric(k,max(v for _,v in values),cov,500000,"sampled-maximum")
         body["metrics"]=[metrics[k] for k in sorted(metrics)]
         q=body["quality"]
         q["counter_resets"]=self.reset
+        if self.capture.limited:
+            self.limited=True
+            self.abort=self.abort or "CAPTURE_LIMIT"
+        if self.abort:
+            if self.abort=="TRACE_OVERFLOW":
+                q["flags"]=sorted(set(q["flags"])|{"TRACE_LOSS"})
+            if self.abort=="CAPTURE_LIMIT":
+                q["flags"]=sorted(set(q["flags"])|{"CAPTURE_LIMIT"})
+            q["capture_state"]="ABORTED"
+            q["flags"]=sorted(set(q["flags"])|{"ABORTED"})
+            body["outcome"].update(state="ABORTED",abort_reason=self.abort,rollback="UNKNOWN")
         if self.reset: q["flags"]=sorted(set(q["flags"])|{"COUNTER_RESET"})
         if self.limited: q["flags"]=sorted(set(q["flags"])|{"CAPTURE_LIMIT"})
         return body
@@ -270,6 +296,10 @@ def finish(owner,state,session):
         w.need(actual==parent,"PARENT_NOT_COMMITTED")
         b=from_report(actual,key,session.scenario,session.recorder.origin,session.resources)
         b=session.enrich(b)
+        try:
+            b["artifacts"]=capture.retain(owner.profile,session.capture.items(session.samples,session.recorder.report))
+        except (OSError,ValueError):
+            b["quality"]["flags"]=sorted(set(b["quality"]["flags"])|{"CAPTURE_LIMIT"})
         _,raw=make(actual,b,key)
         result=persist(owner.profile,raw,actual,key)
         from . import quiesce as q

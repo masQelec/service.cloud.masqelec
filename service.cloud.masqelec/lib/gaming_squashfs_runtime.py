@@ -383,6 +383,19 @@ def serve(owner, state, ready, document):
     collector = None
     calibration = None
     outcome = "PREPARATION_FAILED"
+    def calibration_guard():
+        # A safety stop ends diagnostics, not the live game or its mounts.
+        if calibration:
+            calibration.tick()
+            if collector:
+                result = collector.result
+                if result["discarded_trace_windows"] > result.get("unverified_tail_windows", 0):
+                    calibration.abort = calibration.abort or "TRACE_OVERFLOW"
+                if result["sample_limit_reached"] or result["vfs_range_limit_reached"] or calibration.capture.limited:
+                    calibration.abort = calibration.abort or "CAPTURE_LIMIT"
+                if calibration.abort:
+                    collector.close()
+                    collector.trace_disabled = True
     def stop(*_):
         nonlocal stopping
         stopping = True
@@ -459,8 +472,10 @@ def serve(owner, state, ready, document):
                         return row["number"], pid, attached["start"], invocation
                     collector = observations.Collector(telemetry, reference,
                         lambda: observations.cache_ranges(cache, slot.CRYPT, relative, size, remote_mtime),
-                        lambda: observations.tcp_snapshot(*slot_identity), trace_proof)
-                    collector.tick(force=True)
+                        lambda: observations.tcp_snapshot(*slot_identity), trace_proof,
+                        raw_sink=calibration.capture.append if calibration else None)
+                    if not (calibration and calibration.abort):
+                        collector.tick(force=True)
             first, _ = dv.plan(size, config)
             required = sum(min(sq.BLOCK, size-i*sq.BLOCK) for i in first)
             report = Progress(owner, state, size, required)
@@ -472,15 +487,17 @@ def serve(owner, state, ready, document):
                 def preload_guard():
                     guard()
                     native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
+                    calibration_guard()
                 done, remaining = volumes.preload(leased, size, config, cancelled=lambda: stopping,
                                                  guard=preload_guard,
                                                  progress=lambda n: report.publish(bytes_verified=n),
                                              batch_blocks=2 if warm else 1,
                                              telemetry=telemetry)
-                if collector:
+                if collector and not (calibration and calibration.abort):
                     collector.tick(force=True)
                 if calibration:
                     calibration.tick(force=True)
+                    calibration_guard()
                 info = os.fstat(leased.fd)
                 number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
                 proof = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(),
@@ -511,10 +528,9 @@ def serve(owner, state, ready, document):
                     identity_guard()
                     if time.monotonic()-last_full >= .5:
                         full_guard()
-                        if collector:
+                        if collector and not (calibration and calibration.abort):
                             collector.tick(running=True)
-                        if calibration:
-                            calibration.tick()
+                        calibration_guard()
                         last_full = time.monotonic()
                 try:
                     while not stopping:
@@ -523,10 +539,9 @@ def serve(owner, state, ready, document):
                         current = q.read_state(owner.root, gaming.MIXED_GAME)
                         if telemetry:
                             telemetry.change("session_state", state=current["state"])
-                        if collector:
+                        if collector and not (calibration and calibration.abort):
                             collector.tick(running=current["state"] == "RUNNING")
-                        if calibration:
-                            calibration.tick()
+                        calibration_guard()
                         if current["state"] != "RUNNING":
                             time.sleep(.25)
                             continue

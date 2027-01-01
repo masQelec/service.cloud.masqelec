@@ -190,8 +190,8 @@ class TraceWindow:
     def take(self):
         self.write("tracing_on", "0")
         end = self.end = self.clock()
-        return trace_reads(bounded(self.path/"trace", MAX_TRACE),
-                           self.device, self.pid, self.size, self.start, end)
+        self.raw = bounded(self.path/"trace", MAX_TRACE)
+        return trace_reads(self.raw, self.device, self.pid, self.size, self.start, end)
 
     def close(self):
         if self.path is None:
@@ -309,7 +309,8 @@ def tcp_delta(before, after):
 
 class Collector:
     """Diagnostics are independently best effort. No exceptions escape tick/close."""
-    def __init__(self, recorder, reference, cache, tcp, proof, *, clock=time.monotonic_ns):
+    def __init__(self, recorder, reference, cache, tcp, proof, *, clock=time.monotonic_ns, raw_sink=None):
+        self.raw_sink = raw_sink
         self.rec, self.cache, self.tcp, self.proof, self.clock = recorder, cache, tcp, proof, clock
         self.window = None
         self.window_identity = None
@@ -380,6 +381,10 @@ class Collector:
                         raise ValueError("TRACE_LIMIT")
                     for row in reads:
                         row["t_ns"] = max(0,row.pop("mono_ns")-self.rec.origin)
+                    if self.raw_sink is not None and not self.raw_sink(
+                            self.window.raw, self.window.start, self.window.end):
+                        self.result["sample_limit_reached"] = True
+                        self.trace_disabled = True
                     target.extend(reads)
                     self.result["trace_windows"].append({
                         "start_ns": max(0,self.window.start-self.rec.origin),
