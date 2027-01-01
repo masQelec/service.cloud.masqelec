@@ -33,7 +33,7 @@ class Volume:
 
 
 def preload(leased, size, config, *, cancelled=lambda: False,
-            guard=lambda: None, progress=lambda n: None):
+            guard=lambda: None, progress=lambda n: None, batch_blocks=1):
     """Shared verified preload. Session guard and volume guard both apply."""
     initial, remaining = dv.plan(size, config)
 
@@ -44,7 +44,7 @@ def preload(leased, size, config, *, cancelled=lambda: False,
     check()
     done, complete = dv.prefetch(size, initial, leased.read,
                                  cancelled=cancelled, guard=check,
-                                 progress=progress)
+                                 progress=progress, batch_blocks=batch_blocks)
     native.require(complete, "SQUASHFS_CANCELLED")
     check()
     native.require(not cancelled(), "SQUASHFS_CANCELLED")
@@ -67,6 +67,17 @@ def require_mount(mount, number, expected=None, *, rows=None):
 
 def run(*args):
     return subprocess.check_output(args, text=True).strip()
+
+
+def verify_status(name, size):
+    """Known corruption must block status even when no speculative read runs."""
+    native.require(re.fullmatch(r"masqelec-j4-[a-f0-9]{32}", name)
+                   and type(size) is int and size > 0 and size % 512 == 0,
+                   "SQUASHFS_DM_STATUS")
+    reply = subprocess.run(["dmsetup", "status", name], check=True,
+                           capture_output=True, text=True, timeout=1)
+    native.require(reply.stdout.split() == ["0", str(size//512), "verity", "V"],
+                   "SQUASHFS_DM_STATUS")
 
 
 def backing(number):

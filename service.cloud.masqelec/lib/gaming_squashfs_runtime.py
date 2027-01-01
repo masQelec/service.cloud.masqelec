@@ -4,6 +4,8 @@ The sole content cache remains slot3 rclone VFS. No IPC-supplied path,
 mount, hash, rate or activity claim is accepted.
 """
 import os
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import shutil
@@ -236,16 +238,62 @@ def slot_profile(owner, cache, config):
     def snapshot():
         return (proc/"stat").read_text().rsplit(")", 1)[1].split()[19]
     before = snapshot()
-    native.require(pid in {p for p,_ in gaming._processes((group,))[group]},
-                   "SQUASHFS_VFS_PROFILE")
+    native.require(gaming.pid_in_group(pid, group), "SQUASHFS_VFS_PROFILE")
     argv = (proc/"cmdline").read_bytes().decode().rstrip("\0").split("\0")
     native.require(Path(argv[0]).name == "rclone" and argv[1:4] ==
                    ["mount", slot.CRYPT+":", slot.plan.GAMING_ROOT],
                    "SQUASHFS_VFS_PROFILE")
     check_profile(argv, cache, config)
-    native.require(snapshot() == before and
+    native.require(snapshot() == before and gaming.pid_in_group(pid, group) and
                    volumes.run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", unit) == raw,
                    "SQUASHFS_VFS_PROFILE")
+
+
+def full_vfs_hint(cache, remote, relative, size, remote_mtime):
+    """Read-only scheduling hint, NOT integrity or storage admission proof.
+
+    Match the exact rclone cache name, path, size, fingerprint and full range.
+    Unknown metadata (including in-flight writes) keeps the normal scheduler.
+    Never open/read the cached payload or count it as dm-verity coverage.
+    """
+    try:
+        relative = Path(relative)
+        if relative.is_absolute() or ".." in relative.parts:
+            return False
+        data = cache/"vfs"/remote/relative
+        meta = cache/"vfsMeta"/remote/relative
+        if data.resolve(strict=True) != data or meta.resolve(strict=True) != meta:
+            return False
+        d = data.lstat()
+        if (not stat.S_ISREG(d.st_mode) or d.st_uid != os.geteuid()
+                or d.st_size != size or d.st_blocks*512 < size):
+            return False
+        fd = os.open(meta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            m = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(m.st_mode) or m.st_uid != os.geteuid()
+                    or m.st_size > 65536):
+                return False
+            raw = stream.read(65537)
+            after = os.fstat(stream.fileno())
+        def stamp(value):
+            return (value.st_dev, value.st_ino, value.st_size,
+                    value.st_mtime_ns, value.st_ctime_ns)
+        if (len(raw) > 65536 or stamp(m) != stamp(after)
+                or stamp(m) != stamp(meta.lstat()) or stamp(d) != stamp(data.lstat())):
+            return False
+        row = json.loads(raw)
+        # rclone's size/mtime fingerprint, exact format observed on MASTER.
+        # Any alternative representation conservatively falls back to reads.
+        timestamp = datetime.fromtimestamp(remote_mtime, timezone.utc)
+        if timestamp.microsecond:
+            return False
+        fingerprint = str(size)+","+timestamp.strftime("%Y-%m-%d %H:%M:%S +0000 UTC")
+        return (type(row.get("Size")) is int and row["Size"] == size
+                and row.get("Dirty") is False and row.get("Fingerprint") == fingerprint
+                and row.get("Rs") == [{"Pos": 0, "Size": size}])
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        return False
 
 
 class Activity:
@@ -311,6 +359,7 @@ def descriptor(owner, state):
     current = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(), root=root,
                                        number=number, mount_id=proof["mount_id"])
     native.require(proof == current, "SQUASHFS_MOUNT_PROOF")
+    volumes.verify_status(work(rid).name, state["squashfs_size"])
     return current
 
 
@@ -332,15 +381,17 @@ def serve(owner, state, ready, document):
         nonlocal stopping
         stopping = True
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
-    def guard():
+    def identity_guard():
         runtime.guard(owner, state)
-        native.require(owner.receipts() == state["receipt"], "MOUNT_CHANGED")
-        native.require(owner.online(owner.root)["route"] == "AVAILABLE", "OFFLINE")
         row = marker(owner.root, owner.boot)
         native.require(row is not None and row["descriptor_sha256"] == state["squashfs_digest"]
                        and row["generation"] == state["generation"]
                        and row["manifest_digest"] == state["native"]["manifest_digest"],
                        "SQUASHFS_PILOT")
+    def guard():
+        identity_guard()
+        native.require(owner.receipts() == state["receipt"], "MOUNT_CHANGED")
+        native.require(owner.online(owner.root)["route"] == "AVAILABLE", "OFFLINE")
     try:
         guard()
         selected = runtime.selection(request, document())
@@ -365,6 +416,13 @@ def serve(owner, state, ready, document):
                            "MOUNT_CHANGED")
             native.require(admission.record == record_for(owner, state), "SQUASHFS_RESERVATION_MISMATCH")
             size = admission.body["image"]["bytes"]
+            # Capture authenticated selection's live file mtime before opening.
+            # Only a scheduling hint: no benefit on a cold/unknown cache.
+            remote_mtime = admission.image.stat().st_mtime
+            relative = admission.image.relative_to(admission.root)
+            def cached():
+                return full_vfs_hint(cache, slot.CRYPT, relative, size, remote_mtime)
+            warm = cached()
             first, _ = dv.plan(size, config)
             required = sum(min(sq.BLOCK, size-i*sq.BLOCK) for i in first)
             report = Progress(owner, state, size, required)
@@ -378,7 +436,8 @@ def serve(owner, state, ready, document):
                     native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
                 done, remaining = volumes.preload(leased, size, config, cancelled=lambda: stopping,
                                                  guard=preload_guard,
-                                                 progress=lambda n: report.publish(bytes_verified=n))
+                                                 progress=lambda n: report.publish(bytes_verified=n),
+                                             batch_blocks=2 if warm else 1)
                 info = os.fstat(leased.fd)
                 number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
                 proof = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(),
@@ -394,6 +453,19 @@ def serve(owner, state, ready, document):
                 guard()
                 ready()
                 # PREPARED/OFFERED do not permit speculative read; RUNNING only.
+                # A warm complete VFS range does not require speculative I/O.
+                # Monitor the hint every second; invalidation resumes normally.
+                # PAUSED is not COMPLETE: only actual verified reads count.
+                def full_guard():
+                    guard()
+                    leased.guard()
+                last_full = float("-inf")
+                def pacing_guard():
+                    nonlocal last_full
+                    identity_guard()
+                    if time.monotonic()-last_full >= .5:
+                        full_guard()
+                        last_full = time.monotonic()
                 try:
                     while not stopping:
                         guard()
@@ -403,6 +475,11 @@ def serve(owner, state, ready, document):
                             time.sleep(.25)
                             continue
                         if remaining and config["background_bytes_s"]:
+                            if warm and cached():
+                                report.publish(phase="PAUSED", background_rate=0)
+                                time.sleep(1)
+                                continue
+                            warm = False
                             base, count = done, 0
                             def on_progress(n):
                                 nonlocal count
@@ -411,7 +488,7 @@ def serve(owner, state, ready, document):
                             more, complete = adaptive.background(
                                 size, remaining, leased.read, cap=config["background_bytes_s"],
                                 observe=lambda: activity.observe(admission.receipt[1], config),
-                                guard=lambda: (guard(), leased.guard()),
+                                guard=full_guard, pacing_guard=pacing_guard,
                                 cancelled=lambda: stopping, progress=on_progress,
                                 on_state=lambda rate, reason: report.publish(force=True,
                                     phase=reason, background_rate=rate))

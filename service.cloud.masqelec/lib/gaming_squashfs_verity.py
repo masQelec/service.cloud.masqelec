@@ -97,25 +97,38 @@ def plan(size, config):
 
 def prefetch(size, indices, read, *, rate=0, cancelled=lambda: False,
              guard=lambda: None, progress=lambda n: None,
-             clock=time.monotonic, sleep=time.sleep):
+             clock=time.monotonic, sleep=time.sleep, batch_blocks=1):
     """Read each requested range from the verified mapper; cancellation is
     cooperative between reads (not a promise to interrupt a kernel I/O).
     """
     require(type(rate) is int and 0 <= rate <= 64*sq.MIB, "SQUASHFS_RATE")
+    require(type(batch_blocks) is int and 1 <= batch_blocks <= 2
+            and (rate == 0 or batch_blocks == 1), "SQUASHFS_BATCH")
+    # Merge only adjacent ranges, preserving the signed priority order.
+    # At most 8 MiB per kernel read; never batch the paced background reader.
+    indices = tuple(indices)
     done = 0
     seen = set()
     for i in indices:
         require(type(i) is int and 0 <= i < (size+sq.BLOCK-1)//sq.BLOCK and i not in seen,
                 "SQUASHFS_RANGE")
+        seen.add(i)
+    cursor = 0
+    while cursor < len(indices):
         if cancelled():
             return done, False
+        i = indices[cursor]
+        count = 1
+        while (count < batch_blocks and cursor+count < len(indices)
+               and indices[cursor+count] == i+count):
+            count += 1
         guard()
         started = clock()
         offset = i*sq.BLOCK
-        length = min(sq.BLOCK, size-offset)
+        length = min(count*sq.BLOCK, size-offset)
         require(len(read(offset, length)) == length, "SQUASHFS_SHORT_READ")
         guard()
-        seen.add(i)
+        cursor += count
         done += length
         progress(done)
         if rate:

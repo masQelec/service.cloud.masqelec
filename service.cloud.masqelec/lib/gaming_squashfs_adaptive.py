@@ -142,7 +142,7 @@ class CpuPressure:
 def background(size, indices, read, *, cap, observe, guard=lambda: None,
                cancelled=lambda: False, progress=lambda n: None,
                on_state=lambda rate, reason: None, max_pause=120,
-               clock=time.monotonic, sleep=time.sleep):
+               clock=time.monotonic, sleep=time.sleep, pacing_guard=None):
     """Bounded single-reader. Re-evaluate policy between reads and while pacing.
 
     A running kernel/FUSE I/O cannot be preempted; priority means no new
@@ -150,6 +150,7 @@ def background(size, indices, read, *, cap, observe, guard=lambda: None,
     """
     require(type(cap) is int and 0 < cap <= 64*sq.MIB, "SQUASHFS_RATE")
     require(type(max_pause) is int and max_pause > 0, "SQUASHFS_PAUSE_LIMIT")
+    pacing_guard = guard if pacing_guard is None else pacing_guard
     seen, done, previous = set(), 0, None
 
     def decision():
@@ -190,7 +191,7 @@ def background(size, indices, read, *, cap, observe, guard=lambda: None,
         while clock() < deadline:
             if cancelled():
                 return done, False
-            guard()
+            pacing_guard()
             current = decision()
             if current and current < rate:
                 rate = current

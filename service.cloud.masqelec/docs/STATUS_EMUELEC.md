@@ -1409,3 +1409,16 @@ Earlier adaptive pause/throttle; internal native IPC timings; unsigned trace
 candidate tool. No wire changes and no EmuELEC consumer changes required.
 Final per-game priority tuning, full Ubuntu, physical NG/NE and production HOLD.
 See SQUASHFS_R01_O8.md.
+
+### SquashFS R01-O10-C — warm path and running status
+O9 MASTER NG persistent pilot reboot and warm replay PASS; 512 MiB warm
+preparation 27 s, controller setup ~2 s, both cinematics fluid, R33-FIX1
+voluntary exit success. O10-C groups adjacent warm verified reads up to
+8 MiB, avoids speculative warm cache reads on a clean exact full-range
+VFS hint (PAUSED, never falsely COMPLETE), removes redundant positive
+systemd probe, preserves negative exit proof and checks exact dm-verity
+status. Background pacing retains live identity checks and full fences
+before/after reads. Conservative storage floor unchanged. No wire change.
+199 directed tests / 24 skipped PASS. Warm/cold performance and exact
+Ubuntu full regression pending. Cold priority profile requires signed
+producer data; NE/client/production HOLD. See SQUASHFS_R01_O10.md.

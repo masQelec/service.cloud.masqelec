@@ -57,10 +57,15 @@ def bindings(host_raw, game_raw, projection, source):
 
 def systemd_pid():
     reply = subprocess.run(["/usr/bin/systemctl", "show", "--all", "-p", "MainPID",
-                            "-p", "InvocationID", "-p", "ControlGroup", mixed.UNIT],
+                            "-p", "InvocationID", "-p", "ControlGroup",
+                            "-p", "LoadState", "-p", "ActiveState", "-p", "Job", mixed.UNIT],
                            check=True, capture_output=True, text=True, timeout=1)
     fields = dict(line.split("=", 1) for line in reply.stdout.splitlines() if "=" in line)
-    require(fields.get("ControlGroup") == mixed.GROUP and fields.get("MainPID","").isdigit())
+    require(fields.get("ControlGroup") == mixed.GROUP and fields.get("MainPID", "").isdigit()
+            and fields.get("LoadState") == "loaded" and fields.get("ActiveState") == "active"
+            and fields.get("Job") in gaming.NO_JOB
+            and re.fullmatch(r"[a-f0-9]{32}", fields.get("InvocationID", ""))
+            and fields["InvocationID"] != "0"*32)
     return int(fields["MainPID"]), fields.get("InvocationID")
 
 
@@ -71,7 +76,11 @@ def stamp(proc):
 
 
 def prove(owner, state, observed):
-    """Double observation around mountinfo. No request-provided PID or path."""
+    """Double full active-unit observation around mountinfo.
+    The default probe has already run; the second active-unit snapshot here
+    proves the same invocation, group and idle job without another two calls.
+    Preserve an injected/nonstandard probe as an additional independent fence.
+    """
     pid, invocation = systemd_pid()
     require(pid > 0 and observed == ("RUNNING", invocation))
     proc = Path("/proc") / str(pid)
@@ -87,5 +96,7 @@ def prove(owner, state, observed):
         lane = bindings(host, raw, state["native_projection"],
                         owner.projector.identity(state["reservation"]))
     require(before == stamp(proc) and (pid, invocation) == systemd_pid() and
-            owner.probe() == observed and gaming.pid_in_group(pid, mixed.GROUP) and raw == (proc / "mountinfo").read_text())
+            (owner.probe is mixed.game_unit or owner.probe() == observed)
+            and gaming.pid_in_group(pid, mixed.GROUP)
+            and raw == (proc / "mountinfo").read_text())
     return {"pid": pid, "start": before[0], "namespace": before[1], "lane":lane}
