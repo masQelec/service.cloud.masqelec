@@ -124,3 +124,13 @@ and performs two real queued profile calculations and a real read-only
 verity check, without rebuilding even the synthetic image. It optionally
 checks existing Galaxy with the above configuration. No installation or
 service restart; the candidate stays in detached worktree until homologation.
+
+## Cloud O13 acknowledgement (source candidate)
+
+See R01_O13.md. Shared detached pointer contract retains the original
+binding schema/domain without circular catalog hashes. Existing signed
+descriptor remains the parent of the unsigned review. O13 receiver imports
+authenticated reports directly into the same private P5 ledger; normal R08
+cycle reviews it even with an empty local inbox. Real transport activation,
+Galaxy independent descriptor pin/local integrity, pointer acceptance and
+physical calibration remain HOLD. No publication or image rebuild.

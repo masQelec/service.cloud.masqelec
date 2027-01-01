@@ -1432,3 +1432,13 @@ old reports unchanged. 45 directed tests PASS, no physical claims.
 See repository R01_O12_D_E.md for reproducible Galaxy MASTER NG lab protocol.
 No IPC/EmuELEC change. Physical NG/NE, cold progressive validation,
 production signing/publication, rev18 and client deployment HOLD.
+
+### SquashFS R01-O13 — GM-R08 source integration
+Shared detached signed pointer/binding verification candidate avoids circular
+catalog hashes; existing V2 profile and domains unchanged. Authenticated,
+durable MASTER-to-Manager P5 ledger delivery via restricted SSH and private
+receipt, lab timer templates not installed. Rev17 Git identity and historic
+Galaxy artifact paths recorded; live independent descriptor pin and local
+image/tree verification remain HOLD_INPUTS. R01-O12-E protocol READY, no
+physical test. See R01_O13.md. No IPC/frontend/multimedia change; rev18,
+production signing/publication, physical NG/NE and client deployment HOLD.

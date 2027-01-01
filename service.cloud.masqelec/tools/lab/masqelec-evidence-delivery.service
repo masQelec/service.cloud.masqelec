@@ -1,0 +1,10 @@
+[Unit]
+Description=masQelec authenticated evidence delivery (lab opt-in)
+ConditionPathExists=/storage/.kodi/userdata/addon_data/service.cloud.masqelec/runtime-evidence-delivery-config-v1.json
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/storage/.kodi/addons/service.cloud.masqelec
+ExecStart=/usr/bin/python3 /storage/.kodi/addons/service.cloud.masqelec/tools/gaming_runtime_evidence_delivery.py
+TimeoutStartSec=45
+Nice=10
