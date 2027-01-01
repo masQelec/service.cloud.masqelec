@@ -587,6 +587,12 @@ def serve(owner, state, ready, document):
             collector.close()
         if telemetry:
             telemetry.finish(owner.root, outcome)
+            try:
+                from . import gaming_runtime_evidence_export as exporter
+                exporter.export_if_enabled(owner, state, telemetry.report)
+            except Exception:
+                # The optional diagnostic outbox must never affect cleanup.
+                pass
         for sig, old in previous.items():
             signal.signal(sig, old)
 

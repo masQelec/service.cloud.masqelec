@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gaming-runtime-evidence-export/1 provisional authenticated transport envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "body",
+    "mac"
+  ],
+  "properties": {
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "evidence_id",
+        "report_sha256",
+        "provenance",
+        "quality",
+        "report"
+      ],
+      "properties": {
+        "schema": {
+          "const": "gaming-runtime-evidence-export/1"
+        },
+        "evidence_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "report_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "producer_id",
+            "key_id",
+            "authentication",
+            "trust_scope",
+            "capture_producer"
+          ],
+          "properties": {
+            "producer_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            },
+            "key_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            },
+            "authentication": {
+              "const": "HMAC-SHA256"
+            },
+            "trust_scope": {
+              "const": "DIAGNOSTIC_ONLY"
+            },
+            "capture_producer": {
+              "enum": [
+                "R01-O12-B",
+                "R01-O12-B2"
+              ]
+            }
+          }
+        },
+        "quality": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "validated",
+            "validation_eligible",
+            "flags",
+            "scheduler_reads",
+            "foreground_context_reads",
+            "trace_windows",
+            "vfs_samples",
+            "tcp_samples",
+            "reference_link_bps"
+          ],
+          "properties": {
+            "status": {
+              "const": "PARTIAL"
+            },
+            "validated": {
+              "const": false
+            },
+            "validation_eligible": {
+              "const": false
+            },
+            "flags": {
+              "type": "array",
+              "maxItems": 11,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "PARTIAL_CAPTURE",
+                  "NO_PHYSICAL_VALIDATION",
+                  "SCHEDULER_EVENT_LOSS",
+                  "INSTRUMENTATION_ERROR",
+                  "SESSION_NOT_STOPPED",
+                  "SCHEDULER_READ_FAILURE",
+                  "TRACE_UNAVAILABLE",
+                  "TRACE_CLEANUP_FAILED",
+                  "SAMPLE_LIMIT_REACHED",
+                  "VFS_RANGE_LIMIT_REACHED",
+                  "DISCARDED_TRACE_WINDOWS"
+                ]
+              }
+            },
+            "scheduler_reads": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "foreground_context_reads": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "trace_windows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "vfs_samples": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "tcp_samples": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reference_link_bps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000000000
+            }
+          }
+        },
+        "report": {
+          "$ref": "gaming-runtime-evidence-1.schema.json"
+        }
+      }
+    },
+    "mac": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}
