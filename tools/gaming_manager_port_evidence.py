@@ -86,7 +86,7 @@ def ledger(folder):
         db.close()
 
 
-def import_report(folder, raw, credentials, pins):
+def import_report(folder, raw, credentials, pins, *, delivered=False):
     eid, body=authenticate(raw,credentials,pins)
     digest=body["report_sha256"]
     with ledger(folder) as db:
@@ -101,6 +101,10 @@ def import_report(folder, raw, credentials, pins):
             ex.require(count<MAX_RECORDS and total+len(raw)<=MAX_TOTAL,"MANAGER_EVIDENCE_QUOTA")
             db.execute("INSERT INTO evidence VALUES (?,?,?)",(eid,digest,raw))
             status="IMPORTED"
+        if delivered:
+            # First successful SSH delivery only; retries never alter the timestamp.
+            db.execute("CREATE TABLE IF NOT EXISTS delivery_receipts (id TEXT PRIMARY KEY, received_at TEXT NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO delivery_receipts VALUES (?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",(eid,))
     return {"status":status,"evidence_id":eid,"report_sha256":digest,"quality":body["quality"],
             "provenance":body["provenance"]}
 
@@ -123,3 +127,4 @@ def credentials_map(rows):
         result[producer,key]=row
         secrets.add(secret)
     return result
+

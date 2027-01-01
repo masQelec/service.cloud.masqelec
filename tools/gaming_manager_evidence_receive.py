@@ -14,7 +14,7 @@ def receive(raw,store,keys,pins,receiver):
     eid,body=pe.authenticate(raw,keys,pins)
     key=(body["provenance"]["producer_id"],body["provenance"]["key_id"])
     # Existing ledger transactions deduplicate ID and report hash across producers.
-    result=pe.import_report(store,raw,keys,pins)
+    result=pe.import_report(store,raw,keys,pins,delivered=True)
     ex.require(result["evidence_id"]==eid,"DELIVERY_IMPORT_ID")
     ex._sync(store)
     return delivery.receipt(raw,keys[key],receiver)
@@ -52,3 +52,4 @@ def main():
 
 if __name__=="__main__":
     raise SystemExit(main())
+

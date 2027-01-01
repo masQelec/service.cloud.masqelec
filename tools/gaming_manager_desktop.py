@@ -514,11 +514,77 @@ class App:
         ttk.Button(frame,text="Analizar imagen local y generar perfil NG/NE…",command=self.port_profile).pack(anchor="w",pady=4)
         ttk.Button(frame,text="Procesar bandeja de evidencias y optimizar…",
                    command=lambda:self.port_task_config("port-evidence-cycle")).pack(anchor="w",pady=4)
+        ttk.Button(frame,text="Conexión MASTER · LAN y evidencias…",command=self.master_lan).pack(anchor="w",pady=4)
         ttk.Button(frame,text="Verificar Galaxy existente (sin reconstruir)…",
                    command=lambda:self.port_task_config("port-galaxy-check")).pack(anchor="w",pady=4)
         ttk.Label(frame,text="Borradores locales · perfil físico y publicación pendientes",
                   style="Muted.TLabel").pack(anchor="w",pady=4)
         ttk.Label(frame,text="La ejecución remota y la descarga en EmuELEC requieren el contrato definitivo y la validación física.",wraplength=680,style="Muted.TLabel").pack(anchor="w",pady=12)
+
+    def master_lan(self):
+        from gaming_manager_lan import load, save, probe, last_received
+        state=Path(self.jobs.state)
+        try:
+            row=load(state)
+        except (OSError,ValueError,TypeError):
+            messagebox.showerror("MASTER LAN","Configuración privada inválida.",parent=self.root)
+            return
+        win=tk.Toplevel(self.root)
+        win.title("MASTER · red LAN")
+        win.transient(self.root)
+        panel=ttk.Frame(win,padding=16)
+        panel.pack(fill="both",expand=True)
+        fields={}
+        for i,(key,label) in enumerate((("host","IP de MASTER"),("port","Puerto SSH"),("user","Usuario SSH"))):
+            ttk.Label(panel,text=label).grid(row=i,column=0,sticky="w",pady=4)
+            fields[key]=tk.StringVar(value=str(row[key]))
+            ttk.Entry(panel,textvariable=fields[key],width=24).grid(row=i,column=1,sticky="ew",pady=4)
+        status=tk.StringVar()
+        last=tk.StringVar()
+        ttk.Label(panel,textvariable=status,wraplength=460).grid(row=4,column=0,columnspan=2,sticky="w",pady=6)
+        ttk.Label(panel,textvariable=last,wraplength=460).grid(row=5,column=0,columnspan=2,sticky="w",pady=6)
+        def refresh():
+            try:
+                received=last_received(state)
+                last.set("Última evidencia SSH: "+(received["received_at"]+" · "+received["id"][:16] if received else "Sin recepción acreditada"))
+            except (OSError,ValueError,RuntimeError):
+                last.set("Ledger no disponible")
+            except Exception:
+                last.set("Ledger no disponible")
+        def store():
+            try:
+                save(state,{"host":fields["host"].get().strip(),"port":int(fields["port"].get()),"user":fields["user"].get().strip()})
+                status.set("Guardado. Si cambia el destino, revisar la confianza y autorización SSH.")
+                refresh()
+                return True
+            except (OSError,ValueError,TypeError):
+                status.set("Configuración inválida: solo IPv4 LAN privada y puerto válido.")
+                return False
+        def check():
+            if not store(): return
+            button.state(["disabled"])
+            status.set("Comprobando ruta LAN y autenticación SSH…")
+            pool=ThreadPoolExecutor(max_workers=1)
+            future=pool.submit(probe,state)
+            pool.shutdown(wait=False)
+            def poll():
+                if not win.winfo_exists(): return
+                if not future.done():
+                    win.after(150,poll);return
+                try:
+                    r=future.result()
+                    status.set(f'Ubuntu: {r["source"]} · {r["interface"]} · TCP: {r["tcp"]} · SSH: {r["authentication"]}')
+                except Exception:
+                    status.set("HOLD: ruta LAN directa no acreditada o prueba fallida.")
+                button.state(["!disabled"])
+                refresh()
+            win.after(150,poll)
+        ttk.Button(panel,text="Guardar",command=store).grid(row=3,column=0,sticky="w",pady=8)
+        button=ttk.Button(panel,text="Comprobar conexión",command=check)
+        button.grid(row=3,column=1,sticky="e",pady=8)
+        ttk.Button(panel,text="Actualizar última evidencia",command=refresh).grid(row=6,column=0,columnspan=2,sticky="w")
+        status.set("Sin comprobar · transporte de laboratorio")
+        refresh()
 
     def port_profile(self):
         from gaming_manager_port_tasks import profile_request
@@ -1126,3 +1192,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
