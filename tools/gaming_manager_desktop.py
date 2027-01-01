@@ -492,7 +492,17 @@ class App:
             self.notebook.select(self.tasks_tab)
             return jid
         except (OSError, ValueError, KeyError) as exc:
-            messagebox.showerror("Tarea bloqueada", str(exc), parent=self.root)
+            if action in {"seal","catalog","native-seal","native-release"}:
+                from gaming_manager_diagnostics import lines
+                from lib.rclone_two_mount_journal import _replace_private
+                safe = lines(action, exc)
+                try:
+                    _replace_private(self.jobs.state/"last-submission-diagnostic.log",safe.encode())
+                except OSError:
+                    pass
+                messagebox.showerror("Tarea bloqueada", safe, parent=self.root)
+            else:
+                messagebox.showerror("Tarea bloqueada", str(exc), parent=self.root)
             return False
 
     def plan(self):
@@ -897,7 +907,8 @@ class App:
     def seal(self):
         try: fields=self.candidate_fields()
         except ValueError as exc: messagebox.showinfo("Firma",str(exc),parent=self.root); return
-        keydir=native_picker(directory=True,title="Directorio privado de la clave de firma existente",parent=self.root)
+        keydir=native_picker(directory=True,title="Directorio privado de la clave de firma existente",
+                             initialdir=str(Path.home()/".config/masqelec/gaming-producer"),parent=self.root)
         if keydir and simpledialog.askstring("Firma local","Se comprobarán todos los recursos vivos. No se publicará. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
             self.submit("seal",{**fields,"key-directory":keydir,"approved":True})
 
@@ -993,6 +1004,13 @@ class App:
             "IMAGE_SIZE_LIMIT_8_MIB":"La imagen supera 8 MiB o está vacía.",
             "EDIT_IMAGE_CHANGED":"La imagen cambió desde que fue seleccionada; vuelve a elegirla.",
             "WORKSPACE_CHANGED":"La biblioteca cambió; abre la ficha de nuevo antes de editar.",
+            "PRIVATE_DIRECTORY_UNSAFE":"El directorio privado debe pertenecer al usuario y tener permisos 0700. No se modificarán permisos automáticamente.",
+            "PRIVATE_FILE_PERMISSIONS_UNSAFE":"El archivo privado tiene permisos inseguros. Comprueba el archivo de firma original.",
+            "SIGNING_KEY_OR_CONFIG_UNSAFE":"La clave o configuración privada no supera los controles de identidad y permisos.",
+            "LIVE_RESOURCES_CHANGED":"El inventario remoto no coincide con el candidato. Revisa las diferencias sin publicar.",
+            "DIRECT_TIMESTAMP_UNVERIFIED":"No se puede determinar la revisión de un juego a partir de su fecha remota.",
+            "RESOLUTION_INDEX_INVALID":"El índice de resolución no coincide con el catálogo.",
+            "RESOLUTION_PATH_INVALID":"Un recurso no coincide con su identidad o plataforma.",
             "MISSING_GAMES_REQUIRE_REVIEW":"Faltan juegos ya publicados; no se elimina nada automáticamente.",
         }
         for code,msg in explanations.items():

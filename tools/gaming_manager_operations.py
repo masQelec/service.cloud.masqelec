@@ -146,13 +146,18 @@ def signed_commit(lib, expected, keys, output, scanner):
     old,previous,_=validate_baseline(baseline,public)
     m=lib.manifest
     require(m["revision"]==old["revision"]+1,"NOT_A_NEW_GENERATION")
-    wanted={gid:(path,lib.games[gid]["resource_revision"]) for gid,path in lib.resolver.items()}
-    require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
+    # Fail on the actual key location/permissions before an expensive remote
+    # inventory. The signature itself still proves the existing pinned pair.
     keys=Path(keys).resolve(strict=True)
+    require(keys.is_dir(),"SIGNING_KEY_DIRECTORY_REQUIRED")
     private_dir(keys)
     require(not any(keys.is_relative_to(Path(root).resolve()) for root in
                     (baseline.repo,lib.stage,output,MOUNT,Path(__file__).parents[1])),"KEY_LOCATION_UNSAFE")
+    from lib.gaming_storage import read_private
+    read_private(keys / "navigation-signing.pem")
     safe_output(output,(baseline.repo,lib.stage,MOUNT,keys))
+    wanted={gid:(path,lib.games[gid]["resource_revision"]) for gid,path in lib.resolver.items()}
+    require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     private_dir(output)
     indexed={"schema":nav.VERSION,"library":nav.LIBRARY,"games":lib.games}
     raw=c.encode(indexed)
@@ -175,7 +180,7 @@ def signed_commit(lib, expected, keys, output, scanner):
     with tempfile.TemporaryDirectory() as tmp:
         env=dict(os.environ,GIT_INDEX_FILE=str(Path(tmp)/"index"))
         def git(*args,input=None):
-            return subprocess.check_output(["git","-C",str(baseline.repo),*args],input=input,env=env,timeout=180)
+            return subprocess.check_output(["git","-C",str(baseline.repo),*args],input=input,env=env,stderr=subprocess.DEVNULL,timeout=180)
         git("read-tree",baseline.ref)
         entries=bytearray()
         for path in sorted(paths):
@@ -196,7 +201,7 @@ def signed_commit(lib, expected, keys, output, scanner):
     check,_,_=validate_baseline(GitBaseline(baseline.repo,commit),public)
     require(check==m,"SIGNED_COMMIT_VERIFY")
     subprocess.check_output(["git","-C",str(baseline.repo),"update-ref",
-                             "refs/masqelec/gaming-candidates/"+commit,commit],timeout=30)
+                             "refs/masqelec/gaming-candidates/"+commit,commit],stderr=subprocess.DEVNULL,timeout=30)
     report={"commit":commit,"parent":baseline.ref,"candidate":m,"new_media":fresh,
             "files_changed":len(changes),"signed":True,"published":False}
     write_file(output,"report.json",c.encode(report))
@@ -337,8 +342,9 @@ def main():
                     result=signed_commit(lib,a.generation,a.key_directory,a.output,scan)
                     require_stable_mount(binding)
         print(json.dumps(result,indent=2))
-    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as e:
-        print("BLOCKED="+(str(e) if re.fullmatch(r"(?:[A-Z0-9_]+|(?:EDITORIAL_VALUE|EDITORIAL_TEXT|EDIT_IMAGE_CHANGED):[a-z_]+)",str(e)) else type(e).__name__))
+    except Exception as e:
+        from gaming_manager_diagnostics import report
+        report(a.action, e)
         raise SystemExit(2) from None
     finally:
         print("PUBLICATION=NO; MASTER_MODIFIED=NO; EMUELEC_MODIFIED=NO")

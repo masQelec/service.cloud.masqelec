@@ -75,6 +75,17 @@ class OperationsTests(unittest.TestCase):
             signed_commit(lib,lib.manifest["generation"],self.keys,self.root/"sign",self.scan)
         self.assertFalse((self.root/"sign").exists())
 
+    def test_key_permissions_rejected_before_inventory(self):
+        self.prepare()
+        lib=self.load(); lib.public=self.public
+        key=self.keys/"navigation-signing.pem"
+        key.chmod(0o644)
+        with patch.object(self,"scan",side_effect=AssertionError("unexpected network scan")) as scan:
+            with self.assertRaises(ValueError):
+                signed_commit(lib,lib.manifest["generation"],self.keys,self.root/"sign",scan)
+            scan.assert_not_called()
+        self.assertFalse((self.root/"sign").exists())
+
     def test_signed_metadata_preserved_on_new_inventory(self):
         self.prepare()
         lib=self.load(); lib.public=self.public

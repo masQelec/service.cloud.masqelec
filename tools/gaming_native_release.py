@@ -171,8 +171,9 @@ def main():
             report=prepare(lib,a.inventory.read_bytes(),a.signing_key,a.output,scan,a.ref,guard,final_guard)
         print("CANDIDATE_COMMIT="+report["commit"])
         print("NATIVE_SIGNATURE=PASS")
-    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as e:
-        print("BLOCKED="+(str(e) if re.fullmatch("[A-Z0-9_]+",str(e)) else type(e).__name__))
+    except Exception as e:
+        from gaming_manager_diagnostics import report as blocked
+        blocked("native-release", e)
         raise SystemExit(2) from None
     finally:
         print("PUBLICATION=NO; MASTER_MODIFIED=NO; EMUELEC_MODIFIED=NO")

@@ -131,7 +131,7 @@ class ImportRemote(DirectRead):
 
 
 def direct_scan(remote):
-    paths, versions, seen = [], {}, set()
+    paths, metadata, seen = [], {}, set()
     for root in sorted(nav.ROOTS):
         entries = json.loads(remote.run("lsjson", remote.path(root), "-R", "--files-only",
                                         "--no-mimetype", "--max-depth", "24"))
@@ -149,9 +149,18 @@ def direct_scan(remote):
                 fail("REMOTE_CASE_COLLISION")
             seen.add(path.casefold())
             paths.append(path)
-            versions[path] = c.digest(c.encode([path, size, timestamp(entry["ModTime"])]))
+            metadata[path] = (size, entry.get("ModTime"))
             if len(paths) > nav.MAX_ENTRIES * 2:
                 fail("REMOTE_LIST_BUDGET")
+    # Only ordinary launch resources contribute to the resolver revisions.
+    # Native content and BIOS are not ROM identities; their timestamps must
+    # not block a catalogue-only seal. Keep the existing path/collision budget.
+    versions = {}
+    for path, _, _, _ in nav.choices(paths):
+        size, modified = metadata[path]
+        if not isinstance(modified, str):
+            fail("DIRECT_TIMESTAMP_UNVERIFIED")
+        versions[path] = c.digest(c.encode([path, size, timestamp(modified)]))
     return nav.index(paths, versions=versions, resolver=True)
 
 
@@ -376,18 +385,9 @@ def main():
                             key_directory=args.key_directory, previous_stage=args.previous_stage)
                         require_stable_mount(binding)
         print(json.dumps(result, indent=2))
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-        # Redact subprocess errors, key material and paths.
-        message = {
-            "Case-insensitive destination collision":"IMPORT_CASE_COLLISION",
-            "Destination symlink":"IMPORT_DESTINATION_SYMLINK",
-            "Explicit platform required":"IMPORT_PLATFORM_REQUIRED",
-            "Port requires data and entrypoint":"IMPORT_PORT_ENTRYPOINT_REQUIRED",
-            "Unsafe import path":"IMPORT_UNSAFE_PATH",
-            "Not a nonempty regular file":"IMPORT_EMPTY_OR_SPECIAL_FILE",
-        }.get(str(exc),str(exc))
-        print("BLOCKED=" + (message if message.isascii() and message.replace("_", "").isalnum()
-                            and message.isupper() else type(exc).__name__))
+    except Exception as exc:
+        from gaming_manager_diagnostics import report
+        report(args.action, exc)
         raise SystemExit(2) from None
     finally:
         print("PUBLICATION=NO; MASTER_MODIFIED=NO; EMUELEC_MODIFIED=NO")

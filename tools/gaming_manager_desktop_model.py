@@ -487,6 +487,15 @@ class Jobs:
         self.pending.append((jid, cmd))
         return jid
 
+    def fail_job(self, row, exc):
+        # Persist only structured, sanitized diagnostics even if the child
+        # never starts. The private job record is the fallback log.
+        from gaming_manager_diagnostics import lines
+        row["diagnostic"] = lines(row["action"], exc)
+        row["status"] = "FAILED"
+        row["returncode"] = 2
+        self.save(row)
+
     def tick(self):
         changed = False
         if self.persistent:
@@ -494,6 +503,7 @@ class Jobs:
             for path in sorted(self.state.glob("job-*")):
                 if path.is_symlink() or not re.fullmatch(r"job-[a-f0-9]{32}",path.name):
                     continue
+                item = None
                 try:
                     row=json_at(path,"job.json",32768)
                     if row["id"]!=path.name or row["action"] not in TASKS: continue
@@ -552,7 +562,10 @@ class Jobs:
                     if (path/"cancel").exists():
                         self.cancel(jid)
                         (path/"cancel").unlink(missing_ok=True)
-                except (OSError,ValueError,TypeError,KeyError):
+                except (OSError,ValueError,TypeError,KeyError) as exc:
+                    if item is not None and item["status"] == "QUEUED":
+                        self.fail_job(item, exc)
+                        changed = True
                     continue
         if self.child is not None:
             code = self.child.poll()
@@ -600,8 +613,8 @@ class Jobs:
                         stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(self.fd,))
                 self.active = jid
                 row["status"] = "RUNNING"
-            except (OSError,ValueError,TypeError,KeyError):
-                row["status"] = "FAILED"
+            except (OSError,ValueError,TypeError,KeyError) as exc:
+                self.fail_job(row, exc)
             self.save(row)
             changed = True
         return changed
@@ -627,9 +640,10 @@ class Jobs:
         try:
             with (self.state / jid / "output.log").open("rb") as f:
                 f.seek(max(0, os.fstat(f.fileno()).st_size - 32768))
-                return f.read(32768).decode("utf-8", errors="replace")
+                log = f.read(32768).decode("utf-8", errors="replace")
         except FileNotFoundError:
-            return ""
+            log = ""
+        return log + self.rows[jid].get("diagnostic", "")
 
     def close(self):
         if self.child is not None or any(self.rows[j]["status"] == "QUEUED" for j, _ in self.pending):

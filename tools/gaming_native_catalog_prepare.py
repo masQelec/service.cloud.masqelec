@@ -49,15 +49,21 @@ def main():
     p.add_argument("--ref",required=True)
     p.add_argument("--authorize-sign",action="store_true",required=True)
     a=p.parse_args()
-    secret=a.signing_key.resolve(strict=True)
-    for root in (a.output,a.dist,Path.home()/"GamingCloud",Path.home()/"GitHub"):
-        native.require(not secret.is_relative_to(root.resolve()),"NATIVE_KEY_LOCATION")
-    output = a.output.resolve()
-    for root in (a.dist,Path.home()/"GamingCloud"):
-        native.require(not output.is_relative_to(root.resolve()),"NATIVE_OUTPUT_LOCATION")
-    raw=a.inventory.read_bytes()
-    report=prepare(a.dist,a.ref,raw,a.public_key.read_bytes(),secret,output)
-    print("CANDIDATE_COMMIT="+report["commit"])
-    print("PUBLICATION=NO")
+    try:
+        secret=a.signing_key.resolve(strict=True)
+        for root in (a.output,a.dist,Path.home()/"GamingCloud",Path.home()/"GitHub"):
+            native.require(not secret.is_relative_to(root.resolve()),"NATIVE_KEY_LOCATION")
+        output = a.output.resolve()
+        for root in (a.dist,Path.home()/"GamingCloud"):
+            native.require(not output.is_relative_to(root.resolve()),"NATIVE_OUTPUT_LOCATION")
+        raw=a.inventory.read_bytes()
+        report=prepare(a.dist,a.ref,raw,a.public_key.read_bytes(),secret,output)
+        print("CANDIDATE_COMMIT="+report["commit"])
+    except Exception as exc:
+        from gaming_manager_diagnostics import report as blocked
+        blocked("native-seal", exc)
+        raise SystemExit(2) from None
+    finally:
+        print("PUBLICATION=NO; MASTER_MODIFIED=NO; EMUELEC_MODIFIED=NO")
 if __name__=="__main__":
     main()

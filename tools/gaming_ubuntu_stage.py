@@ -48,7 +48,7 @@ class GitBaseline:
 
 
     def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args], timeout=120)
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], stderr=subprocess.DEVNULL, timeout=120)
 
     def read(self, path, maximum):
         require(github.CONTENT_PATH.fullmatch(path), "BASELINE_PATH")
