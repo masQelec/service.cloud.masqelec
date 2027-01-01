@@ -1387,3 +1387,13 @@ No IPC wire changes; see SQUASHFS_R01_K6.md and SQUASHFS_R01_N.md.
 Development consolidation full 3970 tests/39 skipped/same six prior
 failures; final new focused 76 PASS. Exact final Ubuntu full regression,
 tool qualification and NG/NE physical remain HOLD. No production release.
+
+### SquashFS R01-O4 — direct dmsetup consumer
+R01-N exact Ubuntu full PASS (3975 tests, 39 skipped). MASTER NG O2/O3
+physical PASS: direct read-only dm-verity geometry works on kernel 4.9.269,
+corrupt block refused (EIO/status C), protected services preserved.
+Consumer now uses dmsetup and explicit owned read-only LOOP devices,
+with recovery receipts and no veritysetup requirement. Producer unchanged.
+Managed slot3 persistent VFS, temporary per-session verified volume, no
+manual local port mount. No IPC changes. Integrated MASTER NG and NE
+qualification pending; production HOLD. See SQUASHFS_R01_O4.md.

@@ -5,6 +5,7 @@ the read callback in the experimental consumer.
 """
 import hashlib
 import os
+import re
 import stat
 import time
 
@@ -17,6 +18,17 @@ def options(v):
             "--data-block-size=4096", "--hash-block-size=4096",
             "--data-blocks="+str(v["data_blocks"]), "--hash-offset=4096",
             "--salt="+v["salt"]]
+
+
+def direct_table(v, data, tree):
+    """Render only the authenticated, fixed format-1 geometry."""
+    require(type(v.get("data_blocks")) is int, "SQUASHFS_VERITY_BLOCKS")
+    sq.verity(v, v["data_blocks"]*4096)
+    require(all(isinstance(n, str) and re.fullmatch(r"[0-9]+:[0-9]+", n)
+                for n in (data, tree)) and data != tree, "SQUASHFS_DM_DEVICE")
+    return " ".join(("0", str(v["data_blocks"]*8), "verity", "1", data, tree,
+                     "4096", "4096", str(v["data_blocks"]), "1", "sha256",
+                     v["root_hash"], v["salt"]))
 
 
 def tree_check(path, v):

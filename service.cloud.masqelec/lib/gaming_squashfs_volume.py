@@ -11,12 +11,14 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 import uuid
 
 from . import native_port_manifest as native
 from . import gaming_squashfs_verity as dv, gaming_squashfs_manifest as sq
 from . import gaming_squashfs_adaptive as adaptive
 from .gaming_native_attach import records
+from . import quiesce as q
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,73 @@ def backing(number):
 
 def readonly(number):
     return (Path("/sys/dev/block")/number/"ro").read_text().strip() == "1"
+
+
+LOOP_RECEIPT = "data-loop-v1"
+
+
+def ensure_verity():
+    def available():
+        try:
+            return any(line.split()[:1] == ["verity"] for line in run("dmsetup", "targets").splitlines())
+        except subprocess.CalledProcessError:
+            return False
+    if available():
+        return
+    subprocess.run(["modprobe", "dm_verity"], check=True)
+    native.require(available(), "SQUASHFS_VERITY_UNAVAILABLE")
+
+
+def loop_number(dev, path):
+    native.require(re.fullmatch(r"/dev/loop[0-9]+", str(dev)), "SQUASHFS_LOOP")
+    info = os.stat(dev)
+    number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+    native.require(stat.S_ISBLK(info.st_mode) and readonly(number)
+                   and backing(number) == str(path), "SQUASHFS_LOOP")
+    sys = Path("/sys/dev/block")/number/"loop"
+    native.require(all((sys/k).read_text().strip() == "0" for k in ("offset", "sizelimit")),
+                   "SQUASHFS_LOOP_GEOMETRY")
+    return number
+
+
+def detach_loop(dev, number, path):
+    native.require(loop_number(dev, path) == number, "SQUASHFS_LOOP_CHANGED")
+    native.require(not any((Path("/sys/dev/block")/number/"holders").iterdir())
+                   and not any(a[2] == number for a,b in mount_rows()),
+                   "SQUASHFS_LOOP_BUSY")
+    subprocess.run(["losetup", "--detach", str(dev)], check=True)
+
+
+def data_receipt(work, record, dev, number):
+    q.write_state(work, LOOP_RECEIPT, {"token": record["token"], "image": record["image"],
+                                       "device": dev, "number": number})
+
+
+def recover_data_loop(work, record):
+    """No detach without the exact private receipt; a crash before it is fail-closed."""
+    row = q.read_state(work, LOOP_RECEIPT)
+    matching = []
+    for path in Path("/sys/block").glob("loop*/loop/backing_file"):
+        try:
+            if path.read_text().rstrip("\n").removesuffix(" (deleted)") == record["image"]:
+                matching.append("/dev/"+path.parent.parent.name)
+        except FileNotFoundError:
+            continue
+    if not matching:
+        return
+    native.require(row is not None and set(row) == {"token", "image", "device", "number"}
+                   and row["token"] == record["token"] and row["image"] == record["image"]
+                   and matching == [row["device"]], "SQUASHFS_RECOVERY_REQUIRED")
+    detach_loop(row["device"], row["number"], record["image"])
+
+
+def wait_absent(record):
+    # LOOP teardown can be asynchronous. Never force it.
+    for _ in range(20):
+        if absent(record):
+            return True
+        time.sleep(.1)
+    return absent(record)
 
 
 def mount_rows():
@@ -186,7 +255,7 @@ def volume(v, root, image, receipt, cache, record, tree_source, *, floor,
     tree = work/"hash.verity"
     mounted = opened = False
     mount_id = None
-    hash_loop = hash_number = None
+    hash_loop = hash_number = data_loop = data_number = None
     try:
         # Bounded copy even if supplied file grows, no special file/symlink.
         fd = os.open(tree_source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -199,20 +268,28 @@ def volume(v, root, image, receipt, cache, record, tree_source, *, floor,
         dv.tree_check(tree, v)
         if cancelled():
             raise InterruptedError("CANCELLED")
+        ensure_verity()
         hash_loop = run("losetup", "--find", "--show", "--read-only", str(tree))
-        native.require(re.fullmatch(r"/dev/loop[0-9]+", hash_loop), "SQUASHFS_HASH_LOOP")
-        info = os.stat(hash_loop)
-        hash_number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
-        native.require(stat.S_ISBLK(info.st_mode) and readonly(hash_number)
-                       and backing(hash_number) == str(tree), "SQUASHFS_HASH_LOOP")
-        subprocess.run(["veritysetup", *dv.options(v), "open", str(image), name,
-                        hash_loop, v["root_hash"]], check=True)
+        hash_number = loop_number(hash_loop, tree)
+        data_loop = run("losetup", "--find", "--show", "--read-only", str(image))
+        data_number = loop_number(data_loop, image)
+        data_receipt(work, record, data_loop, data_number)
+        native.require(remote_check(root, image) == receipt, "SQUASHFS_REMOTE_CHANGED")
+        if cancelled():
+            raise InterruptedError("CANCELLED")
+        table = dv.direct_table(v, data_number, hash_number)
+        native.require(not os.path.lexists(device), "SQUASHFS_MAPPER_RESIDUAL")
+        subprocess.run(["dmsetup", "create", name, "--readonly", "--table", table], check=True)
         opened = True
+        subprocess.run(["dmsetup", "mknodes", name], check=True)
         table = run("dmsetup", "table", "--showkeys", name)
         dv.table_check(table, v, image, tree, backing, readonly)
+        native.require(table.split()[4:6] == [data_number, hash_number], "SQUASHFS_DM_BACKING")
         info = device.stat()
         number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
-        native.require(stat.S_ISBLK(info.st_mode) and readonly(number), "SQUASHFS_DM_READONLY")
+        native.require(stat.S_ISBLK(info.st_mode) and readonly(number)
+                       and (Path("/sys/dev/block")/number/"dm/name").read_text().strip() == name,
+                       "SQUASHFS_DM_READONLY")
         mount = work/"mount"
         mount.mkdir()
         subprocess.run(["mount", "-t", "squashfs", "-o", "ro,nosuid,nodev,noexec",
@@ -239,14 +316,16 @@ def volume(v, root, image, receipt, cache, record, tree_source, *, floor,
             require_mount(mount, number, mount_id)
             subprocess.run(["umount", str(work/"mount")], check=True)
         if opened:
-            dv.table_check(run("dmsetup", "table", "--showkeys", name),
-                           v, image, tree, backing, readonly)
-            subprocess.run(["veritysetup", "close", name], check=True)
-        native.require(not device.exists(), "SQUASHFS_MAPPER_RESIDUAL")
+            table = run("dmsetup", "table", "--showkeys", name)
+            dv.table_check(table, v, image, tree, backing, readonly)
+            native.require(table.split()[4:6] == [data_number, hash_number], "SQUASHFS_DM_BACKING")
+            subprocess.run(["dmsetup", "remove", name], check=True)
+        native.require(not os.path.lexists(device), "SQUASHFS_MAPPER_RESIDUAL")
+        if data_loop is not None:
+            native.require(data_number is not None, "SQUASHFS_RECOVERY_REQUIRED")
+            detach_loop(data_loop, data_number, image)
         if hash_loop is not None:
-            native.require(hash_number is not None and backing(hash_number) == str(tree) and readonly(hash_number),
-                           "SQUASHFS_HASH_LOOP_CHANGED")
-            subprocess.run(["losetup", "--detach", hash_loop], check=True)
-        native.require(absent(record), "SQUASHFS_RECOVERY_REQUIRED")
+            native.require(hash_number is not None, "SQUASHFS_RECOVERY_REQUIRED")
+            detach_loop(hash_loop, hash_number, tree)
+        native.require(wait_absent(record), "SQUASHFS_RECOVERY_REQUIRED")
         shutil.rmtree(work)
-

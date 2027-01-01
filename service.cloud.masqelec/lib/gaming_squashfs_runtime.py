@@ -27,7 +27,7 @@ BUDGET = 6 * 1024**3
 FLOOR = 4 * 1024**3
 PREPARE_TIMEOUT = 600
 RECLAIM_SECONDS = 12
-TOOLS = ("veritysetup", "dmsetup", "losetup", "mount", "umount")
+TOOLS = ("dmsetup", "losetup", "mount", "umount", "modprobe")
 
 
 def failure(error):
@@ -432,6 +432,7 @@ def kernel_identity_absent(rid):
     for p in Path("/sys/block").glob("dm-*/dm/name"):
         if p.read_text().strip() == directory.name:
             return False
+    volumes.recover_data_loop(directory, record)
     for p in Path("/sys/block").glob("loop*/loop/backing_file"):
         if p.read_text().rstrip("\n").removesuffix(" (deleted)") == str(directory/"hash.verity"):
             return False
@@ -501,7 +502,7 @@ def recover_volume(record, verity):
     mapper = Path("/dev/mapper")/record["mapper"]
     if directory.exists():
         _private_dir(directory)
-    if mapper.exists():
+    if os.path.lexists(mapper):
         info = mapper.stat()
         number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
         native.require(stat.S_ISBLK(info.st_mode) and volumes.readonly(number)
@@ -515,9 +516,10 @@ def recover_volume(record, verity):
             native.require(len(matches) == 1, "SQUASHFS_RECOVERY_REQUIRED")
             volumes.require_mount(mount, number, rows=rows)
             subprocess.run(["umount", str(mount)], check=True)
-        subprocess.run(["veritysetup", "close", record["mapper"]], check=True)
+        subprocess.run(["dmsetup", "remove", record["mapper"]], check=True)
     native.require(not any(a[4] == str(mount) or a[4].startswith(str(mount)+"/")
                            for a,b in volumes.mount_rows()), "SQUASHFS_RECOVERY_REQUIRED")
+    volumes.recover_data_loop(directory, record)
     for p in Path("/sys/block").glob("loop*/loop/backing_file"):
         if p.read_text().rstrip("\n") == str(tree):
             dev = Path("/dev")/p.parent.parent.name
@@ -525,10 +527,11 @@ def recover_volume(record, verity):
             number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
             native.require(stat.S_ISBLK(info.st_mode) and volumes.readonly(number)
                            and volumes.backing(number) == str(tree), "SQUASHFS_RECOVERY_REQUIRED")
-            subprocess.run(["losetup", "--detach", str(dev)], check=True)
-    native.require(volumes.absent(record), "SQUASHFS_RECOVERY_REQUIRED")
+            volumes.detach_loop(dev, number, tree)
+    native.require(volumes.wait_absent(record), "SQUASHFS_RECOVERY_REQUIRED")
     if mount.exists():
         mount.rmdir()
     tree.unlink(missing_ok=True)
+    (directory/volumes.LOOP_RECEIPT).unlink(missing_ok=True)
     if directory.exists():
         directory.rmdir()
