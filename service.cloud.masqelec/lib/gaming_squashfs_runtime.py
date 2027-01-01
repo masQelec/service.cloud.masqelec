@@ -19,7 +19,7 @@ from . import gaming, gaming_native_protocol as protocol, quiesce as q
 from . import gaming_squashfs_session as session, gaming_squashfs_volume as volumes
 from . import gaming_squashfs_manifest as sq, gaming_squashfs_adaptive as adaptive
 from . import gaming_squashfs_verity as dv, native_port_manifest as native
-from . import gaming_runtime_evidence as evidence
+from . import gaming_runtime_evidence as evidence, gaming_runtime_observations as observations
 from .rclone_two_mount_journal import _private_dir, _sync
 
 PILOT = "native-squashfs-pilot-v1"
@@ -248,6 +248,7 @@ def slot_profile(owner, cache, config):
     native.require(snapshot() == before and gaming.pid_in_group(pid, group) and
                    volumes.run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", unit) == raw,
                    "SQUASHFS_VFS_PROFILE")
+    return pid, before, group
 
 
 def full_vfs_hint(cache, remote, relative, size, remote_mtime):
@@ -379,6 +380,7 @@ def serve(owner, state, ready, document):
     request = request_for(state)
     stopping = False
     telemetry = None
+    collector = None
     outcome = "PREPARATION_FAILED"
     def stop(*_):
         nonlocal stopping
@@ -403,7 +405,7 @@ def serve(owner, state, ready, document):
         cache = owner.profile/CACHE
         _private_dir(cache)
         config = native.decode(bound.body)["profiles"][TARGET]
-        slot_profile(owner, cache, config)
+        slot_identity = slot_profile(owner, cache, config)
         floor = max(FLOOR, owner.limits["reserve_bytes"])
         activity = Activity()
         native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
@@ -429,6 +431,29 @@ def serve(owner, state, ready, document):
             telemetry = evidence.start(owner, state, admission.body, selected.port, TARGET, warm)
             if telemetry:
                 telemetry.event("phase", phase="PRELOADING")
+                reference = observations.marker(owner.root, state)
+                if reference is not None:
+                    from . import gaming_native_attach as attachment, gaming_mixed as mixed
+                    def trace_proof():
+                        identity_guard()
+                        current = q.read_state(owner.root, gaming.MIXED_GAME)
+                        attached = current["native_attachment"]
+                        pid, invocation = attachment.systemd_pid()
+                        if (current["state"] != "RUNNING" or current["invocation"] != invocation
+                                or attached["pid"] != pid or pid == os.getpid()
+                                or not gaming.pid_in_group(pid, mixed.GROUP)
+                                or attachment.stamp(Path("/proc")/str(pid)) !=
+                                    (attached["start"], attached["namespace"])):
+                            raise ValueError("EVIDENCE_GAME_IDENTITY")
+                        row = q.read_state(Path(admission.record["work"]), volumes.LOOP_RECEIPT)
+                        if (row["token"] != admission.record["token"] or row["image"] != str(admission.image)
+                                or volumes.loop_number(row["device"], admission.image) != row["number"]):
+                            raise ValueError("EVIDENCE_DEVICE_IDENTITY")
+                        return row["number"], pid, attached["start"], invocation
+                    collector = observations.Collector(telemetry, reference,
+                        lambda: observations.cache_ranges(cache, slot.CRYPT, relative, size, remote_mtime),
+                        lambda: observations.tcp_snapshot(*slot_identity), trace_proof)
+                    collector.tick(force=True)
             first, _ = dv.plan(size, config)
             required = sum(min(sq.BLOCK, size-i*sq.BLOCK) for i in first)
             report = Progress(owner, state, size, required)
@@ -445,6 +470,8 @@ def serve(owner, state, ready, document):
                                                  progress=lambda n: report.publish(bytes_verified=n),
                                              batch_blocks=2 if warm else 1,
                                              telemetry=telemetry)
+                if collector:
+                    collector.tick(force=True)
                 info = os.fstat(leased.fd)
                 number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
                 proof = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(),
@@ -475,6 +502,8 @@ def serve(owner, state, ready, document):
                     identity_guard()
                     if time.monotonic()-last_full >= .5:
                         full_guard()
+                        if collector:
+                            collector.tick(running=True)
                         last_full = time.monotonic()
                 try:
                     while not stopping:
@@ -483,6 +512,8 @@ def serve(owner, state, ready, document):
                         current = q.read_state(owner.root, gaming.MIXED_GAME)
                         if telemetry:
                             telemetry.change("session_state", state=current["state"])
+                        if collector:
+                            collector.tick(running=current["state"] == "RUNNING")
                         if current["state"] != "RUNNING":
                             time.sleep(.25)
                             continue
@@ -540,13 +571,20 @@ def serve(owner, state, ready, document):
                     # an attached game; existing owner must prove game exit.
                     q.write_state(owner.root, "projection-fault-"+rid,
                                   {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT"})
+                    if collector:
+                        collector.close()
                     while not stopping:
                         time.sleep(.25)
+                finally:
+                    if collector:
+                        collector.close()
     except BaseException:
         if outcome != "PREPARATION_FAILED":
             outcome = "SESSION_OR_CLEANUP_FAILED"
         raise
     finally:
+        if collector:
+            collector.close()
         if telemetry:
             telemetry.finish(owner.root, outcome)
         for sig, old in previous.items():

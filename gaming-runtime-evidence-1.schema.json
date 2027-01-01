@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "gaming-runtime-evidence/1 (R01-O12-B provisional partial capture)",
+  "title": "gaming-runtime-evidence/1 provisional B/B2 partial capture",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -28,7 +28,10 @@
       "const": "gaming-runtime-evidence/1"
     },
     "producer": {
-      "const": "R01-O12-B"
+      "enum": [
+        "R01-O12-B",
+        "R01-O12-B2"
+      ]
     },
     "role": {
       "const": "MASTER"
@@ -643,6 +646,253 @@
         "RUNTIME_FAULT",
         "SESSION_OR_CLEANUP_FAILED"
       ]
+    },
+    "observations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference_link_bps",
+        "samples",
+        "foreground_context_reads",
+        "trace_windows",
+        "discarded_trace_windows",
+        "trace_unavailable",
+        "trace_cleanup_failed",
+        "sample_limit_reached",
+        "vfs_range_limit_reached"
+      ],
+      "properties": {
+        "reference_link_bps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000000000
+        },
+        "samples": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "t_ns",
+              "tcp_sample_ns",
+              "vfs_sample_ns",
+              "vfs",
+              "tcp_delta",
+              "running_at_sample"
+            ],
+            "properties": {
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "tcp_sample_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "vfs_sample_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "vfs": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "ranges",
+                      "covered_bytes",
+                      "full_block_runs"
+                    ],
+                    "properties": {
+                      "ranges": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "items": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      },
+                      "covered_bytes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "full_block_runs": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                          "type": "array",
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "items": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tcp_delta": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "received_bytes",
+                      "sent_bytes",
+                      "matched_sockets",
+                      "unmatched_sockets",
+                      "interval_ns"
+                    ],
+                    "properties": {
+                      "received_bytes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "sent_bytes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "matched_sockets": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "unmatched_sockets": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "interval_ns": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "running_at_sample": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "foreground_context_reads": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "t_ns",
+              "offset_bytes",
+              "length_bytes",
+              "first_block",
+              "last_block"
+            ],
+            "properties": {
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "offset_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "length_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "first_block": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "last_block": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "trace_windows": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "start_ns",
+              "end_ns",
+              "reads"
+            ],
+            "properties": {
+              "start_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "reads": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4096
+              }
+            }
+          }
+        },
+        "discarded_trace_windows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trace_unavailable": {
+          "type": "boolean"
+        },
+        "trace_cleanup_failed": {
+          "type": "boolean"
+        },
+        "sample_limit_reached": {
+          "type": "boolean"
+        },
+        "vfs_range_limit_reached": {
+          "type": "boolean"
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "producer": {
+            "const": "R01-O12-B2"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "observations"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "observations"
+          ]
+        }
+      }
+    }
+  ]
 }
