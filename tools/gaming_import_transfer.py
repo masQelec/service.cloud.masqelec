@@ -15,6 +15,8 @@ import stat
 import subprocess
 import tempfile
 
+import gaming_rclone_binary as rb
+
 from gaming_import import (canonical_root, classify, fail, hash_stream, open_source,
                            safe_destination, separate, MAX_FILES, destination_platform, staging_path)
 
@@ -83,7 +85,7 @@ def validate(doc):
 
 class Rclone:
     """Direct backend adapter. For R26-N17-D only exercised on a local lab."""
-    def __init__(self, root, config, binary="/usr/bin/rclone"):
+    def __init__(self, root, config, binary=None):
         self.root, self.config, self.binary = str(root).rstrip("/"), str(config), binary
 
     def verify_binding(self, mount):
@@ -109,6 +111,8 @@ class Rclone:
         return self.root + (("" if self.root.endswith(":") else "/") + rel if rel else "")
 
     def args(self, command, *args):
+        if self.binary is None:
+            self.binary = rb.installed()
         return [self.binary, "--config", self.config, "--retries", "1",
                 "--low-level-retries", "3", "--contimeout", "20s", "--timeout", "60s",
                 command, *map(str, args)]

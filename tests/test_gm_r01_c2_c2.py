@@ -107,9 +107,10 @@ class MountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home=Path(tmp)
             ro=SimpleNamespace(pid=os.getpid(),readonly=True,cache_mode="off",mount=home/"mount",
-                               config=home/"config",cache_dir=home/"cache",account="same",check=Mock())
+                               config=home/"config",cache_dir=home/"cache",account="same",check=Mock(),
+                               binary="/usr/local/bin/rclone",binary_identity=(1,2,3,4,5))
             rw=SimpleNamespace(**{**vars(ro),"readonly":False,"cache_mode":"full"})
-            cmd=[mount.BINARY,"mount",mount.REMOTE,str(ro.mount),"--read-only"]
+            cmd=[ro.binary,"mount",mount.REMOTE,str(ro.mount),"--read-only"]
             conf=home/".config/systemd/user"/(mount.UNIT+".d")
             conf.mkdir(parents=True)
             drop=conf/"90-masqelec-producer-ro.conf"

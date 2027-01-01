@@ -19,10 +19,10 @@ import uuid
 from lib import gaming_navigation as nav
 from lib.gaming_resources import relative_path
 from gaming_import import canonical_root, fail
+import gaming_rclone_binary as rb
 from gaming_import_transfer import Rclone, encode, fingerprint, lock, private_dir, record, lease_fds
 
 REMOTE = "users_gaming_1:"
-BINARY = "/usr/bin/rclone"
 MOUNT = Path.home() / "GamingCloud"
 STATE = Path.home() / ".config/masqelec/gaming-producer/qualification"
 MAX_JSON = 64 * 1024**2
@@ -143,6 +143,8 @@ class Binding:
     account: str
     cache_mode: str
     cache_dir: Path
+    binary: str
+    binary_identity: tuple
 
     def check(self):
         observed = discover(self.mount)
@@ -187,26 +189,44 @@ def discover(mount=MOUNT):
     for proc in Path("/proc").iterdir():
         if not proc.name.isdecimal():
             continue
+        # First identify the exact mount command, then verify its executable
+        # and environment. An inaccessible or untrusted matching command is
+        # a failure, never silently replaced by the other rclone installation.
         try:
             if proc.stat().st_uid != os.geteuid():
                 continue
-            if (proc / "exe").resolve(strict=True) != Path(BINARY).resolve(strict=True):
-                continue
             args = (proc / "cmdline").read_bytes().decode(errors="surrogateescape").rstrip("\0").split("\0")
-            env = parse_env((proc / "environ").read_bytes())
-            spec = mount_args(args, env, mount)
-            if spec is None:
-                continue
-            path, mode, cache = spec
-            if readonly and not any(arg in ("--read-only", "--read-only=true") for arg in args):
-                fail("RCLONE_READ_ONLY_FLAG_REQUIRED")
-            found.append(Binding(mount, mid, readonly, int(proc.name), process_start(proc.name),
-                                 path, private_config(path), mode, cache))
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
+        if not any(args[i:i+3] == ["mount", REMOTE, str(mount)] for i in range(len(args)-2)):
+            continue
+        found.append(proc)
+    if not found:
+        fail("MOUNT_PROCESS_NOT_FOUND")
     if len(found) != 1:
         fail("MOUNT_PROCESS_NOT_UNIQUE")
-    return found[0]
+    proc = found[0]
+    try:
+        start = process_start(proc.name)
+        binary, stamp = rb.running(proc)
+        args = (proc / "cmdline").read_bytes().decode(errors="surrogateescape").rstrip("\0").split("\0")
+        env = parse_env((proc / "environ").read_bytes())
+        spec = mount_args(args, env, mount)
+        if spec is None:
+            fail("MOUNT_PROCESS_CHANGED")
+        path, mode, cache = spec
+        if readonly and not any(arg in ("--read-only", "--read-only=true") for arg in args):
+            fail("RCLONE_READ_ONLY_FLAG_REQUIRED")
+        account = private_config(path)
+        if (process_start(proc.name) != start or rb.running(proc) != (binary, stamp)
+                or proc.stat().st_uid != os.geteuid() or mount_entry(mount) != (mid, readonly)):
+            fail("MOUNT_PROCESS_CHANGED")
+        return Binding(mount, mid, readonly, int(proc.name), start, path, account, mode, cache,
+                       binary, stamp)
+    except PermissionError:
+        fail("MOUNT_PROCESS_ACCESS_DENIED")
+    except (FileNotFoundError, ProcessLookupError):
+        fail("MOUNT_PROCESS_CHANGED")
 
 
 def cache_observation(binding):
@@ -242,7 +262,7 @@ def cache_observation(binding):
 class DirectRead(Rclone):
     """Bound direct reader; inherited write methods are explicitly disabled."""
     def __init__(self, binding):
-        super().__init__(REMOTE, binding.config, BINARY)
+        super().__init__(REMOTE, binding.config, binding.binary)
         self.binding = binding
 
     def verify_binding(self, mount):

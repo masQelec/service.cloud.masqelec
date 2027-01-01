@@ -13,7 +13,7 @@ from dataclasses import replace
 
 from gaming_import_transfer import lock, private_dir
 from gaming_remote_qualification import (discover, cache_observation, preflight, STATE,
-                                         REMOTE, BINARY, DirectRead, direct_inventory)
+                                         REMOTE, DirectRead, direct_inventory)
 from gaming_manager import require_stable_mount
 
 UNIT="gaming-cloud.service"
@@ -30,7 +30,7 @@ def require(ok, reason):
 
 
 def readonly_args(args, binding):
-    require(args[:3]==[BINARY,"mount",REMOTE] and args[3:4]==[str(binding.mount)],"MOUNT_COMMAND_UNEXPECTED")
+    require(args[:3]==[binding.binary,"mount",REMOTE] and args[3:4]==[str(binding.mount)],"MOUNT_COMMAND_UNEXPECTED")
     flags={}
     for token in args[4:]:
         key,sep,value=token.partition("=")
@@ -201,6 +201,7 @@ def switch(*, confirmed=False, authorize_system=False, restore=False):
             new=settle()
             require(new.account==binding.account and new.config==binding.config and new.mount==binding.mount,
                     "ACCOUNT_CHANGED")
+            require((new.binary,new.binary_identity)==(binding.binary,binding.binary_identity), "RCLONE_EXECUTABLE_CHANGED")
             require((not new.readonly and new.cache_mode=="full") if restore else
                     (new.readonly and new.cache_mode=="off"), "MOUNT_MODE_UNEXPECTED")
             require(owner(new)[0]==scope, "MOUNT_UNIT_PID_MISMATCH")
@@ -219,7 +220,8 @@ def switch(*, confirmed=False, authorize_system=False, restore=False):
                 restored=settle()
                 require(restored.account==binding.account and restored.config==binding.config
                         and restored.mount==binding.mount and restored.readonly==binding.readonly
-                        and restored.cache_mode==binding.cache_mode and owner(restored)[0]==scope,
+                        and restored.cache_mode==binding.cache_mode and owner(restored)[0]==scope
+                        and (restored.binary,restored.binary_identity)==(binding.binary,binding.binary_identity),
                         "MOUNT_ROLLBACK_UNVERIFIED")
                 require_stable_mount(restored)
             raise
@@ -236,7 +238,7 @@ def main():
         if args.inspect_owner:
             b=discover()
             scope,_=owner(b)
-            print(json.dumps({"scope":scope,"pid":b.pid,"mount_id":b.mount_id,"readonly":b.readonly,"cache_mode":b.cache_mode}))
+            print(json.dumps({"scope":scope,"pid":b.pid,"mount_id":b.mount_id,"readonly":b.readonly,"cache_mode":b.cache_mode,"binary":b.binary}))
             return
         print("MOUNT="+switch(confirmed=args.confirm_no_writers,authorize_system=args.authorize_system,restore=args.restore_rw))
         print("GAMINGCLOUD_WRITE=NO")

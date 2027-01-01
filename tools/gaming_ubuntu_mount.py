@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.request
 
+import gaming_rclone_binary as rb
+
 HOME = Path.home()
 MOUNT = HOME / "GamingCloud"
 PROFILE = HOME / ".config/rclone/gaming-lab/c07-a-crypt-candidate"
@@ -179,7 +181,7 @@ def mount(*, supervised=False):
             raise ValueError("Invalid GamingCloud crypt keys")
         protected(STATE / "rc.htpasswd")
         args = [
-            "/usr/bin/rclone", "mount", REMOTE, str(MOUNT), "--config", str(CONFIG),
+            rb.installed(), "mount", REMOTE, str(MOUNT), "--config", str(CONFIG),
             "--cache-dir", str(CACHE), "--vfs-cache-mode", "writes",
             "--vfs-cache-max-size", "8G", "--vfs-write-back", "10s",
             "--dir-perms", "0700", "--file-perms", "0600", "--default-permissions",

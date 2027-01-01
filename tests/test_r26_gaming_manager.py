@@ -162,7 +162,7 @@ class CryptTests(unittest.TestCase):
             "filename_encryption=off\ndirectory_name_encryption=false\npassword="+obscure("fixture-key")+
             "\npassword2="+obscure("fixture-salt")+"\n")
         self.config.chmod(0o600)
-        self.binding = SimpleNamespace(config=self.config, mount=self.mount,
+        self.binding = SimpleNamespace(config=self.config, mount=self.mount, binary=shutil.which("rclone"),
             readonly=True, cache_mode="off", cache_dir=self.root/"cache", check=lambda:None)
         self.file = self.source / "Synthetic.gba"
         self.file.write_bytes(b"fixture" * 150000 + b"tail")

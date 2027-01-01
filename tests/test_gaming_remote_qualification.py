@@ -68,7 +68,7 @@ class BindingTests(unittest.TestCase):
             self.assertFalse(q.visible(path, 12))
 
     def test_no_production_capability(self):
-        remote = q.DirectRead(SimpleNamespace(config="/dev/null"))
+        remote = q.DirectRead(SimpleNamespace(config="/dev/null", binary="/usr/bin/rclone"))
         for method in (remote.verify_binding, remote.upload, remote.promote, remote.digest):
             with self.assertRaises(ValueError):
                 method("anything")

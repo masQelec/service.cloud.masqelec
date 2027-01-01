@@ -106,10 +106,10 @@ class WorkspaceTests(unittest.TestCase):
 class MountRecipeTests(unittest.TestCase):
     def test_exact_crypt_mount_rewrite(self):
         from types import SimpleNamespace
-        from gaming_manager_mount import readonly_args, REMOTE, BINARY
-        binding=SimpleNamespace(mount=Path("/home/ubuntu/GamingCloud"),config=Path("/home/ubuntu/.config/rclone/account3.conf"),
+        from gaming_manager_mount import readonly_args, REMOTE
+        binding=SimpleNamespace(binary="/usr/local/bin/rclone", mount=Path("/home/ubuntu/GamingCloud"),config=Path("/home/ubuntu/.config/rclone/account3.conf"),
                                 cache_dir=Path("/home/ubuntu/.cache/rclone/gaming"),cache_mode="full")
-        args=[BINARY,"mount",REMOTE,str(binding.mount),"--config="+str(binding.config),
+        args=[binding.binary,"mount",REMOTE,str(binding.mount),"--config="+str(binding.config),
               "--cache-dir="+str(binding.cache_dir),"--vfs-cache-mode=full","--vfs-write-back=5s","--transfers=4"]
         new=readonly_args(args,binding)
         self.assertIn("--read-only",new)
@@ -129,13 +129,14 @@ class MountRecipeTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             home=Path(tmp)
             bind=SimpleNamespace(mount=home/"mount",config=home/"rclone.conf",cache_dir=home/"cache",
-                                 pid=os.getpid(),readonly=False,cache_mode="full",account="same",check=Mock())
+                                 pid=os.getpid(),readonly=False,cache_mode="full",account="same",check=Mock(),
+                                 binary="/usr/local/bin/rclone",binary_identity=(1,2,3,4,5))
             new=SimpleNamespace(mount=bind.mount,config=bind.config,readonly=True,cache_mode="off",account="different")
             def cmd(*args):
                 return str(bind.pid) if args[0]=="show" else ""
             with patch.object(mm.Path,"home",return_value=home), patch.object(mm,"STATE",home/"lease"), \
                  patch.object(mm,"discover",return_value=bind), patch.object(mm,"settle",side_effect=[new,bind]), \
-                 patch.object(mm,"readonly_args",return_value=[mm.BINARY,"mount",mm.REMOTE,str(bind.mount),"--read-only"]), \
+                 patch.object(mm,"readonly_args",return_value=[bind.binary,"mount",mm.REMOTE,str(bind.mount),"--read-only"]), \
                  patch.object(mm,"systemctl",side_effect=cmd) as ctl, \
                  patch.object(mm,"system_control",return_value="0"), \
                  patch.object(mm,"require_stable_mount"), \
