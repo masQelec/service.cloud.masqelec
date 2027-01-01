@@ -17,6 +17,19 @@ from .native_port_manifest import require
 
 RECORD = "lease-v1"
 SCHEMA = "squashfs-reservation/1"
+REFERENCE_LINK_BPS = 100_000_000
+
+
+def background_cap(config):
+    """Logical read cap, not measured network speed or rclone bandwidth QoS.
+
+    Only predictive profiles opt in to the nominal 100 Mbps ceiling.
+    Never increase the signed cap; legacy profiles retain their exact policy.
+    """
+    cap = config["background_bytes_s"]
+    if "background_priority_blocks" in config:
+        cap = min(cap, REFERENCE_LINK_BPS//8)
+    return cap
 
 
 def reservation_record(token, descriptor, size, budget, reserve, image):

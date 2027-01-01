@@ -19,11 +19,14 @@ BLOCK = 4 * MIB
 TARGETS = {"Amlogic-ng.arm", "Amlogic-ne.aarch64"}
 
 
-def profile(value, size):
-    native.require(isinstance(value, dict) and set(value) == {
+def profile(value, size, *, allow_background_priority=False):
+    keys = {
         "strategy", "preload_bytes", "priority_blocks", "background_bytes_s",
-        "read_ahead_mib", "read_chunk_mib", "read_streams", "adaptive", "validated"},
-        "SQUASHFS_PROFILE")
+        "read_ahead_mib", "read_chunk_mib", "read_streams", "adaptive", "validated"}
+    native.require(isinstance(value, dict), "SQUASHFS_PROFILE")
+    if allow_background_priority and "background_priority_blocks" in value:
+        keys.add("background_priority_blocks")
+    native.require(set(value) == keys, "SQUASHFS_PROFILE")
     native.require(value["strategy"] in ("PRELOAD_FULL", "PRELOAD_PROGRESSIVE", "STREAM_CACHED")
                    and type(value["adaptive"]) is bool and type(value["validated"]) is bool,
                    "SQUASHFS_PROFILE")
@@ -31,10 +34,16 @@ def profile(value, size):
                            ("read_ahead_mib", 0, 128), ("read_chunk_mib", 1, 32),
                            ("read_streams", 1, 4)):
         native.require(type(value[key]) is int and low <= value[key] <= high, "SQUASHFS_PROFILE")
-    blocks = value["priority_blocks"]
-    native.require(isinstance(blocks, list) and len(blocks) <= 4096
-                   and all(type(x) is int and 0 <= x < (size+BLOCK-1)//BLOCK for x in blocks)
-                   and len(set(blocks)) == len(blocks), "SQUASHFS_PRIORITY")
+    for key in ("priority_blocks", "background_priority_blocks"):
+        if key not in value:
+            continue
+        blocks = value[key]
+        native.require(isinstance(blocks, list) and len(blocks) <= 4096
+                       and all(type(x) is int and 0 <= x < (size+BLOCK-1)//BLOCK for x in blocks)
+                       and len(set(blocks)) == len(blocks), "SQUASHFS_PRIORITY")
+    if "background_priority_blocks" in value:
+        native.require(value["strategy"] != "PRELOAD_FULL" and
+                       value["background_bytes_s"] > 0, "SQUASHFS_BACKGROUND_PRIORITY")
     if value["strategy"] == "PRELOAD_FULL":
         native.require(value["preload_bytes"] == size, "SQUASHFS_PRELOAD")
     return value
@@ -97,7 +106,8 @@ def validate(body, port):
     native.require(isinstance(profiles, dict) and profiles and set(profiles) <= TARGETS
                    and set(profiles) <= set(port["runtime_targets"]), "SQUASHFS_TARGET")
     for config in profiles.values():
-        profile(config, resource.size)
+        profile(config, resource.size,
+                allow_background_priority=body["schema"] == VERITY_SCHEMA)
     native.require(len(native.canonical(body)) <= native.LIMIT - 256, "SQUASHFS_LIMIT")
     return body
 

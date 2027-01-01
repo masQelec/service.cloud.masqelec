@@ -486,7 +486,7 @@ def serve(owner, state, ready, document):
                                 count += 1
                                 report.publish(bytes_verified=base+n)
                             more, complete = adaptive.background(
-                                size, remaining, leased.read, cap=config["background_bytes_s"],
+                                size, remaining, leased.read, cap=adaptive.background_cap(config),
                                 observe=lambda: activity.observe(admission.receipt[1], config),
                                 guard=full_guard, pacing_guard=pacing_guard,
                                 cancelled=lambda: stopping, progress=on_progress,

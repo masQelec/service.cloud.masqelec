@@ -77,7 +77,7 @@ def plan(size, config):
     """Priority blocks first, then sequential prefix until the byte target.
     No duplicated blocks. Initial coverage counts actual block lengths.
     """
-    sq.profile(config, size)
+    sq.profile(config, size, allow_background_priority=True)
     total = (size + sq.BLOCK - 1)//sq.BLOCK
     if config["strategy"] == "PRELOAD_FULL":
         return tuple(range(total)), ()
@@ -92,7 +92,15 @@ def plan(size, config):
             initial.append(i)
             seen.add(i)
             covered += min(sq.BLOCK, size-i*sq.BLOCK)
-    return tuple(initial), tuple(i for i in range(total) if i not in seen)
+    # The descriptor has already been authenticated by the verity consumer.
+    # Initial coverage wins on overlap; all other blocks are still visited.
+    remaining = []
+    for i in config.get("background_priority_blocks", ()):
+        if i not in seen:
+            remaining.append(i)
+            seen.add(i)
+    remaining.extend(i for i in range(total) if i not in seen)
+    return tuple(initial), tuple(remaining)
 
 
 def prefetch(size, indices, read, *, rate=0, cancelled=lambda: False,
