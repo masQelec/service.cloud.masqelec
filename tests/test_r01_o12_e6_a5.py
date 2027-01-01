@@ -100,7 +100,8 @@ class Producer(unittest.TestCase):
         now=[0]; cpu=iter([(100,50),(200,100)])
         net=iter([(10,20),(9,50)])
         session=cloud.Session(Recorder(),seed["scenario"],seed["resources"],"eth0",
-               clock=lambda:now[0],cpu=lambda:next(cpu),net=lambda _:next(net))
+               clock=lambda:now[0],cpu=lambda:next(cpu),net=lambda _:next(net),
+               health=lambda:dict(memory_available_bytes=1024**3,temperature_mc=40000))
         session.tick(force=True); now[0]=1000000000; session.tick(force=True)
         session.enrich(b)
         m={r["id"]:r["value"] for r in b["metrics"]}
