@@ -31,8 +31,14 @@ Install squashfs-tools and cryptsetup-bin if absent, then:
 ```bash
 bash tools/gm_r07_b_validate.sh /absolute/private/audit
 ```
-The audit directory must be precreated mode 0700. Nine producer tests plus thirteen existing Cloud tests: actual toolchain
+The audit directory must be precreated mode 0700. Eleven producer tests plus thirteen existing Cloud tests: actual toolchain
 test cannot skip here. Different creation order/timestamps, two images and two
 trees, byte-identical readback, altered image and tree rejected. Both synthetic
 artefacts, reports and SHA-256 evidence retained. No production key, mount,
 catalogue, real game or network access. No claim of physical NG/NE validation.
+
+## GM-R07-B-FIX1
+Ubuntu unsquashfs 4.7.5 returned nonzero with a valid version banner. Accept
+exit 1 or 2 only for the informational unsquashfs -version probe with a valid
+version line. All construction, extraction and verity commands still require
+exit 0; failures now record the exit status. Two targeted regression tests.

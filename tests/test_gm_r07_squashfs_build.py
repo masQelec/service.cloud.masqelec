@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -146,6 +147,31 @@ class BuildTests(unittest.TestCase):
         self.assertTrue(sq.message(old).startswith(sq.DOMAIN))
         new["image"]["block_bytes"]=1024**2
         with self.assertRaises(ValueError): sq.validate(new,p)
+
+    def test_unsquashfs_informational_version_exit(self):
+        banner="unsquashfs version 4.7.5 (2026/03/01)\ncopyright (C) 2026\n"
+        for code in (0, 1, 2):
+            with self.subTest(code=code), patch.object(gb,"run_tool",return_value=
+                    subprocess.CompletedProcess(["unsquashfs","-version"],code,banner)):
+                self.assertEqual(gb.tool_version("unsquashfs",Path("/usr/bin/unsquashfs"),"-version"),
+                                 banner.strip())
+
+    def test_version_exception_does_not_weaken_command_failures(self):
+        banner="unsquashfs version 4.7.5 (2026/03/01)\n"
+        for code, output in ((1,"invalid option"),(2,""),(126,banner),(-9,banner)):
+            with self.subTest(code=code), patch.object(gb,"run_tool",return_value=
+                    subprocess.CompletedProcess([],code,output)):
+                with self.assertRaisesRegex(ValueError,"BUILD_TOOL_FAILED:unsquashfs"):
+                    gb.tool_version("unsquashfs",Path("/usr/bin/unsquashfs"),"-version")
+        with patch.object(gb,"run_tool",return_value=subprocess.CompletedProcess([],1,banner)):
+            for tool, option in (("mksquashfs","-version"),("veritysetup","--version"),
+                                 ("unsquashfs","-d")):
+                with self.assertRaisesRegex(ValueError,"BUILD_TOOL_FAILED"):
+                    gb.tool_version(tool,Path("/usr/bin")/tool,option)
+            for args in (["unsquashfs","-d","out","image"],["unsquashfs","-version"],
+                         ["mksquashfs","src","image"],["veritysetup","verify","image","tree","root"]):
+                with self.assertRaisesRegex(ValueError,"BUILD_TOOL_FAILED"):
+                    gb.command(args)
 
     def test_real_build_repeat_and_corruption(self):
         missing=[x for x in ("mksquashfs","unsquashfs","veritysetup")

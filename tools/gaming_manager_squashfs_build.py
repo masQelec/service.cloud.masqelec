@@ -140,14 +140,35 @@ def inventory(root, destination=None):
     return rows
 
 
-def command(args):
+def run_tool(args):
     env = {"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","LC_ALL":"C","TZ":"UTC",
            "HOME":str(Path.home())}
-    result = subprocess.run(list(map(str,args)), env=env, check=False,
+    return subprocess.run(list(map(str,args)), env=env, check=False,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace", timeout=7200)
-    require(result.returncode == 0, "BUILD_TOOL_FAILED:"+Path(args[0]).name+"\n"+result.stdout[-2000:])
+
+
+def checked_output(args, result):
+    require(result.returncode == 0, "BUILD_TOOL_FAILED:"+Path(args[0]).name
+            +":exit="+str(result.returncode)+"\n"+result.stdout[-2000:])
     return result.stdout
+
+
+def command(args):
+    return checked_output(args, run_tool(args))
+
+
+def tool_version(tool, path, option):
+    args = [path, option]
+    result = run_tool(args)
+    # Some unsquashfs releases print their version and use a nonzero
+    # informational exit. Never extend this exception to extraction/verification.
+    lines = result.stdout.strip().splitlines()
+    if (tool == "unsquashfs" and option == "-version"
+            and result.returncode in (1, 2) and lines
+            and re.fullmatch(r"unsquashfs version [0-9]+(?:\.[0-9]+)+(?: \([0-9/.-]+\))?", lines[0])):
+        return result.stdout.strip()
+    return checked_output(args, result).strip()
 
 
 def digest_file(path):
@@ -165,7 +186,7 @@ def tools_info():
         require(path is not None, "BUILD_TOOL_MISSING:"+tool)
         path = Path(path).resolve(strict=True)
         result[tool] = {"path":str(path),"sha256":digest_file(path),
-                        "version":command([path,option]).strip()}
+                        "version":tool_version(tool,path,option)}
     return result
 
 
