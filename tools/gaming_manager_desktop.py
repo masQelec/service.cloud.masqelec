@@ -85,8 +85,8 @@ def label(text="",css=None):
     return w
 
 def themed_image(icon):
-    from gaming_manager_appearance import icon_names
-    return Gtk.Image.new_from_gicon(Gio.ThemedIcon.new_from_names(icon_names(icon)))
+    from gaming_manager_appearance import themed_image as image
+    return image(Gtk,Gdk,icon)
 
 def button(text, cb, icon=None, accent=False):
     w=Gtk.Button()
@@ -494,11 +494,9 @@ class App:
         self.plan_view.get_buffer().set_text("\n".join(lines)); self.navigate("import")
     def import_approved(self):
         if not self.plan_path or not self.plan_rows or any(r["state"] not in {"NEW","IDENTICAL"} for r in self.plan_rows): raise ValueError("Revisa primero un plan sin conflictos.")
-        probe=self.ask("Prueba de transporte","Identificador crypt PASS de este acceso OneDrive",value="")
-        if not probe: return
         new=[r for r in self.plan_rows if r["state"]=="NEW"]
-        if self.authorize("Escritura real",f"{len(new)} nuevos · {human_bytes(sum(r['size'] for r in new))}\nSHA: {self.plan_sha}\nConfirma que no hay otros escritores ni cargas pendientes.","IMPORTAR"):
-            self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"probe":probe.strip(),"approved":True})
+        if self.authorize("Escritura real",f"{len(new)} nuevos · {human_bytes(sum(r['size'] for r in new))}\nSHA: {self.plan_sha}\nSe realizará una prueba sintética privada de OneDrive antes de transferir. Confirma que no hay otros escritores ni cargas pendientes.","IMPORTAR"):
+            self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"approved":True})
     def build_catalog(self):
         p=self.pages["catalog"]; self.title(p,"Catálogo","Preparación incremental, firma local y publicación explícita")
         self.catalog_state=label("Pendiente de verificar","title-3"); p.append(self.catalog_state)
@@ -734,6 +732,8 @@ class App:
         selected=status["selected_gtk_theme"] or "Sistema"
         icons=status["effective_icon_theme"] or "Sistema"
         self.appearance_status.set_text(f'Tema: {selected} · {messages[status["appearance"]]}\nIconos: {icons} · '+("Oscuro" if status["dark"] else "Claro")+f' · Acento: {status["accent"]}')
+        if status["user_css_present"]:
+            self.appearance_status.set_text(self.appearance_status.get_text()+"\nCSS personal de GTK4 presente (prioridad del usuario).")
 
     def build_settings(self):
         p=self.pages["settings"]; self.title(p,"Configuración","Preferencias locales · las claves privadas nunca se muestran")
@@ -858,7 +858,9 @@ def main():
                         assert workspace.read(ui.jobs.state)==ui.workspace
                     except Exception:ok=False
                 if ok:
-                    print("GM_R11_APPEARANCE="+json.dumps(ui.appearance.status,ensure_ascii=False,sort_keys=True),flush=True)
+                    from gaming_manager_appearance import diagnose_user_css
+                    report=dict(ui.appearance.status,user_css=diagnose_user_css(Gtk,GLib))
+                    print("GM_R11_APPEARANCE="+json.dumps(report,ensure_ascii=False,sort_keys=True),flush=True)
                 print("GM_R11_GUI_SMOKE="+("PASS" if ok else "FAIL"),flush=True)
                 app.smoke_ok=ok;ui.root.close();app.quit();return False
             GLib.timeout_add(200,smoke)

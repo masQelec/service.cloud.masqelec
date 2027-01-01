@@ -296,8 +296,10 @@ def command(action, fields, output, *, executable=sys.executable):
         if action == "import":
             if fields.pop("approved",False) is not True:
                 fail("EXPLICIT_IMPORT_APPROVAL_REQUIRED")
-            for key in ("plan","sha256","probe"):
+            for key in ("plan","sha256"):
                 option(key)
+            if "probe" in fields: # historical queued/CLI clients
+                option("probe")
             cmd.extend(["--authorize-import","--confirm-exclusive-account-writer"])
         else:
             for key in ("dist","ref","public-key","stage","generation"):

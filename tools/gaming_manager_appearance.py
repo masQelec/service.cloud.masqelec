@@ -14,6 +14,71 @@ def icon_names(symbolic):
                                else regular + "-symbolic", "image-missing")))
 
 
+def resolve_icon(theme, name):
+    """Resolve each candidate separately; GThemedIcon reorders mixed names."""
+    return next((candidate for candidate in icon_names(name) if theme.has_icon(candidate)),
+                "image-missing")
+
+
+def themed_image(Gtk, Gdk, name):
+    display = Gdk.Display.get_default()
+    image = Gtk.Image()
+    connection = []
+    def update(theme):
+        image.set_from_icon_name(resolve_icon(theme, name))
+    def realize(widget):
+        theme = Gtk.IconTheme.get_for_display(widget.get_display())
+        update(theme)
+        connection.append((theme, theme.connect("changed", update)))
+    def unrealize(_widget):
+        for theme, handle in connection:
+            theme.disconnect(handle)
+        connection.clear()
+    if display is not None:
+        update(Gtk.IconTheme.get_for_display(display))
+    image.connect("realize", realize)
+    image.connect("unrealize", unrealize)
+    return image
+
+
+def user_gtk_css(home=None, env=None):
+    home = Path.home() if home is None else Path(home)
+    env = os.environ if env is None else env
+    root = Path(env.get("XDG_CONFIG_HOME") or home / ".config")
+    if not root.is_absolute():
+        root = home / ".config"
+    return root / "gtk-4.0/gtk.css"
+
+
+def css_origin(section, fallback):
+    file = section.get_file() if section is not None else None
+    return (file.get_path() or file.get_uri()) if file is not None else str(fallback)
+
+
+def diagnose_user_css(Gtk, GLib, path=None):
+    """Read-only parser diagnostic; never attach this provider to a display."""
+    path = user_gtk_css() if path is None else Path(path)
+    result = {"path": str(path), "resolved": "", "status": "ABSENT", "errors": 0, "sources": []}
+    if not path.is_file():
+        return result
+    result.update(resolved=str(path.resolve()), status="PARSED")
+    provider = Gtk.CssProvider()
+    def error(_provider, section, exc):
+        if exc.domain != GLib.quark_to_string(Gtk.css_parser_warning_quark()):
+            result["errors"] += 1
+            origin = css_origin(section, path)
+            if origin not in result["sources"] and len(result["sources"]) < 20:
+                result["sources"].append(origin)
+    provider.connect("parsing-error", error)
+    try:
+        provider.load_from_path(str(path))
+    except (OSError, GLib.Error):
+        result["status"] = "UNREADABLE"
+    if result["errors"]:
+        result["status"] = "INCOMPATIBLE"
+    return result
+
+
 def theme_roots(home=None, env=None):
     home = Path.home() if home is None else Path(home)
     env = os.environ if env is None else env
@@ -56,6 +121,8 @@ class DesktopAppearance:
         self.connections = []
         self.provider = None
         self.provider_key = None
+        self.css_errors = 0
+        self.css_sources = []
         self.result = "NATIVE"
         self.closed = False
         self.refreshing = False
@@ -106,6 +173,10 @@ class DesktopAppearance:
             if error.domain == self.GLib.quark_to_string(self.Gtk.css_parser_warning_quark()):
                 return
             fatal.append(True)
+            self.css_errors += 1
+            origin = css_origin(_section, path)
+            if origin not in self.css_sources and len(self.css_sources) < 20:
+                self.css_sources.append(origin)
             if self.provider is provider:
                 self.GLib.idle_add(self.rejected, provider)
         provider.connect("parsing-error", parsing_error)
@@ -144,6 +215,8 @@ class DesktopAppearance:
             self.remove_provider()
             self.result = "NATIVE_LIBADWAITA"
             self.path = None
+            self.css_errors = 0
+            self.css_sources = []
             # Adwaita's own scheme and high contrast must not be overridden.
             if contrast:
                 self.result = "HIGH_CONTRAST_NATIVE"
@@ -155,6 +228,7 @@ class DesktopAppearance:
                     self.path = path
                     self.result = "GTK4_CSS_LOADED"
                 else:
+                    self.path = path
                     self.result = "GTK4_CSS_REJECTED"
         self.report()
 
@@ -166,6 +240,10 @@ class DesktopAppearance:
             "effective_icon_theme": self.Gtk.IconTheme.get_for_display(self.display).get_theme_name(),
             "appearance": self.result,
             "stylesheet": str(self.path) if self.path is not None and self.provider is not None else "",
+            "selected_css_path": str(self.path) if self.path is not None else "",
+            "css_errors": self.css_errors,
+            "css_error_sources": list(self.css_sources),
+            "user_css_present": user_gtk_css().is_file(),
             "dark": self.style.get_dark(),
             "high_contrast": self.style.get_high_contrast(),
             "accent": self.style.get_accent_color().value_nick,

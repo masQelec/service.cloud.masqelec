@@ -9,14 +9,17 @@ import subprocess
 import stat
 import sys
 import tempfile
+import uuid
 
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_media_store
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_manager_desktop_model import Library, json_at
 from gaming_manager import (ImportRemote, direct_scan, identities, require_stable_mount,
-                            safe_output)
+                            safe_output, qualified)
 from gaming_import_transfer import validate, fingerprint, execute, private_dir, lock, record
-from gaming_remote_qualification import discover, STATE, MOUNT, JOB, DirectRead
+from gaming_remote_qualification import (discover, STATE, MOUNT, JOB, DirectRead,
+                                         preflight, probe_prepare, probe_resume)
+from gaming_import import canonical_root, separate
 from gaming_ubuntu_stage import write_file, validate_baseline, preview_resolver, carried_native
 from gaming_ubuntu_download import pinned_public
 
@@ -33,12 +36,88 @@ def exact_plan(path, digest):
     validate(doc)
     return doc
 
+def automatic_probe(binding, digest, state):
+    """Fresh, scoped qualification after explicit import approval.
+
+    A pending probe is journaled before any remote write. Resume only that
+    exact account/namespace; a previous PASS is never reused as fresh proof.
+    """
+    require(SHA.fullmatch(digest), "PLAN_SHA_CHANGED")
+    state = private_dir(state)
+    with lock(state):
+        require_stable_mount(binding)
+        report = preflight(binding)
+        require(report["inventory_match"], "PROBE_PREFLIGHT_BLOCKED")
+        require_stable_mount(binding)
+        directory = private_dir(state / digest)
+        marker = directory / "auto-probe.json"
+        if marker.exists() or marker.is_symlink():
+            info = marker.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
+                    "AUTO_PROBE_JOURNAL_UNSAFE")
+            previous = c.decode(read_handoff(directory, marker.name, 4096))
+            require(isinstance(previous, dict) and set(previous) == {"schema", "account", "job", "status"}
+                    and previous["schema"] == 1 and previous["account"] == binding.account
+                    and isinstance(previous["job"], str) and JOB.fullmatch(previous["job"])
+                    and previous["status"] in {"PENDING", "PASS"}, "AUTO_PROBE_JOURNAL_INVALID")
+            job = previous["job"]
+            if previous["status"] == "PASS":
+                qualified(binding, job) # detect reappeared synthetic namespace
+            if previous["status"] == "PENDING":
+                receipt = state / job / "receipt.json"
+                if receipt.exists() or receipt.is_symlink():
+                    # Existing resume verifies exact synthetic identities and cleanup.
+                    info = receipt.lstat()
+                    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1,
+                            "PROBE_RECEIPT_UNSAFE")
+                    prior = c.decode(read_handoff(private_dir(state / job), "receipt.json", 4096))
+                    require(isinstance(prior, dict) and set(prior) == {"schema", "id", "account", "status"}
+                            and prior["schema"] == 1 and prior["id"] == job
+                            and prior["account"] == binding.account, "PROBE_RECEIPT_NOT_BOUND")
+                    require(probe_resume(binding, job, state, authorized=True) == "PASS",
+                            "AUTO_PROBE_FAILED")
+                    qualified(binding, job)
+                    record(directory, {**previous, "status": "PASS"}, marker.name)
+                    if prior.get("status") != "PASS":
+                        return job
+                else:
+                    # Interrupted before the first receipt: prepare checks that
+                    # the remote namespace does not already exist.
+                    require(probe_prepare(binding, job, state, authorized=True) == "STAGED",
+                            "AUTO_PROBE_FAILED")
+                    require(probe_resume(binding, job, state, authorized=True) == "PASS",
+                            "AUTO_PROBE_FAILED")
+                    qualified(binding, job)
+                    record(directory, {**previous, "status": "PASS"}, marker.name)
+                    return job
+        job = uuid.uuid4().hex
+        pending = {"schema": 1, "account": binding.account, "job": job, "status": "PENDING"}
+        record(directory, pending, marker.name)
+        require_stable_mount(binding)
+        require(probe_prepare(binding, job, state, authorized=True) == "STAGED", "AUTO_PROBE_FAILED")
+        require(probe_resume(binding, job, state, authorized=True) == "PASS", "AUTO_PROBE_FAILED")
+        qualified(binding, job)
+        record(directory, {**pending, "status": "PASS"}, marker.name)
+        return job
+
+
 def import_plan(path, digest, probe, output):
     doc = exact_plan(path, digest)
     binding = discover()
+    require(Path(doc["mount_root"]) == binding.mount, "PLAN_MOUNT_MISMATCH")
     safe_output(output, (binding.mount, Path(doc["source_root"])))
+    separate(Path(doc["source_root"]), STATE)
+    separate(binding.mount, STATE)
+    require(canonical_root(STATE.parent) == STATE.parent, "STATE_PARENT_UNSAFE")
     private_dir(STATE)
-    require(JOB.fullmatch(probe), "PROBE_ID_REQUIRED")
+    if probe is None:
+        print("ONEDRIVE_QUALIFICATION=CHECKING", flush=True)
+        probe = automatic_probe(binding, digest, STATE)
+        print("ONEDRIVE_QUALIFICATION=PASS", flush=True)
+    else:
+        require(JOB.fullmatch(probe), "PROBE_ID_REQUIRED")
     remote = ImportRemote(binding, probe, {row["destination"]:(digest,) for row in doc["files"]}, True)
     receipt = execute(doc, digest, STATE, remote, authorized=True)
     require(all(row["status"]=="VERIFIED" for row in receipt["files"].values()), "IMPORT_NOT_VERIFIED")
@@ -272,7 +351,8 @@ def main():
     sub=p.add_subparsers(dest="action",required=True)
     imp=sub.add_parser("import")
     for x in ("plan","output"): imp.add_argument("--"+x,type=Path,required=True)
-    for x in ("sha256","probe"): imp.add_argument("--"+x,required=True)
+    imp.add_argument("--sha256",required=True)
+    imp.add_argument("--probe",help=argparse.SUPPRESS) # legacy queued commands
     imp.add_argument("--authorize-import",action="store_true",required=True)
     imp.add_argument("--confirm-exclusive-account-writer",action="store_true",required=True)
     for action in ("edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan"):

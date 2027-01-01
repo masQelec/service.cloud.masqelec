@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from gaming_manager_appearance import DesktopAppearance, find_stylesheet, icon_names, theme_roots
+from gaming_manager_appearance import DesktopAppearance, find_stylesheet, icon_names, theme_roots, resolve_icon, themed_image, diagnose_user_css
 
 
 class Signals:
@@ -88,6 +88,40 @@ class PathTests(unittest.TestCase):
     def test_icon_names_and_no_symbolic_only(self):
         self.assertEqual(icon_names("folder-symbolic"), ["folder", "folder-symbolic", "image-missing"])
         self.assertEqual(icon_names("folder"), ["folder", "folder-symbolic", "image-missing"])
+
+    def test_exact_icon_priority_and_fallback(self):
+        class Theme:
+            def __init__(self, names): self.names = names
+            def has_icon(self, name): return name in self.names
+        for names, want in [
+            ({"folder","folder-symbolic","image-missing"}, "folder"),
+            ({"folder-symbolic","image-missing"}, "folder-symbolic"),
+            ({"image-missing"}, "image-missing"),
+            (set(), "image-missing")]:
+            self.assertEqual(resolve_icon(Theme(names), "folder-symbolic"), want)
+
+    def test_icon_refresh_and_disconnect(self):
+        class Theme(Signals):
+            names={"folder-symbolic","image-missing"}
+            def has_icon(self,name): return name in self.names
+        class Image(Signals):
+            def get_display(self): return display
+            def set_from_icon_name(self,name): self.name=name
+        display=object();theme=Theme()
+        gtk=SimpleNamespace(Image=Image,IconTheme=SimpleNamespace(get_for_display=lambda _:theme))
+        gdk=SimpleNamespace(Display=SimpleNamespace(get_default=lambda:display))
+        image=themed_image(gtk,gdk,"folder-symbolic")
+        self.assertEqual(image.name,"folder-symbolic")
+        image.emit("realize")
+        theme.names={"folder","image-missing"}
+        theme.emit("changed")
+        self.assertEqual(image.name,"folder")
+        image.emit("unrealize")
+        self.assertFalse(theme.handlers)
+        theme.names={"image-missing"}
+        image.emit("realize")
+        self.assertEqual(image.name,"image-missing")
+        image.emit("unrealize")
 
     def test_version_dark_and_gtk3_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,8 +240,16 @@ class RealGtkTests(unittest.TestCase):
                 try:
                     if not c.style.get_high_contrast():
                         self.assertEqual(c.status["appearance"],"GTK4_CSS_LOADED")
-                    self.assertEqual(desktop.themed_image("folder-symbolic").get_gicon().get_names(),
-                                     ["folder","folder-symbolic","image-missing"])
+                    theme = Gtk.IconTheme.get_for_display(display)
+                    image = desktop.themed_image("folder-symbolic")
+                    self.assertEqual(image.get_icon_name(), resolve_icon(theme,"folder-symbolic"))
+                    # Validate actual GTK parser, with never-installed user CSS.
+                    bad=Path(tmp)/"bad.css"
+                    bad.write_text("button { -gtk-outline-radius: 2px; }")
+                    diagnostic=diagnose_user_css(Gtk,GLib,bad)
+                    self.assertEqual(diagnostic["status"],"INCOMPATIBLE")
+                    self.assertGreater(diagnostic["errors"],0)
+                    self.assertIn(str(bad),diagnostic["sources"])
                 finally:
                     c.close()
 
