@@ -9,17 +9,54 @@ from lib import gaming_runtime_evidence_export as ex
 from lib import gaming, gaming_editorial, gaming_navigation as nav, quiesce as q
 
 
+def retired_snapshot(root, boot):
+    """Read-only proof: NORMAL history and retired views are not live leases."""
+    if q.closed(root) or q.read_state(root, gaming.MIXED_GAME) is not None:
+        raise ValueError("ACTIVE_GAME")
+    session = q.read_state(root, gaming.SESSION)
+    view = q.read_state(root, gaming.MIXED_VIEW)
+    navigation = q.read_state(root, q.DOWNLOAD_NAVIGATION)
+    pins = {}
+    def retired(sid, record_boot):
+        if record_boot != boot or not gaming.uuid_text(sid):
+            raise ValueError("SESSION_IDENTITY")
+        marker = q.read_state(root, "retired-" + sid)
+        if marker not in ({"result": "RELEASED"}, {"result": "CANCELLED"}):
+            raise ValueError("SESSION_NOT_RETIRED")
+        pins[sid] = marker
+        return marker["result"]
+    if session is not None:
+        if session.get("mode") != "NORMAL":
+            raise ValueError("SESSION_ACTIVE")
+        result = retired(session["id"], session["boot_id"])
+        if result == "RELEASED" and not session.get("kodi_invocation"):
+            raise ValueError("SESSION_EXIT_UNVERIFIED")
+        if result == "CANCELLED" and session.get("confirmed_at") is not None:
+            raise ValueError("SESSION_RETIREMENT_CONFLICT")
+    for record in (view, navigation):
+        if record is not None:
+            retired(record["session"], record["boot"])
+    return session, view, navigation, pins
+
+
 def idle():
     # Use existing absence proof or a positive local Kodi response; unknown => defer.
-    from lib import backend_media, tvheadend_activity as tvh
+    from lib import backend_media, tvheadend_activity as tvh, gaming_mixed
     from lib import rclone_two_mount_kodi_idle as kodi
     from lib.pvr_http import _tvh_api_get_json
     try:
-        if gaming_editorial.role()!="MASTER" or q.closed(q.ROOT) or any(q.read_state(q.ROOT,name) is not None
-                                  for name in (gaming.SESSION,gaming.MIXED_GAME)):
+        if gaming_editorial.role() != "MASTER":
             return False
-        from lib import gaming_mixed
-        if q.read_state(q.ROOT,gaming_mixed.VIEW) is not None:
+        boot = gaming.BOOT.read_text().strip()
+        before = retired_snapshot(q.ROOT, boot)
+        if gaming_mixed.game_unit()[0] != "EXITED":
+            return False
+        restored = gaming.recovery_safe()
+        session = before[0]
+        if session and session.get("kodi_invocation") and (
+                not restored or restored == session["kodi_invocation"]):
+            return False
+        if not restored and not backend_media.absence_proven():
             return False
         def rpc(raw):
             with socket.create_connection(("127.0.0.1",9090),timeout=0.5) as conn:
@@ -38,11 +75,12 @@ def idle():
                         continue
                 raise ValueError("KODI_RPC")
         # No discovery, no credentials, no change to Kodi services/settings.
-        return ((kodi.is_playback_idle(rpc) or backend_media.absence_proven()) and
+        return ((kodi.is_playback_idle(rpc) if restored else backend_media.absence_proven()) and
                 tvh.check_tvh_activity(lambda path,**kw:_tvh_api_get_json(path,**dict(kw,timeout_s=1))).allowed
-                and gaming_editorial.role()=="MASTER" and not q.closed(q.ROOT)
-                and all(q.read_state(q.ROOT,name) is None for name in
-                        (gaming.SESSION,gaming.MIXED_GAME,gaming_mixed.VIEW)))
+                and gaming_editorial.role()=="MASTER" and gaming.BOOT.read_text().strip()==boot
+                and gaming_mixed.game_unit()[0]=="EXITED"
+                and (gaming.recovery_safe()==restored if restored else backend_media.absence_proven())
+                and retired_snapshot(q.ROOT,boot)==before)
     except Exception:
         return False
 
