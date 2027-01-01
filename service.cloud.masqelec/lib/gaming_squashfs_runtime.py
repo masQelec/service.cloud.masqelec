@@ -432,7 +432,7 @@ def kernel_identity_absent(rid):
     for p in Path("/sys/block").glob("dm-*/dm/name"):
         if p.read_text().strip() == directory.name:
             return False
-    volumes.recover_data_loop(directory, record)
+    # Historical absence proof must never mutate kernel devices.
     for p in Path("/sys/block").glob("loop*/loop/backing_file"):
         if p.read_text().rstrip("\n").removesuffix(" (deleted)") == str(directory/"hash.verity"):
             return False
