@@ -142,7 +142,7 @@ def admitted(raw, native_raw, public, target, remote_root, cache_root, *, budget
 
 
 @contextmanager
-def admitted_body(body, digest, target, remote_root, cache_root, *, budget, floor):
+def admitted_body(body, digest, target, remote_root, cache_root, *, budget, floor, token=None):
     """Internal only: body must have been authenticated by the caller."""
     native.require(type(budget) is int and budget >= 0 and type(floor) is int and floor >= 0,
                    "SQUASHFS_STORAGE")
@@ -160,7 +160,7 @@ def admitted_body(body, digest, target, remote_root, cache_root, *, budget, floo
     native.require(image.resolve(strict=True) == image and info.st_size == size
                    and stat.S_ISREG(info.st_mode), "SQUASHFS_REMOTE_IMAGE")
     receipt = remote_check(root, image)
-    record = adaptive.reservation_record(uuid.uuid4().hex, digest, size,
+    record = adaptive.reservation_record(token or uuid.uuid4().hex, digest, size,
         budget, floor+body["verity"]["tree_bytes"], str(image))
     with adaptive.reservation(cache, record, free=lambda: shutil.disk_usage(cache).free,
                               absent=absent):

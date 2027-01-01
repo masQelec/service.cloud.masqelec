@@ -24,8 +24,10 @@ def factory(request):
     if worker is None:
         return None
     boot = gaming.BOOT.read_text().strip()
+    from . import gaming_squashfs_runtime as sr
+    allow = (lambda: sr.enabled(boot)) if protocol.squash(request) else (lambda: enabled(boot))
     if request.get("operation") in ("capabilities", "view", "prepare"):
-        if not enabled(boot):
+        if not allow():
             return None
         owner = mixed.configured(boot)
         if not isinstance(owner, direct.Direct):
@@ -50,13 +52,13 @@ def factory(request):
                 raise mixed.Denied("NATIVE_SELECTION_UNVERIFIED")
             return None
         owner = direct.Direct(boot)
-    owner.can_project = lambda: enabled(boot) and Path(mixed.projection.SYSTEMD_RUN).is_file()
+    owner.can_project = lambda: allow() and Path(mixed.projection.SYSTEMD_RUN).is_file()
     return owner.native_candidate()
 
 
 def handle(request):
     # Legacy CLI still calls mixed.handle_request and cannot grant a native
     # provider outside of the managed daemon's existing worker scope.
-    if request.get("extensions") != [protocol.EXTENSION]:
+    if not protocol.recognized(request):
         return mixed.handle_request(request)
     return protocol.candidate_handler(lambda: factory(request), mixed.handle_request)(request)

@@ -79,8 +79,13 @@ def prove(owner, state, observed):
     require(pid in {p for p,_ in gaming._processes((mixed.GROUP,))[mixed.GROUP]})
     host = Path("/proc/self/mountinfo").read_text()
     raw = (proc / "mountinfo").read_text()
-    lane = bindings(host, raw, state["native_projection"],
-                    owner.projector.identity(state["reservation"]))
+    from . import gaming_native_protocol as protocol
+    if protocol.squash(state):
+        from . import gaming_squashfs_session as sq
+        lane = sq.bindings(host, raw, state["native_projection"])
+    else:
+        lane = bindings(host, raw, state["native_projection"],
+                        owner.projector.identity(state["reservation"]))
     require(before == stamp(proc) and (pid, invocation) == systemd_pid() and
             owner.probe() == observed and raw == (proc / "mountinfo").read_text())
     return {"pid": pid, "start": before[0], "namespace": before[1], "lane":lane}

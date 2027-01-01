@@ -1,0 +1,479 @@
+"""Opt-in native SquashFS transport in the existing mixed reservation/unit.
+
+The sole content cache remains slot3 rclone VFS. No IPC-supplied path,
+mount, hash, rate or activity claim is accepted.
+"""
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import time
+import fcntl
+
+from . import gaming, gaming_native_protocol as protocol, quiesce as q
+from . import gaming_squashfs_session as session, gaming_squashfs_volume as volumes
+from . import gaming_squashfs_manifest as sq, gaming_squashfs_adaptive as adaptive
+from . import gaming_squashfs_verity as dv, native_port_manifest as native
+from .rclone_two_mount_journal import _private_dir, _sync
+
+PILOT = "native-squashfs-pilot-v1"
+DIRECTORY = "native-squashfs-pilot-v1"
+CACHE = "native-squashfs-vfs"
+TARGET = "Amlogic-ng.arm"
+BUDGET = 6 * 1024**3
+FLOOR = 4 * 1024**3
+PREPARE_TIMEOUT = 600
+TOOLS = ("veritysetup", "dmsetup", "losetup", "mount", "umount")
+
+
+def failure(error):
+    code = str(error)
+    return code if code in {
+        "USB_REQUIRED", "SQUASHFS_MEDIA_BUSY", "SQUASHFS_VFS_PROFILE",
+        "SQUASHFS_DESCRIPTOR_PIN", "SQUASHFS_PILOT", "SQUASHFS_GENERATION",
+        "SQUASHFS_RECOVERY_REQUIRED", "SQUASHFS_START_FAILED",
+        "SQUASHFS_CANCELLED", "PREPARATION_CANCELLED", "SQUASHFS_SPACE_LOW",
+        "SQUASHFS_REMOTE_CHANGED", "MOUNT_CHANGED", "OFFLINE",
+    } else "SQUASHFS_PREPARATION_FAILED"
+
+
+def limits():
+    return {"integrity": ["DM_VERITY"], "readonly": True, "cache_bytes": BUDGET,
+            "reserve_bytes": FLOOR, "prepare_timeout_seconds": PREPARE_TIMEOUT,
+            "status_poll_ms": 1000, "progressive": True}
+
+
+def marker(root, boot):
+    row = q.read_state(root, PILOT)
+    if row is None or row.get("boot") != boot:
+        return None
+    native.require(set(row) == {"boot", "generation", "manifest_digest", "descriptor_sha256"}
+                   and all(native.valid_hash(row[k]) for k in
+                           ("generation", "manifest_digest", "descriptor_sha256")),
+                   "SQUASHFS_PILOT")
+    return row
+
+
+def enabled(boot):
+    from . import gaming_editorial, gaming_native_fuse
+    return (os.geteuid() == 0 and gaming_native_fuse.target() == "NG"
+            and gaming_editorial.role() == "MASTER" and marker(q.ROOT, boot) is not None
+            and all(shutil.which(x) for x in TOOLS)
+            and "squashfs" in Path("/proc/filesystems").read_text().split())
+
+
+def request_for(state):
+    return {"version": protocol.VERSION, "operation": "prepare",
+            "extensions": list(protocol.SQUASH_EXTENSIONS),
+            **{k: state[k] for k in protocol.IDENTITY}}
+
+
+def bind(owner, request, selected):
+    from . import gaming_navigation as nav
+    row = marker(owner.root, owner.boot)
+    native.require(row is not None, "SQUASHFS_PILOT")
+    _private_dir(owner.profile / DIRECTORY)
+    from .gaming_native_fuse import checked
+    raw = checked(owner.profile / DIRECTORY / "descriptor.json",
+                  row["descriptor_sha256"], native.LIMIT)
+    pin = {k: row[k] for k in ("generation", "manifest_digest", "descriptor_sha256")}
+    return session.bind(request, selected, raw, nav.navigation_key(), target=TARGET, pin=pin)
+
+
+def token(rid):
+    native.require(gaming.uuid_text(rid), "SQUASHFS_RESERVATION")
+    return rid.replace("-", "")
+
+
+def work(rid):
+    return Path("/run/masqelec-j4-" + token(rid))
+
+
+def progress_name(rid):
+    return "squashfs-progress-" + rid
+
+
+def progress(root, state):
+    row = q.read_state(root, progress_name(state["reservation"]))
+    if row is None:
+        return {"phase": "VALIDATING", "bytes_verified": 0, "bytes_total": state.get("squashfs_size"),
+                "bytes_required": None, "background_rate": 0}
+    native.require(row["reservation"] == state["reservation"] and row["boot"] == state["boot"]
+                   and row["descriptor"] == state.get("squashfs_digest"),
+                   "SQUASHFS_PROGRESS")
+    return row["progress"]
+
+
+class Progress:
+    def __init__(self, owner, state, total, required, clock=time.monotonic):
+        self.owner, self.state, self.clock = owner, state, clock
+        self.last = float("-inf")
+        self.persisted = None
+        self.value = {"phase": "PRELOADING", "bytes_verified": 0, "bytes_total": total,
+                      "bytes_required": required, "background_rate": 0}
+
+    def publish(self, *, force=False, **changes):
+        self.value.update(changes)
+        now = self.clock()
+        if force or (self.value != self.persisted and now-self.last >= .5):
+            q.write_state(self.owner.root, progress_name(self.state["reservation"]),
+                          {"boot": self.state["boot"], "reservation": self.state["reservation"],
+                           "descriptor": self.state["squashfs_digest"], "progress": dict(self.value)})
+            self.last = now
+            self.persisted = dict(self.value)
+
+
+def flag(argv, name):
+    """Recognize both rclone option spellings, reject duplicates."""
+    values = []
+    for i, item in enumerate(argv):
+        if item == name and i+1 < len(argv):
+            values.append(argv[i+1])
+        elif item.startswith(name+"="):
+            values.append(item[len(name)+1:])
+    native.require(len(values) == 1, "SQUASHFS_VFS_PROFILE")
+    return values[0]
+
+
+def check_profile(argv, cache, config):
+    expected = {"--cache-dir": str(cache), "--vfs-cache-mode": "full",
+                "--vfs-cache-max-size": "6G", "--vfs-cache-min-free-space": "4G",
+                "--vfs-read-chunk-size": str(config["read_chunk_mib"])+"M",
+                "--vfs-read-chunk-streams": str(config["read_streams"]),
+                "--vfs-read-ahead": str(config["read_ahead_mib"])+"M"}
+    native.require(all(flag(argv, k) == val for k,val in expected.items()),
+                   "SQUASHFS_VFS_PROFILE")
+
+
+def slot_profile(owner, cache, config):
+    from . import gaming_slot3_runtime as slot
+    unit = slot.runtime.GAMING_MOUNT
+    raw = volumes.run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", unit)
+    pid = int(raw)
+    native.require(pid > 1, "SQUASHFS_VFS_PROFILE")
+    proc = Path("/proc")/str(pid)
+    group = "/system.slice/"+unit
+    def snapshot():
+        return (proc/"stat").read_text().rsplit(")", 1)[1].split()[19]
+    before = snapshot()
+    native.require(pid in {p for p,_ in gaming._processes((group,))[group]},
+                   "SQUASHFS_VFS_PROFILE")
+    argv = (proc/"cmdline").read_bytes().decode().rstrip("\0").split("\0")
+    native.require(Path(argv[0]).name == "rclone" and argv[1:4] ==
+                   ["mount", slot.CRYPT+":", slot.plan.GAMING_ROOT],
+                   "SQUASHFS_VFS_PROFILE")
+    check_profile(argv, cache, config)
+    native.require(snapshot() == before and
+                   volumes.run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", unit) == raw,
+                   "SQUASHFS_VFS_PROFILE")
+
+
+class Activity:
+    """Bounded real Kodi/TVH observation; unknown pauses speculative work."""
+    def __init__(self, *, clock=time.monotonic):
+        self.clock = clock
+        self.last = float("-inf")
+        self.idle = False
+        self.cpu = adaptive.CpuPressure()
+
+    def media_idle(self):
+        now = self.clock()
+        if now-self.last >= 2:
+            self.idle = False
+            try:
+                from .rclone_two_mount_early_boot_recovery import kodi_process_absent
+                from . import tvheadend_activity as tvh
+                from .pvr_http import _tvh_api_get_json
+                def kodi_idle():
+                    result = subprocess.run(
+                        ["/usr/bin/systemctl", "show", "--all", "-p", "LoadState",
+                         "-p", "ActiveState", "-p", "MainPID", "-p", "Job", "kodi.service"],
+                        capture_output=True, text=True, timeout=1, check=True)
+                    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+                    return (fields["LoadState"] in ("loaded", "not-found")
+                            and fields["ActiveState"] in ("inactive", "failed")
+                            and fields["MainPID"] == "0" and fields["Job"] in gaming.NO_JOB
+                            and kodi_process_absent() is True)
+                self.idle = (kodi_idle()
+                             and tvh.check_tvh_activity(lambda path, **kw: _tvh_api_get_json(path, **dict(kw, timeout_s=1))).allowed is True
+                             and kodi_idle())
+            except Exception:
+                self.idle = False
+            self.last = self.clock()
+        return self.idle
+
+    def observe(self, device, config):
+        cpu, wait = self.cpu.sample()
+        try:
+            # FUSE waiting includes foreground cache misses. Unknown = busy.
+            queue = int((Path("/sys/fs/fuse/connections")/device.split(":")[1]/"waiting").read_text())
+            busy = queue != 0
+        except (OSError, ValueError, IndexError):
+            busy = True
+        return dict(media_idle=self.media_idle(), foreground_busy=busy,
+                    cpu=cpu, iowait=wait, adaptive=config["adaptive"])
+
+
+def descriptor(owner, state):
+    rid = state["reservation"]
+    native.require(not owner.projector.faulted(rid), "SQUASHFS_MOUNT_PROOF")
+    row = q.read_state(owner.root, "squashfs-ready-"+rid)
+    native.require(row is not None and row["descriptor"] == state["squashfs_digest"]
+                   and row["reservation"] == rid, "SQUASHFS_MOUNT_PROOF")
+    proof = row["proof"]
+    root = str(work(rid)/"mount")
+    native.require(proof["root"] == root, "SQUASHFS_MOUNT_PROOF")
+    info = (Path("/dev/mapper")/work(rid).name).stat()
+    number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+    native.require(stat.S_ISBLK(info.st_mode) and volumes.readonly(number)
+                   and (Path("/sys/dev/block")/number/"dm/name").read_text().strip() == work(rid).name,
+                   "SQUASHFS_MOUNT_PROOF")
+    current = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(), root=root,
+                                       number=number, mount_id=proof["mount_id"])
+    native.require(proof == current, "SQUASHFS_MOUNT_PROOF")
+    return current
+
+
+def record_for(owner, state):
+    from . import gaming_slot3_runtime as slot
+    image = str(Path(slot.plan.GAMING_ROOT)/state["squashfs_image"])
+    return adaptive.reservation_record(token(state["reservation"]), state["squashfs_digest"],
+                                      state["squashfs_size"], BUDGET,
+                                      max(FLOOR, owner.limits["reserve_bytes"])+
+                                      state["squashfs_verity"]["tree_bytes"], image)
+
+
+def serve(owner, state, ready, document):
+    from . import gaming_native_runtime as runtime
+    rid = state["reservation"]
+    request = request_for(state)
+    stopping = False
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    def guard():
+        runtime.guard(owner, state)
+        native.require(owner.receipts() == state["receipt"], "MOUNT_CHANGED")
+        native.require(owner.online(owner.root)["route"] == "AVAILABLE", "OFFLINE")
+        row = marker(owner.root, owner.boot)
+        native.require(row is not None and row["descriptor_sha256"] == state["squashfs_digest"]
+                       and row["generation"] == state["generation"]
+                       and row["manifest_digest"] == state["native"]["manifest_digest"],
+                       "SQUASHFS_PILOT")
+    try:
+        guard()
+        selected = runtime.selection(request, document())
+        bound = bind(owner, request, selected)
+        native.require(native.sha(bound.descriptor) == state["squashfs_digest"], "SQUASHFS_DESCRIPTOR_PIN")
+        cache = owner.profile/CACHE
+        _private_dir(cache)
+        config = native.decode(bound.body)["profiles"][TARGET]
+        slot_profile(owner, cache, config)
+        floor = max(FLOOR, owner.limits["reserve_bytes"])
+        activity = Activity()
+        native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
+        from . import gaming_slot3_runtime as slot
+        with session.admitted(bound, request, Path(slot.plan.GAMING_ROOT), cache, budget=BUDGET, floor=floor,
+                              guard=guard, token=token(rid)) as admission:
+            native.require(admission.receipt[:2] == (state["receipt"][0]["id"], state["receipt"][0]["device"]),
+                           "MOUNT_CHANGED")
+            native.require(admission.record == record_for(owner, state), "SQUASHFS_RESERVATION_MISMATCH")
+            size = admission.body["image"]["bytes"]
+            first, _ = dv.plan(size, config)
+            required = sum(min(sq.BLOCK, size-i*sq.BLOCK) for i in first)
+            report = Progress(owner, state, size, required)
+            report.publish(force=True)
+            tree_source = owner.profile/DIRECTORY/"hash.verity"
+            with volumes.volume(admission.body["verity"], admission.root, admission.image,
+                                admission.receipt, cache, admission.record, tree_source,
+                                floor=floor, cancelled=lambda: stopping) as leased:
+                def preload_guard():
+                    guard()
+                    native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
+                done, remaining = volumes.preload(leased, size, config, cancelled=lambda: stopping,
+                                                 guard=preload_guard,
+                                                 progress=lambda n: report.publish(bytes_verified=n))
+                info = os.fstat(leased.fd)
+                number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+                proof = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(),
+                                                 root=str(leased.mount), number=number,
+                                                 mount_id=leased.mount_id)
+                # Prove roots exist without reading content or scanning all files.
+                for name in ("gamedata", "embedded"):
+                    native.require(stat.S_ISDIR((leased.mount/name).lstat().st_mode),
+                                   "SQUASHFS_CONTENT_ROOT")
+                q.write_state(owner.root, "squashfs-ready-"+rid,
+                              {"reservation": rid, "descriptor": state["squashfs_digest"], "proof": proof})
+                report.publish(force=True, phase="READY", bytes_verified=done)
+                guard()
+                ready()
+                # PREPARED/OFFERED do not permit speculative read; RUNNING only.
+                try:
+                    while not stopping:
+                        guard()
+                        leased.guard()
+                        current = q.read_state(owner.root, gaming.MIXED_GAME)
+                        if current["state"] != "RUNNING":
+                            time.sleep(.25)
+                            continue
+                        if remaining and config["background_bytes_s"]:
+                            base, count = done, 0
+                            def on_progress(n):
+                                nonlocal count
+                                count += 1
+                                report.publish(bytes_verified=base+n)
+                            more, complete = adaptive.background(
+                                size, remaining, leased.read, cap=config["background_bytes_s"],
+                                observe=lambda: activity.observe(admission.receipt[1], config),
+                                guard=lambda: (guard(), leased.guard()),
+                                cancelled=lambda: stopping, progress=on_progress,
+                                on_state=lambda rate, reason: report.publish(force=True,
+                                    phase=reason, background_rate=rate))
+                            done += more
+                            remaining = remaining[count:]
+                            report.publish(force=True, bytes_verified=done, background_rate=0,
+                                           phase="COMPLETE" if not remaining else "PAUSED")
+                        else:
+                            report.publish(phase="COMPLETE" if not remaining else "READY",
+                                           background_rate=0)
+                            time.sleep(1)
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+                    # Fault blocks handoff/status. Do not tear down underneath
+                    # an attached game; existing owner must prove game exit.
+                    q.write_state(owner.root, "projection-fault-"+rid,
+                                  {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT"})
+                    while not stopping:
+                        time.sleep(.25)
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
+def absent_state(root, state):
+    """Prove no residual deterministic mapper/mount/loops or work path."""
+    rid = state["reservation"]
+    if os.path.lexists(work(rid)) or any(os.path.lexists(root/name) for name in
+             ("squashfs-ready-"+rid, progress_name(rid))):
+        return False
+    if "squashfs_image" not in state:
+        return kernel_identity_absent(rid)
+    from . import gaming_remote_direct as direct
+    owner = direct.Direct(state["boot"])
+    record = record_for(owner, state)
+    return volumes.absent(record)
+
+
+def kernel_identity_absent(rid):
+    directory = work(rid)
+    if os.path.lexists(directory) or os.path.lexists("/dev/mapper/"+directory.name):
+        return False
+    if any(a[4] == str(directory) or a[4].startswith(str(directory)+"/")
+           for a,b in volumes.mount_rows()):
+        return False
+    for p in Path("/sys/block").glob("dm-*/dm/name"):
+        if p.read_text().strip() == directory.name:
+            return False
+    for p in Path("/sys/block").glob("loop*/loop/backing_file"):
+        if p.read_text().rstrip("\n").removesuffix(" (deleted)") == str(directory/"hash.verity"):
+            return False
+    return True
+
+
+def historical_clear(owner, rid, stack):
+    """Across boot only absence proof; never operate unknown old devices."""
+    native.require(kernel_identity_absent(rid), "SQUASHFS_RECOVERY_REQUIRED")
+    cache = owner.profile/CACHE
+    ledger = cache/".masqelec-reservation"
+    if not os.path.lexists(cache):
+        return
+    _private_dir(cache)
+    if not os.path.lexists(ledger):
+        return
+    _private_dir(ledger)
+    stack.enter_context(q._lock("lock", fcntl.LOCK_EX | fcntl.LOCK_NB, ledger))
+    old = q.read_state(ledger, adaptive.RECORD)
+    if old is not None:
+        adaptive.validate_record(old)
+        native.require(old["token"] == token(rid) and volumes.absent(old),
+                       "SQUASHFS_RECOVERY_REQUIRED")
+        (ledger/adaptive.RECORD).unlink()
+        _sync(ledger)
+
+
+def recover(root, state):
+    """Only invoked after existing unit stop/game-exit fence. Fail closed."""
+    from . import gaming_remote_direct as direct
+    owner = direct.Direct(state["boot"])
+    rid = state["reservation"]
+    if "squashfs_image" not in state:
+        native.require(absent_state(root, state), "SQUASHFS_RECOVERY_REQUIRED")
+        return
+    record = record_for(owner, state)
+    cache = owner.profile/CACHE
+    ledger = cache/".masqelec-reservation"
+    if os.path.lexists(cache):
+        _private_dir(cache)
+    if os.path.lexists(ledger):
+        _private_dir(ledger)
+        with q._lock("lock", fcntl.LOCK_EX | fcntl.LOCK_NB, ledger):
+            old = q.read_state(ledger, adaptive.RECORD)
+            if old is not None:
+                native.require(old == record, "SQUASHFS_RECOVERY_REQUIRED")
+                recover_volume(record, state["squashfs_verity"])
+                native.require(volumes.absent(record), "SQUASHFS_RECOVERY_REQUIRED")
+                (ledger/adaptive.RECORD).unlink()
+                _sync(ledger)
+            else:
+                native.require(volumes.absent(record) and not os.path.lexists(work(rid)),
+                               "SQUASHFS_RECOVERY_REQUIRED")
+    else:
+        native.require(volumes.absent(record) and not os.path.lexists(work(rid)), "SQUASHFS_RECOVERY_REQUIRED")
+    for name in ("squashfs-ready-"+rid, progress_name(rid)):
+        (root/name).unlink(missing_ok=True)
+    native.require(absent_state(root, state), "SQUASHFS_RECOVERY_REQUIRED")
+
+
+def recover_volume(record, verity):
+    """Exact table and path proof; never force close/detach or lazy unmount."""
+    adaptive.validate_record(record)
+    directory = Path(record["work"])
+    tree = directory/"hash.verity"
+    mount = directory/"mount"
+    mapper = Path("/dev/mapper")/record["mapper"]
+    if directory.exists():
+        _private_dir(directory)
+    if mapper.exists():
+        info = mapper.stat()
+        number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+        native.require(stat.S_ISBLK(info.st_mode) and volumes.readonly(number)
+                       and (Path("/sys/dev/block")/number/"dm/name").read_text().strip() == record["mapper"],
+                       "SQUASHFS_RECOVERY_REQUIRED")
+        dv.table_check(volumes.run("dmsetup", "table", "--showkeys", record["mapper"]),
+                       verity, record["image"], tree, volumes.backing, volumes.readonly)
+        rows = volumes.mount_rows()
+        matches = [a for a,b in rows if a[2] == number or a[4] == str(mount)]
+        if matches:
+            native.require(len(matches) == 1, "SQUASHFS_RECOVERY_REQUIRED")
+            volumes.require_mount(mount, number, rows=rows)
+            subprocess.run(["umount", str(mount)], check=True)
+        subprocess.run(["veritysetup", "close", record["mapper"]], check=True)
+    native.require(not any(a[4] == str(mount) or a[4].startswith(str(mount)+"/")
+                           for a,b in volumes.mount_rows()), "SQUASHFS_RECOVERY_REQUIRED")
+    for p in Path("/sys/block").glob("loop*/loop/backing_file"):
+        if p.read_text().rstrip("\n") == str(tree):
+            dev = Path("/dev")/p.parent.parent.name
+            info = dev.stat()
+            number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+            native.require(stat.S_ISBLK(info.st_mode) and volumes.readonly(number)
+                           and volumes.backing(number) == str(tree), "SQUASHFS_RECOVERY_REQUIRED")
+            subprocess.run(["losetup", "--detach", str(dev)], check=True)
+    native.require(volumes.absent(record), "SQUASHFS_RECOVERY_REQUIRED")
+    if mount.exists():
+        mount.rmdir()
+    tree.unlink(missing_ok=True)
+    if directory.exists():
+        directory.rmdir()

@@ -30,7 +30,7 @@ class Bound:
 
 
 def identity_bytes(request):
-    return native.canonical({k: request[k] for k in protocol.IDENTITY})
+    return native.canonical({k: request[k] for k in (*protocol.IDENTITY, "extensions")})
 
 
 def bind(request, selected, raw, public, *, target, pin):
@@ -51,13 +51,13 @@ def bind(request, selected, raw, public, *, target, pin):
 
 
 @contextmanager
-def admitted(bound, request, remote_root, cache_root, *, budget, floor, guard):
+def admitted(bound, request, remote_root, cache_root, *, budget, floor, guard, token=None):
     """Reuse the already authenticated envelope under the live owner fence."""
     bound.check(request)
     guard()
     with volumes.admitted_body(native.decode(bound.body), native.sha(bound.descriptor),
                                bound.target, remote_root, cache_root,
-                               budget=budget, floor=floor) as lease:
+                               budget=budget, floor=floor, token=token) as lease:
         guard()
         yield lease
 

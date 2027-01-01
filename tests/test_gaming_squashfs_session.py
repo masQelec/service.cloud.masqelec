@@ -44,6 +44,8 @@ class Session(TestCase):
     def test_signed_generation_and_session(self):
         bound = self.bind()
         bound.check(dict(self.request, operation="status"))
+        with self.assertRaisesRegex(ValueError, "SESSION_CHANGED"):
+            bound.check(dict(self.request, extensions=protocol.SQUASH_EXTENSIONS))
         for key in ("boot", "session", "reservation"):
             with self.assertRaisesRegex(ValueError, "SESSION_CHANGED"):
                 bound.check(dict(self.request, **{key: str(uuid4())}))

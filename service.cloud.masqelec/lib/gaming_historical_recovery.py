@@ -138,6 +138,8 @@ def reconcile(controller, request):
             from . import gaming_arcade_cache as arcade
             try:
                 arcade.historical_clear(controller)
+                from . import gaming_squashfs_runtime as squash
+                squash.historical_clear(controller, ids[1], stack)
             except (OSError, ValueError, TypeError, KeyError) as error:
                 raise Denied("TECHNICAL_RESOURCES_UNVERIFIED") from error
             try:
@@ -154,6 +156,8 @@ def reconcile(controller, request):
             try:
                 technical()
                 arcade.historical_clear(controller)
+                if not squash.kernel_identity_absent(ids[1]):
+                    raise Denied("PROJECTION_UNVERIFIED")
             except BlockingIOError:
                 raise
             except (OSError, ValueError, TypeError, KeyError) as error:

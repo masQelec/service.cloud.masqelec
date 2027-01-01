@@ -33,6 +33,7 @@ def require(ok, reason="NATIVE_RESERVATION_UNVERIFIED"):
 
 def same(state, request):
     return bool(state and state.get("native") and
+                protocol.squash(state) == protocol.squash(request) and
                 all(state.get(k) == request[k] for k in protocol.IDENTITY))
 
 
@@ -43,7 +44,7 @@ def selection(request, doc):
     require(doc["manifest"]["generation"] == request["generation"]
             and doc["manifest"]["library"] == request["library"], "NATIVE_SELECTION_UNVERIFIED")
     selected.check(request["native"])
-    require(max(x.get("bytes", 0) for x in selected.port["entries"]) <= tree.CACHE_MAX,
+    require(protocol.squash(request) or max(x.get("bytes", 0) for x in selected.port["entries"]) <= tree.CACHE_MAX,
             "NATIVE_CACHE_LIMIT")
     return selected
 
@@ -70,6 +71,9 @@ def descriptor_from_mountinfo(raw, root, source, identity):
 
 
 def descriptor(owner, state):
+    if protocol.squash(state):
+        from . import gaming_squashfs_runtime as sr
+        return sr.descriptor(owner, state)
     rid = state["reservation"]
     require(not owner.projector.faulted(rid), "NATIVE_PROJECTION_UNVERIFIED")
     _private_dir(owner.root)
@@ -80,7 +84,7 @@ def descriptor(owner, state):
 
 
 def response(state, result=None):
-    value = {"result": result or state["state"], "extensions": [protocol.EXTENSION],
+    value = {"result": result or state["state"], "extensions": protocol.extensions(state),
              **{k: state[k] for k in protocol.IDENTITY}}
     if value["result"] in ("PREPARED", "OFFERED", "RUNNING"):
         value.update(strategy="REMOTE_READ", bytes=state["bytes"], expires_at=state["expires_at"])
@@ -165,6 +169,8 @@ class NativeOwner:
     def terminal(self, state, result):
         # Caller holds mixed-work and admission, and has proved absence.
         record = response(state, result)
+        if protocol.squash(state) and state.get("native_failure"):
+            record["reason"] = state["native_failure"]
         q.write_state(self.root, "mixed-retired-" + state["reservation"], record)
         (self.root / mixed.GAME).unlink()
         return record
@@ -209,6 +215,10 @@ class NativeOwner:
                 state.update(state="PREPARING", projected=True, direct=True,
                              prepare_deadline=self.owner.clock() + PREPARE_TIMEOUT,
                              native_view_required=self.require_native_view)
+                if protocol.squash(request):
+                    from . import gaming_squashfs_runtime as sr
+                    state.update(native_transport=protocol.SQUASHFS,
+                                 prepare_deadline=self.owner.clock() + sr.PREPARE_TIMEOUT)
                 self.write(state)
             if self.worker is None:
                 # Synchronous path reserved for deterministic unit fixtures.
@@ -226,12 +236,12 @@ class NativeOwner:
                 finally:
                     fence.close()
                 raise
-            return response(state)
+            return self.reply(state)
 
     def _background(self, request, pin, stopping):
         try:
             self._finish(request, pin, stopping)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError, subprocess.SubprocessError):
             # Durable state is the truth. No unhandled worker exception or
             # synthetic terminal ACK; status/reconcile observes the journal.
             return
@@ -248,6 +258,16 @@ class NativeOwner:
             self._preparing(request, stopping)
             require(self.owner.projector.absent(rid), "NATIVE_RECOVERY_PENDING")
             selected = self.select(request, self.document())
+            if protocol.squash(request):
+                from . import gaming_squashfs_runtime as sr
+                bound = sr.bind(self.owner, request, selected)
+                body = native.decode(bound.body)
+                extra = {"squashfs_digest": native.sha(bound.descriptor),
+                         "squashfs_image": body["image"]["path"],
+                         "squashfs_size": body["image"]["bytes"],
+                         "squashfs_verity": body["verity"]}
+            else:
+                extra = {}
             require(self.owner.online(self.root)["route"] == "AVAILABLE", "OFFLINE")
             receipt = self.owner.receipts()
             with self._admission_wait():
@@ -255,11 +275,20 @@ class NativeOwner:
                 require(self.authorize(request) == pin)
                 require(q.download_launch_ready(self.root, self.owner.boot, request["session"]),
                         "DOWNLOAD_PAUSE_REQUIRED")
-                state.update(receipt=receipt, bytes=selected.port["data_bytes"], native_start_attempted=True)
+                state.update(receipt=receipt, bytes=selected.port["data_bytes"], native_start_attempted=True, **extra)
                 self.write(state)
             attempted = True
             self._preparing(request, stopping)
-            self.owner.projector.start(rid)
+            if protocol.squash(request):
+                def cancelled():
+                    try:
+                        self._preparing(request, stopping)
+                        return False
+                    except ValueError:
+                        return True
+                self.owner.projector.start(rid, cancelled=cancelled)
+            else:
+                self.owner.projector.start(rid)
             proof = self.descriptor(self.owner, state)
             with self._admission_wait():
                 current = self._preparing(request, stopping)
@@ -269,11 +298,14 @@ class NativeOwner:
                 state.update(state="PREPARED", expires_at=self.owner.clock() + LEASE,
                              native_projection=proof)
                 self.write(state)
-                return response(state)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return self.reply(state)
+        except (OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError, subprocess.SubprocessError) as error:
             with self._admission_wait():
                 state = self.state()
                 require(same(state, request))
+                if protocol.squash(state):
+                    from . import gaming_squashfs_runtime as sr
+                    state["native_failure"] = sr.failure(error)
                 state["native_revoked"] = True
                 self.write(state)
             # Never stop a projection whose absence was not proved before
@@ -287,13 +319,20 @@ class NativeOwner:
                 self.terminal(state, "CANCELLED")
             raise
 
+    def reply(self, state, result=None):
+        value = response(state, result)
+        if protocol.squash(state):
+            from . import gaming_squashfs_runtime as sr
+            value["progress"] = sr.progress(self.root, state)
+        return value
+
     def status(self, state):
         require(not state.get("native_revoked"), "NATIVE_RECOVERY_PENDING")
         if state["state"] in ("PREPARED", "OFFERED", "RUNNING"):
             require(self.descriptor(self.owner, state) == state["native_projection"],
                     "NATIVE_PROJECTION_UNVERIFIED")
             require(self.owner.clock() < state["expires_at"], "NATIVE_RESERVATION_UNVERIFIED")
-        return response(state)
+        return self.reply(state)
 
     def control(self, request):
         op, rid = request["operation"], request["reservation"]
@@ -307,11 +346,11 @@ class NativeOwner:
                         pending["native_revoked"] = True
                         self.write(pending)
                     if not pending.get("native_revoked"):
-                        return response(pending)
+                        return self.reply(pending)
                     # If the shared lane is active, only its owner may retire.
                     # If it died, fall through on cancel to reconciled cleanup.
                     if op == "status" or (self.worker is not None and self.worker.busy()):
-                        return {**response(pending, "BLOCKED"), "reason":"NATIVE_RECOVERY_PENDING"}
+                        return {**self.reply(pending, "BLOCKED"), "reason":"NATIVE_RECOVERY_PENDING"}
         with self.lock("mixed-work"):
             with self.lock("admission"):
                 self.authorize(request, recovery=op == "reconcile", expired=op != "handoff")
@@ -353,7 +392,7 @@ class NativeOwner:
                         state.update(state="RUNNING", invocation=observed[1], native_attachment=attached)
                     state["expires_at"] = self.owner.clock() + LEASE
                     self.write(state)
-                    return response(state)
+                    return self.reply(state)
                 if op == "release":
                     require(phase == "RUNNING" and observed[0] == "EXITED"
                             and observed[1] in ("", state["invocation"]), "GAME_EXIT_UNVERIFIED")
@@ -400,6 +439,9 @@ def guard(owner, state, *, read=False):
 
 
 def serve(owner, state, ready, document):
+    if protocol.squash(state):
+        from . import gaming_squashfs_runtime as sr
+        return sr.serve(owner, state, ready, document)
     from .gaming_projection import Projection, hold_projected
     import trio
 

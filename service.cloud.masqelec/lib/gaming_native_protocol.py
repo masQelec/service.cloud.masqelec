@@ -5,6 +5,17 @@ from . import gaming, gaming_navigation as nav, gaming_native_navigation as nn
 
 VERSION = "gaming-mixed/1"
 EXTENSION = "native-tree/1"
+SQUASHFS = "native-squashfs/1"
+SQUASH_EXTENSIONS = [EXTENSION, SQUASHFS]
+
+def recognized(request):
+    return isinstance(request, dict) and request.get("extensions") in ([EXTENSION], SQUASH_EXTENSIONS)
+
+def squash(request):
+    return request.get("extensions") == SQUASH_EXTENSIONS or request.get("native_transport") == SQUASHFS
+
+def extensions(state):
+    return list(SQUASH_EXTENSIONS) if squash(state) else [EXTENSION]
 OPERATIONS = frozenset({"prepare", "status", "handoff", "attach", "cancel", "release", "reconcile"})
 IDENTITY = ("boot", "session", "library", "generation", "system", "game", "reservation", "native")
 FIELDS = frozenset({"port_id", "variant", "resource_revision", "manifest_digest"})
@@ -15,7 +26,7 @@ VARIANT = re.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 def validate(request):
     if (not isinstance(request, dict) or request.get("version") != VERSION
-            or request.get("extensions") != [EXTENSION]):
+            or not recognized(request)):
         raise ValueError("NATIVE_PROTOCOL_INVALID")
     common = {"version", "operation", "extensions"}
     if request.get("operation") == "capabilities" and set(request) == common:
@@ -59,7 +70,7 @@ def echo(request):
     if request["operation"] == "capabilities":
         return {}
     keys = ("boot", "session") if request["operation"] == "view" else IDENTITY
-    return {"extensions": [EXTENSION], **{k: request[k] for k in keys}}
+    return {"extensions": extensions(request), **{k: request[k] for k in keys}}
 
 
 def candidate_handler(factory, legacy):
@@ -72,7 +83,7 @@ def candidate_handler(factory, legacy):
     from . import native_port_manifest as native
 
     def handle(request):
-        if request.get("extensions") != [EXTENSION]:
+        if not recognized(request):
             return legacy(request)
         try:
             validate(request)
@@ -93,6 +104,9 @@ def candidate_handler(factory, legacy):
                          "native_limits": {"entries": 10000, "manifest_bytes": native.LIMIT,
                                            "max_file_bytes": 2**34, "integrity": ["FILE_SHA256"],
                                            "readonly": True, "cache_bytes": tree.CACHE_MAX}}
+                if squash(request):
+                    from . import gaming_squashfs_runtime as sr
+                    value.update(extensions=extensions(request), native_limits=sr.limits())
             elif request["boot"] != controller.owner.boot:
                 raise mixed.Denied("BOOT_MISMATCH")
             elif op == "view":
