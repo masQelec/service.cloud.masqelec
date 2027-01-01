@@ -84,10 +84,14 @@ def label(text="",css=None):
     if css: w.add_css_class(css)
     return w
 
+def themed_image(icon):
+    from gaming_manager_appearance import icon_names
+    return Gtk.Image.new_from_gicon(Gio.ThemedIcon.new_from_names(icon_names(icon)))
+
 def button(text, cb, icon=None, accent=False):
     w=Gtk.Button()
     if icon:
-        b=box(False,7); b.append(Gtk.Image.new_from_icon_name(icon)); b.append(label(text)); w.set_child(b)
+        b=box(False,7); b.append(themed_image(icon)); b.append(label(text)); w.set_child(b)
     else: w.set_label(text)
     if accent: w.add_css_class("suggested-action")
     w.connect("clicked",lambda *_: cb())
@@ -164,12 +168,14 @@ class App:
             ("import","Importar","folder-download-symbolic"),("catalog","Catálogo","document-send-symbolic"),
             ("tasks","Tareas","view-list-symbolic"),("settings","Configuración","preferences-system-symbolic")]:
             row=Gtk.ListBoxRow(); row.page=name; line=margin(box(False,12),11)
-            line.append(Gtk.Image.new_from_icon_name(icon)); line.append(label(title)); row.set_child(line); self.nav.append(row)
+            line.append(themed_image(icon)); line.append(label(title)); row.set_child(line); self.nav.append(row)
             page=margin(box(),24); self.pages[name]=page; self.stack.add_named(page,name)
         self.nav.connect("row-selected",lambda _l,r:self.stack.set_visible_child_name(r.page) if r else None)
         body.append(side); body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)); body.append(self.stack)
         self.footer=margin(label("Verificando biblioteca…","dim-label"),8); outer.append(self.footer)
         self.build_library(); self.build_ports(); self.build_import(); self.build_catalog(); self.build_tasks(); self.build_settings()
+        from gaming_manager_appearance import DesktopAppearance
+        self.appearance=DesktopAppearance(Gtk,Adw,Gio,GLib,self.root.get_display(),self.appearance_updated)
         self.nav.select_row(self.nav.get_row_at_index(0))
         self.load_library(); self.refresh_jobs()
         self.timer=GLib.timeout_add(350,self.poll)
@@ -214,7 +220,7 @@ class App:
         self.query=Gtk.SearchEntry(); self.query.set_property("placeholder-text","Buscar juegos…"); self.query.set_hexpand(True); filters.append(self.query)
         self.platform=Gtk.DropDown.new_from_strings(["Todas las plataformas"]); filters.append(self.platform)
         self.status_filter=Gtk.DropDown.new_from_strings(["Todos los estados",*STATUS.values()]); filters.append(self.status_filter)
-        self.list_mode=Gtk.ToggleButton(icon_name="view-list-symbolic",tooltip_text="Alternar lista y cuadrícula"); self.list_mode.set_active(True); filters.append(self.list_mode)
+        self.list_mode=Gtk.ToggleButton(tooltip_text="Alternar lista y cuadrícula"); self.list_mode.set_child(themed_image("view-list-symbolic")); self.list_mode.set_active(True); filters.append(self.list_mode)
         self.missing=Gtk.CheckButton(label="Sin imágenes"); filters.append(self.missing)
         for w,signal in ((self.query,"search-changed"),(self.platform,"notify::selected"),(self.status_filter,"notify::selected"),(self.missing,"toggled"),(self.list_mode,"toggled")):
             w.connect(signal,lambda *_:self.filter())
@@ -257,7 +263,7 @@ class App:
             ("Ports",counts["NATIVE"],"applications-games-symbolic","accent"),
             ("Otros",len(self.library.games)-counts["READY"]-counts["INCOMPLETE"]-counts["NATIVE"],"view-list-symbolic","dim-label")):
             card=box(False,10); card.add_css_class("card"); card.set_hexpand(True)
-            image=Gtk.Image.new_from_icon_name(icon);image.set_pixel_size(28);image.add_css_class(style);card.append(margin(image,10))
+            image=themed_image(icon);image.set_pixel_size(28);image.add_css_class(style);card.append(margin(image,10))
             stats=margin(box(spacing=3),10);stats.append(label(f"{n:,}".replace(",","."),"title-2"));stats.append(label(title,"dim-label"));card.append(stats);self.metrics.append(card)
         self.signature_dirty=True; self.signed=None; self.remote_verified=None
         self.summary.set_text(f'Revisión {self.library.manifest["revision"]} · '+("Candidato local" if self.library.stage else "Base Git autenticada"))
@@ -295,9 +301,12 @@ class App:
         self.page_label.set_text(f"{len(self.ids)} juegos · {self.page+1}/{max(1,(len(self.ids)+PAGE-1)//PAGE)}")
         for gid in page_ids:
             row=self.library.games[gid]; card=box(not list_mode,6); card.set_size_request(140 if not list_mode else 300,-1)
-            pic=self.picture(48 if list_mode else 136,48 if list_mode else 165); card.append(pic)
-            if "cover" in row["images"]: self.queue_image(pic,gid,size=(140,180))
-            else: pic.set_paintable(Gtk.IconTheme.get_for_display(self.root.get_display()).lookup_icon("applications-games-symbolic",None,48,1,Gtk.TextDirection.NONE,Gtk.IconLookupFlags(0)))
+            if "cover" in row["images"]:
+                pic=self.picture(48 if list_mode else 136,48 if list_mode else 165);card.append(pic)
+                self.queue_image(pic,gid,size=(140,180))
+            else:
+                pic=themed_image("applications-games-symbolic");pic.set_pixel_size(48)
+                pic.set_size_request(48 if list_mode else 136,48 if list_mode else 165);card.append(pic)
             info=box(spacing=3); info.append(label(row["title"],"heading")); info.append(label(platform_name(row["platform"])+" · "+STATUS[self.library.state(gid)],"dim-label")); card.append(info)
             b=Gtk.Button(child=margin(card,8)); b.add_css_class("card"); b.connect("clicked",lambda _b,g=gid:self.select_game(g)); self.cards.append(b);self.card_buttons[gid]=b
             if gid==self.selected:b.add_css_class("suggested-action")
@@ -318,7 +327,7 @@ class App:
         visuals=box(spacing=8); content.append(visuals); pic=self.picture(160,220); visuals.append(pic)
         media=box(False,4); visuals.append(media)
         for role,title,icon in (("cover","Carátula","image-x-generic-symbolic"),("logo","Logo","applications-games-symbolic"),("screenshot","Captura","camera-photo-symbolic")):
-            b=Gtk.Button(icon_name=icon,tooltip_text=title);b.connect("clicked",lambda _b,r=role:self.queue_image(pic,gid,r,(350,240)));media.append(b)
+            b=Gtk.Button(tooltip_text=title);b.set_child(themed_image(icon));b.connect("clicked",lambda _b,r=role:self.queue_image(pic,gid,r,(350,240)));media.append(b)
         self.queue_image(pic,gid,size=(350,240))
         metadata=box(spacing=8);metadata.set_hexpand(True);content.append(metadata)
         for k in LABELS:
@@ -366,7 +375,7 @@ class App:
         clear(self.port_list)
         for gid in self.library.select(state="NATIVE"):
             row=Adw.ActionRow(title=self.library.games[gid]["title"],subtitle=gid,use_markup=False)
-            row.gid=gid; row.add_prefix(Gtk.Image.new_from_icon_name("applications-games-symbolic")); self.port_list.append(row)
+            row.gid=gid; row.add_prefix(themed_image("applications-games-symbolic")); self.port_list.append(row)
         if self.port_list.get_first_child(): self.port_list.select_row(self.port_list.get_first_child())
         else: self.port_details(None)
     def select_port(self,gid):
@@ -716,9 +725,21 @@ class App:
             else:
                 self.port_panel.append(label("DM-Verity: "+result["integrity"]["verity_verify"]))
             exp=Gtk.Expander(label="Informe detallado");tv=textview(json.dumps(result,indent=2,ensure_ascii=False));sc=scroll(tv);sc.set_min_content_height(180);exp.set_child(sc);self.port_panel.append(exp)
+    def appearance_updated(self,status):
+        messages={"NATIVE_LIBADWAITA":"Estilo nativo libadwaita",
+                  "HIGH_CONTRAST_NATIVE":"Alto contraste nativo",
+                  "GTK4_CSS_LOADED":"CSS GTK4 cargado (compatibilidad visual no garantizada)",
+                  "GTK4_CSS_NOT_FOUND":"Sin CSS GTK4 compatible · estilo nativo",
+                  "GTK4_CSS_REJECTED":"CSS no compatible · estilo nativo"}
+        selected=status["selected_gtk_theme"] or "Sistema"
+        icons=status["effective_icon_theme"] or "Sistema"
+        self.appearance_status.set_text(f'Tema: {selected} · {messages[status["appearance"]]}\nIconos: {icons} · '+("Oscuro" if status["dark"] else "Claro")+f' · Acento: {status["accent"]}')
+
     def build_settings(self):
         p=self.pages["settings"]; self.title(p,"Configuración","Preferencias locales · las claves privadas nunca se muestran")
         content=box(); p.append(scroll(content))
+        content.append(label("Apariencia del sistema","title-3"))
+        self.appearance_status=label("Detectando tema e iconos…","dim-label");content.append(self.appearance_status)
         self.key_dir=self.input_row(content,"Directorio de firma",self.preferences["key_directory"],True)
         self.batch_root=self.input_row(content,"Lotes editoriales adicionales",self.preferences["batch_root"],True)
         self.link=self.input_row(content,"Referencia de red (Mbps)",self.preferences["reference_link_bps"]/1000000)
@@ -806,7 +827,7 @@ class App:
         return True
     def close(self,*_):
         if self.editor_windows:return True
-        self.closed=True;GLib.source_remove(self.timer);self.jobs.close();self.pool.shutdown(wait=False,cancel_futures=True);self.images.shutdown(wait=False,cancel_futures=True)
+        self.closed=True;self.appearance.close();GLib.source_remove(self.timer);self.jobs.close();self.pool.shutdown(wait=False,cancel_futures=True);self.images.shutdown(wait=False,cancel_futures=True)
         return False
 
 def main():
@@ -836,6 +857,8 @@ def main():
                         ui.navigate("library")
                         assert workspace.read(ui.jobs.state)==ui.workspace
                     except Exception:ok=False
+                if ok:
+                    print("GM_R11_APPEARANCE="+json.dumps(ui.appearance.status,ensure_ascii=False,sort_keys=True),flush=True)
                 print("GM_R11_GUI_SMOKE="+("PASS" if ok else "FAIL"),flush=True)
                 app.smoke_ok=ok;ui.root.close();app.quit();return False
             GLib.timeout_add(200,smoke)
