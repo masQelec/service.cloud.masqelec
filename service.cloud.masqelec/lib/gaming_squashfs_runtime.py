@@ -19,6 +19,7 @@ from . import gaming, gaming_native_protocol as protocol, quiesce as q
 from . import gaming_squashfs_session as session, gaming_squashfs_volume as volumes
 from . import gaming_squashfs_manifest as sq, gaming_squashfs_adaptive as adaptive
 from . import gaming_squashfs_verity as dv, native_port_manifest as native
+from . import gaming_runtime_evidence as evidence
 from .rclone_two_mount_journal import _private_dir, _sync
 
 PILOT = "native-squashfs-pilot-v1"
@@ -377,6 +378,8 @@ def serve(owner, state, ready, document):
     rid = state["reservation"]
     request = request_for(state)
     stopping = False
+    telemetry = None
+    outcome = "PREPARATION_FAILED"
     def stop(*_):
         nonlocal stopping
         stopping = True
@@ -423,6 +426,9 @@ def serve(owner, state, ready, document):
             def cached():
                 return full_vfs_hint(cache, slot.CRYPT, relative, size, remote_mtime)
             warm = cached()
+            telemetry = evidence.start(owner, state, admission.body, selected.port, TARGET, warm)
+            if telemetry:
+                telemetry.event("phase", phase="PRELOADING")
             first, _ = dv.plan(size, config)
             required = sum(min(sq.BLOCK, size-i*sq.BLOCK) for i in first)
             report = Progress(owner, state, size, required)
@@ -437,7 +443,8 @@ def serve(owner, state, ready, document):
                 done, remaining = volumes.preload(leased, size, config, cancelled=lambda: stopping,
                                                  guard=preload_guard,
                                                  progress=lambda n: report.publish(bytes_verified=n),
-                                             batch_blocks=2 if warm else 1)
+                                             batch_blocks=2 if warm else 1,
+                                             telemetry=telemetry)
                 info = os.fstat(leased.fd)
                 number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
                 proof = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(),
@@ -452,6 +459,9 @@ def serve(owner, state, ready, document):
                 report.publish(force=True, phase="READY", bytes_verified=done)
                 guard()
                 ready()
+                if telemetry:
+                    telemetry.event("phase", phase="READY")
+                outcome = "STOPPED"
                 # PREPARED/OFFERED do not permit speculative read; RUNNING only.
                 # A warm complete VFS range does not require speculative I/O.
                 # Monitor the hint every second; invalidation resumes normally.
@@ -471,43 +481,74 @@ def serve(owner, state, ready, document):
                         guard()
                         leased.guard()
                         current = q.read_state(owner.root, gaming.MIXED_GAME)
+                        if telemetry:
+                            telemetry.change("session_state", state=current["state"])
                         if current["state"] != "RUNNING":
                             time.sleep(.25)
                             continue
                         if remaining and config["background_bytes_s"]:
                             if warm and cached():
+                                if telemetry:
+                                    telemetry.change("scheduler_state", reason="FULL_VFS_HINT", logical_rate_bytes_s=0)
                                 report.publish(phase="PAUSED", background_rate=0)
                                 time.sleep(1)
                                 continue
+                            if warm and telemetry:
+                                telemetry.event("cache_hint", full_vfs=False)
                             warm = False
                             base, count = done, 0
                             def on_progress(n):
                                 nonlocal count
                                 count += 1
                                 report.publish(bytes_verified=base+n)
+                            observation = {}
+                            def observe():
+                                result = activity.observe(admission.receipt[1], config)
+                                if telemetry:
+                                    observation.update(result)
+                                return result
+                            def on_state(rate, reason):
+                                if telemetry:
+                                    telemetry.change("scheduler_state", reason=reason, logical_rate_bytes_s=rate,
+                                                     media_idle=observation.get("media_idle"),
+                                                     foreground_busy=observation.get("foreground_busy"),
+                                                     cpu_pct=observation.get("cpu"),
+                                                     iowait_pct=observation.get("iowait"))
+                                report.publish(force=True, phase=reason, background_rate=rate)
                             more, complete = adaptive.background(
-                                size, remaining, leased.read, cap=adaptive.background_cap(config),
-                                observe=lambda: activity.observe(admission.receipt[1], config),
+                                size, remaining,
+                                telemetry.reader(leased.read, "BACKGROUND") if telemetry else leased.read,
+                                cap=adaptive.background_cap(config),
+                                observe=observe,
                                 guard=full_guard, pacing_guard=pacing_guard,
                                 cancelled=lambda: stopping, progress=on_progress,
-                                on_state=lambda rate, reason: report.publish(force=True,
-                                    phase=reason, background_rate=rate))
+                                on_state=on_state)
                             done += more
                             remaining = remaining[count:]
                             report.publish(force=True, bytes_verified=done, background_rate=0,
                                            phase="COMPLETE" if not remaining else "PAUSED")
                         else:
+                            if telemetry:
+                                telemetry.change("scheduler_state", reason="COMPLETE" if not remaining else "NO_BACKGROUND",
+                                                 logical_rate_bytes_s=0)
                             report.publish(phase="COMPLETE" if not remaining else "READY",
                                            background_rate=0)
                             time.sleep(1)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+                    outcome = "RUNTIME_FAULT"
                     # Fault blocks handoff/status. Do not tear down underneath
                     # an attached game; existing owner must prove game exit.
                     q.write_state(owner.root, "projection-fault-"+rid,
                                   {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT"})
                     while not stopping:
                         time.sleep(.25)
+    except BaseException:
+        if outcome != "PREPARATION_FAILED":
+            outcome = "SESSION_OR_CLEANUP_FAILED"
+        raise
     finally:
+        if telemetry:
+            telemetry.finish(owner.root, outcome)
         for sig, old in previous.items():
             signal.signal(sig, old)
 

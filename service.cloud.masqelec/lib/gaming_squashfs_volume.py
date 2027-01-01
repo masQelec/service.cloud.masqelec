@@ -33,7 +33,7 @@ class Volume:
 
 
 def preload(leased, size, config, *, cancelled=lambda: False,
-            guard=lambda: None, progress=lambda n: None, batch_blocks=1):
+            guard=lambda: None, progress=lambda n: None, batch_blocks=1, telemetry=None):
     """Shared verified preload. Session guard and volume guard both apply."""
     initial, remaining = dv.plan(size, config)
 
@@ -42,7 +42,8 @@ def preload(leased, size, config, *, cancelled=lambda: False,
         leased.guard()
 
     check()
-    done, complete = dv.prefetch(size, initial, leased.read,
+    done, complete = dv.prefetch(size, initial,
+                                 telemetry.reader(leased.read, "INITIAL") if telemetry else leased.read,
                                  cancelled=cancelled, guard=check,
                                  progress=progress, batch_blocks=batch_blocks)
     native.require(complete, "SQUASHFS_CANCELLED")

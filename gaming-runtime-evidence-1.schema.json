@@ -1,0 +1,648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gaming-runtime-evidence/1 (R01-O12-B provisional partial capture)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "producer",
+    "role",
+    "status",
+    "validated",
+    "identity",
+    "configuration",
+    "hardware",
+    "network_hint",
+    "network_end_hint",
+    "initial_full_vfs_hint",
+    "coverage",
+    "measurements",
+    "events",
+    "dropped_events",
+    "instrumentation_error",
+    "duration_ns",
+    "outcome"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gaming-runtime-evidence/1"
+    },
+    "producer": {
+      "const": "R01-O12-B"
+    },
+    "role": {
+      "const": "MASTER"
+    },
+    "status": {
+      "const": "PARTIAL"
+    },
+    "validated": {
+      "const": false
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation",
+        "boot",
+        "generation",
+        "descriptor_sha256",
+        "game_id",
+        "manifest_digest",
+        "variant",
+        "port_digest",
+        "port_id",
+        "resource_revision",
+        "profile_revision",
+        "image_sha256",
+        "image_bytes",
+        "block_bytes",
+        "verity_root_hash",
+        "target",
+        "engine"
+      ],
+      "properties": {
+        "reservation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "boot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "generation": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "descriptor_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "game_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "manifest_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "variant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "port_digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "port_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "resource_revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "profile_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "image_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "image_bytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "maximum": 68719476736
+        },
+        "block_bytes": {
+          "const": 4194304
+        },
+        "verity_root_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "target": {
+          "enum": [
+            "Amlogic-ng.arm",
+            "Amlogic-ne.aarch64"
+          ]
+        },
+        "engine": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "abi",
+            "adapter",
+            "sha256"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "abi": {
+              "const": "aarch64"
+            },
+            "adapter": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "strategy",
+        "reference_link_bps",
+        "preload_bytes",
+        "signed_background_bytes_s",
+        "effective_background_cap_bytes_s",
+        "adaptive"
+      ],
+      "properties": {
+        "strategy": {
+          "enum": [
+            "PRELOAD_FULL",
+            "PRELOAD_PROGRESSIVE",
+            "STREAM_CACHED"
+          ]
+        },
+        "reference_link_bps": {
+          "const": 100000000
+        },
+        "preload_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 68719476736
+        },
+        "signed_background_bytes_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "effective_background_cap_bytes_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "adaptive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "kernel",
+        "machine"
+      ],
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kernel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "machine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "network_hint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_route_kind",
+        "link_speed_bps"
+      ],
+      "properties": {
+        "default_route_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "ETHERNET",
+                "WIFI"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link_speed_bps": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "network_end_hint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default_route_kind",
+        "link_speed_bps"
+      ],
+      "properties": {
+        "default_route_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "ETHERNET",
+                "WIFI"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link_speed_bps": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "initial_full_vfs_hint": {
+      "type": "boolean"
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scheduler_reads",
+        "foreground_reads",
+        "cache_hits_misses",
+        "remote_transfer_bytes",
+        "foreground_waits",
+        "game_exit_proof"
+      ],
+      "properties": {
+        "scheduler_reads": {
+          "const": true
+        },
+        "foreground_reads": {
+          "const": false
+        },
+        "cache_hits_misses": {
+          "const": false
+        },
+        "remote_transfer_bytes": {
+          "const": false
+        },
+        "foreground_waits": {
+          "const": false
+        },
+        "game_exit_proof": {
+          "const": false
+        }
+      }
+    },
+    "measurements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "foreground_reads",
+        "cache_hit_count",
+        "cache_miss_count",
+        "remote_transfer_bytes",
+        "foreground_wait_ns"
+      ],
+      "properties": {
+        "foreground_reads": {
+          "type": "null"
+        },
+        "cache_hit_count": {
+          "type": "null"
+        },
+        "cache_miss_count": {
+          "type": "null"
+        },
+        "remote_transfer_bytes": {
+          "type": "null"
+        },
+        "foreground_wait_ns": {
+          "type": "null"
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seq",
+              "t_ns",
+              "kind",
+              "phase"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              },
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "const": "phase"
+              },
+              "phase": {
+                "enum": [
+                  "PRELOADING",
+                  "READY"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seq",
+              "t_ns",
+              "kind",
+              "state"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              },
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "const": "session_state"
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seq",
+              "t_ns",
+              "kind",
+              "full_vfs"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              },
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "const": "cache_hint"
+              },
+              "full_vfs": {
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seq",
+              "t_ns",
+              "kind",
+              "source",
+              "offset_bytes",
+              "requested_bytes",
+              "returned_bytes",
+              "duration_ns",
+              "result"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              },
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "const": "scheduler_read"
+              },
+              "source": {
+                "enum": [
+                  "INITIAL",
+                  "BACKGROUND"
+                ]
+              },
+              "offset_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "requested_bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8388608
+              },
+              "returned_bytes": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 8388608
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "duration_ns": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "result": {
+                "enum": [
+                  "OK",
+                  "FAILED"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seq",
+              "t_ns",
+              "kind",
+              "reason",
+              "logical_rate_bytes_s"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              },
+              "t_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kind": {
+                "const": "scheduler_state"
+              },
+              "reason": {
+                "enum": [
+                  "FULL_VFS_HINT",
+                  "MEDIA",
+                  "FOREGROUND",
+                  "PRESSURE_UNKNOWN",
+                  "PRESSURE",
+                  "THROTTLED",
+                  "RUNNING",
+                  "COMPLETE",
+                  "NO_BACKGROUND"
+                ]
+              },
+              "logical_rate_bytes_s": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 67108864
+              },
+              "media_idle": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "foreground_busy": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cpu_pct": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "iowait_pct": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "dropped_events": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "instrumentation_error": {
+      "type": "boolean"
+    },
+    "duration_ns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "outcome": {
+      "enum": [
+        "PREPARATION_FAILED",
+        "STOPPED",
+        "RUNTIME_FAULT",
+        "SESSION_OR_CLEANUP_FAILED"
+      ]
+    }
+  }
+}
