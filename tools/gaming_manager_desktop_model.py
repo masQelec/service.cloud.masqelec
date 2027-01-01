@@ -35,6 +35,10 @@ TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "seal": "Firmar candidato local", "scrape": "Scraping de novedades",
          "scrape-one": "Scraping individual", "scrape-repair": "Completar fichas (multiproveedor)", "withdraw-plan": "Plan de retirada",
          "native-draft": "Preparar port nativo SMG", "native-seal": "Firmar catálogo nativo local", "native-release": "Preparar catálogo firmado con SMG", "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
+PORT_TASKS = {"port-profile", "port-evidence-cycle", "port-galaxy-check"}
+TASKS.update({"port-profile":"Perfil automático de port",
+              "port-evidence-cycle":"Importar evidencias y optimizar perfil",
+              "port-galaxy-check":"Comprobar Galaxy sin reconstruir"})
 TERMINAL = {"DONE", "FAILED", "CANCELLED", "INTERRUPTED"}
 PLAN_STATES = {"NEW", "IDENTICAL", "CONFLICT", "REVIEW_DEPENDENCIES", "REVIEW_FORMAT"}
 
@@ -243,6 +247,12 @@ def command(action, fields, output, *, executable=sys.executable):
                 if not re.fullmatch(r"gc-[a-f0-9]{32}", gid):
                     fail("INVALID_GAME_SELECTION")
                 cmd.extend(["--game", gid])
+    elif action in PORT_TASKS:
+        cmd[1] = str(Path(__file__).with_name("gaming_manager_port_tasks.py"))
+        for key in ("state","request","request-sha256"):
+            option(key)
+        if not c.SHA.fullmatch(cmd[-1]):
+            fail("PORT_REQUEST_SHA")
     elif action == "native-draft":
         cmd[1] = str(Path(__file__).with_name("gaming_native_prepare.py"))
         option("inventory")
@@ -399,8 +409,22 @@ class Jobs:
         root = self.state / jid
         from gaming_manager_workspace import check_submission
         workspace = check_submission(self.state, action, fields)
-        cmd = command(action, fields, root / "result")
-        private_dir(root)
+        if action in PORT_TASKS:
+            from gaming_manager_port_tasks import validate_request, MAX_REQUEST
+            if set(fields)!={"request"}:
+                fail("PORT_REQUEST_FIELDS")
+            from lib.native_port_manifest import canonical
+            raw=canonical(validate_request(action,fields["request"]))
+            if len(raw)>MAX_REQUEST:
+                fail("PORT_REQUEST_SIZE")
+            snapshot=root/"port-request.json"
+            cmd=command(action,{"state":self.state,"request":snapshot,
+                                "request-sha256":c.digest(raw)},root/"result")
+            private_dir(root)
+            _replace_private(snapshot,raw)
+        else:
+            cmd = command(action, fields, root / "result")
+            private_dir(root)
         if action in {"native-draft","native-seal","native-release"}:
             from native_port_manifest import inventory
             index=next(i for i,v in enumerate(cmd) if v.startswith("--inventory="))
@@ -489,11 +513,19 @@ class Jobs:
                                "import":"gaming_manager_operations.py","edit":"gaming_manager_operations.py",
                                "seal":"gaming_manager_operations.py","scrape":"gaming_manager_operations.py",
                                "scrape-one":"gaming_manager_operations.py","scrape-repair":"gaming_manager_operations.py","withdraw-plan":"gaming_manager_operations.py"}
-                        script=str(Path(__file__).with_name(names.get(item["action"],"gaming_manager.py")))
+                        script=str(Path(__file__).with_name("gaming_manager_port_tasks.py" if item["action"] in PORT_TASKS
+                                                            else names.get(item["action"],"gaming_manager.py")))
                         if (not isinstance(cmd,list) or len(cmd)<3 or cmd[:2]!=[sys.executable,script]
                                 or not all(isinstance(s,str) for s in cmd)
                                 or cmd[-1]!="--output="+str(path/"result")):
                             fail("QUEUE_COMMAND_INVALID")
+                        if item["action"] in PORT_TASKS:
+                            expected=command(item["action"],{"state":self.state,
+                               "request":path/"port-request.json",
+                               "request-sha256":c.digest(read_handoff(path,"port-request.json",16384))},
+                               path/"result")
+                            if cmd!=expected:
+                                fail("QUEUE_COMMAND_INVALID")
                         if item["action"]=="native-draft" and cmd[2:]!=[
                                 "--inventory="+str(path/"native-inventory.json"),
                                 "--output="+str(path/"result")]:

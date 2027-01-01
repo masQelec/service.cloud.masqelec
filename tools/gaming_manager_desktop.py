@@ -19,7 +19,7 @@ from gaming_manager_ui import (parse_editor_fields, gnome_dark, palette, native_
 import gaming_manager_workspace as workspace
 from tkinter import ttk, messagebox
 
-from gaming_manager_desktop_model import (Library, Jobs, STATUS, TASKS, batch_dirs,
+from gaming_manager_desktop_model import (Library, Jobs, STATUS, TASKS, PORT_TASKS, batch_dirs,
                                           import_review)
 
 BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT = palette(False)
@@ -504,10 +504,77 @@ class App:
         self.native_info=tk.StringVar(value="Pendiente de validar biblioteca")
         ttk.Label(frame,text="Super Mario Galaxy",font=("Sans",18,"bold")).pack(anchor="w",pady=(12,8))
         ttk.Label(frame,text="RMGE01 · ARM64 · NG acreditado desde USB · 3,39 GB de datos").pack(anchor="w")
-        ttk.Label(frame,textvariable=self.native_info,wraplength=680).pack(anchor="w",pady=16)
-        ttk.Button(frame,text="Preparar catálogo firmado (local)…",command=self.native_release).pack(anchor="w",pady=4)
-        ttk.Button(frame,text="Preparar manifiesto sin firma…",command=self.native_draft).pack(anchor="w",pady=4)
+        ttk.Label(frame,textvariable=self.native_info,wraplength=540 if self.compact else 680).pack(anchor="w",pady=8)
+        native_actions=ttk.Frame(frame)
+        native_actions.pack(anchor="w",fill="x")
+        ttk.Button(native_actions,text="Preparar catálogo firmado (local)…",command=self.native_release).pack(side="left",pady=4)
+        ttk.Button(native_actions,text="Manifiesto sin firma…",command=self.native_draft).pack(side="left",padx=6,pady=4)
+        ttk.Separator(frame).pack(fill="x",pady=8)
+        ttk.Label(frame,text="Perfilador automático SquashFS",font=("Sans",13,"bold")).pack(anchor="w")
+        ttk.Button(frame,text="Analizar imagen local y generar perfil NG/NE…",command=self.port_profile).pack(anchor="w",pady=4)
+        ttk.Button(frame,text="Procesar bandeja de evidencias y optimizar…",
+                   command=lambda:self.port_task_config("port-evidence-cycle")).pack(anchor="w",pady=4)
+        ttk.Button(frame,text="Verificar Galaxy existente (sin reconstruir)…",
+                   command=lambda:self.port_task_config("port-galaxy-check")).pack(anchor="w",pady=4)
+        ttk.Label(frame,text="Borradores locales · perfil físico y publicación pendientes",
+                  style="Muted.TLabel").pack(anchor="w",pady=4)
         ttk.Label(frame,text="La ejecución remota y la descarga en EmuELEC requieren el contrato definitivo y la validación física.",wraplength=680,style="Muted.TLabel").pack(anchor="w",pady=12)
+
+    def port_profile(self):
+        from gaming_manager_port_tasks import profile_request
+        port=native_picker(title="Manifiesto de recursos del port (JSON)",
+                           filetypes=[("JSON","*.json")],parent=self.root)
+        if not port: return
+        bundle=native_picker(directory=True,title="Carpeta SquashFS preparada (imagen, árbol e inventario)",parent=self.root)
+        if not bundle: return
+        mbps=simpledialog.askinteger("Red de referencia","Velocidad nominal (Mbps)",initialvalue=100,
+                                     minvalue=1,maxvalue=10000,parent=self.root)
+        if mbps is None: return
+        try:
+            self.submit("port-profile",{"request":profile_request(port,bundle,mbps*1000000)})
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            messagebox.showerror("Perfil bloqueado",str(exc),parent=self.root)
+
+    def port_task_config(self, action):
+        from gaming_manager_port_tasks import pinned_request, MAX_REQUEST
+        from lib import gaming_runtime_evidence_export as ex
+        path=native_picker(title="Configuración local aprobada (sin claves privadas)",
+                           filetypes=[("JSON","*.json")],parent=self.root)
+        if not path: return
+        try:
+            config=ex.decode(ex.private_read(Path(path),MAX_REQUEST),MAX_REQUEST)
+            self.submit(action,{"request":pinned_request(action,config)})
+        except (OSError,ValueError,TypeError,KeyError):
+            messagebox.showerror("Tarea bloqueada","Configuración privada inválida o incompleta.",parent=self.root)
+
+    def show_port_result(self, output, action):
+        report=c.decode(read_handoff(output,"report.json",16*1024**2))
+        if (report.get("schema")!="gaming-manager-port-task/1" or report.get("action")!=action
+                or any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published"))):
+            raise ValueError("Informe de perfil inválido")
+        result=report["result"]
+        lines=[result["status"],"Homologación física y publicación: HOLD"]
+        if action=="port-profile":
+            draft=result["profile"]
+            lines.append(f'Referencia: {draft["reference_link_bps"]/1000000:g} Mbps')
+            for target,config in sorted(draft["descriptor_draft"]["profiles"].items()):
+                lines.append(f'{target}: {config["strategy"]} · {human_bytes(config["preload_bytes"])}')
+            for row in result["simulation"]["results"]:
+                lines.append(f'{row["target"]} / {row["scenario"]}: {row["recommendation"]}')
+        elif action=="port-evidence-cycle":
+            lines.append(f'Importadas: {len(result["imported"])} · existentes: {len(result["existing"])} · rechazadas: {len(result["rejected"])}')
+            review=result["review"]
+            if review:
+                lines.append("Revisión propuesta: "+str(review["descriptor_draft"]["profile_revision"]))
+                for target,diag in sorted(review["targets"].items()):
+                    lines.append(f'{target}: {diag["state"]} · evidencias: {len(diag["evidence_used"])}')
+        else:
+            lines.append("Imagen: "+result["integrity"]["image_sha256"])
+            lines.append("Verity: "+result["integrity"]["verity_verify"])
+        lines.append("Informe completo: "+str(output/"report.json"))
+        self.editor_info.set("Perfil de port · "+result["status"])
+        self.set_text(self.editor_log,"\n".join(lines))
+        self.notebook.select(self.editor_tab)
 
     def native_release(self):
         if self.library is None or self.workspace is None:
@@ -885,7 +952,9 @@ class App:
                 if not messagebox.askyesno("Revisión requerida","La tarea no completó todos los juegos. ¿Revisar los lotes válidos recuperados?",parent=self.root): return
             else:
                 output = self.jobs.result(jid)
-            if action == "plan":
+            if action in PORT_TASKS:
+                self.show_port_result(output, action)
+            elif action == "plan":
                 self.load_plan(output)
             elif action in {"catalog","edit"}:
                 if action=="edit":
