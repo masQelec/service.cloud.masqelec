@@ -127,7 +127,7 @@ class Runtime(TestCase):
                 "--vfs-cache-max-size=6G", "--vfs-cache-min-free-space=4G",
                 "--vfs-cache-max-age=720h", "--vfs-cache-poll-interval=10s",
                 "--vfs-read-chunk-size=4M", "--vfs-read-chunk-streams=4",
-                "--vfs-read-ahead=16M"]
+                "--vfs-read-ahead=16M", "--buffer-size=8M"]
         sr.check_profile(argv, "/cache", profile)
         for args in (argv+["--vfs-cache-mode=full"], argv[:-1]):
             with self.assertRaisesRegex(ValueError, "VFS_PROFILE"):

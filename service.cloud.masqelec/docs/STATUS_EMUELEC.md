@@ -1377,3 +1377,13 @@ historical lab artifacts preserved. No IPC schema changes. UI should
 offer USB installation for USB_REQUIRED without silently retrying Cloud.
 Development 174 tests, 19 skipped, zero failures. See SQUASHFS_R01_L_M.md.
 Ubuntu source regression, NG/NE physical, production HOLD.
+
+### SquashFS R01-N — consolidated MASTER NG candidate
+R01-L/M Ubuntu PASS (174 tests, 19 skipped). Existing slot3 start consumes
+the signed, boot/generation-bound pilot profile; ordinary mounts unchanged
+when no valid pilot. Operator-only authenticated staged marker/descriptor/
+verity tree, read-only preflight and safe disarm; no automatic restart.
+No IPC wire changes; see SQUASHFS_R01_K6.md and SQUASHFS_R01_N.md.
+Development consolidation full 3970 tests/39 skipped/same six prior
+failures; final new focused 76 PASS. Exact final Ubuntu full regression,
+tool qualification and NG/NE physical remain HOLD. No production release.

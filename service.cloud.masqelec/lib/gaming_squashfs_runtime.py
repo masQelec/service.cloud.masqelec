@@ -139,15 +139,63 @@ def flag(argv, name):
     return values[0]
 
 
+def profile_options(cache, config):
+    """Single definition for the authorized mount arguments and live proof."""
+    return {"--cache-dir": str(cache), "--vfs-cache-mode": "full",
+            "--vfs-cache-max-size": "6G", "--vfs-cache-min-free-space": "4G",
+            "--vfs-cache-max-age": "720h", "--vfs-cache-poll-interval": "10s",
+            "--vfs-read-chunk-size": str(config["read_chunk_mib"])+"M",
+            "--vfs-read-chunk-streams": str(config["read_streams"]),
+            "--vfs-read-ahead": str(config["read_ahead_mib"])+"M",
+            "--buffer-size": "8M"}
+
+
 def check_profile(argv, cache, config):
-    expected = {"--cache-dir": str(cache), "--vfs-cache-mode": "full",
-                "--vfs-cache-max-size": "6G", "--vfs-cache-min-free-space": "4G",
-                "--vfs-cache-max-age": "720h", "--vfs-cache-poll-interval": "10s",
-                "--vfs-read-chunk-size": str(config["read_chunk_mib"])+"M",
-                "--vfs-read-chunk-streams": str(config["read_streams"]),
-                "--vfs-read-ahead": str(config["read_ahead_mib"])+"M"}
-    native.require(all(flag(argv, k) == val for k,val in expected.items()),
+    native.require(all(flag(argv, k) == val for k, val in profile_options(cache, config).items()),
                    "SQUASHFS_VFS_PROFILE")
+
+
+def configured_profile(boot, row, profile):
+    """Authenticate the same generation-bound pilot before slot3 starts."""
+    from . import gaming_navigation as nav, gaming_remote_direct as direct
+    from . import gaming_native_catalog as nc, gaming_native_tree as tree
+    from .gaming_native_fuse import checked
+    _private_dir(profile/DIRECTORY)
+    _private_dir(profile/CACHE)
+    raw = checked(profile/DIRECTORY/"descriptor.json", row["descriptor_sha256"], native.LIMIT)
+    doc = direct.document()
+    envelope = nc.authenticated_embedded(doc)
+    native.require(envelope is not None, "SQUASHFS_DESCRIPTOR_PIN")
+    public = nav.navigation_key()
+    selected = tree.Selection(envelope, doc["manifest"], public)
+    native.require(row["boot"] == boot and row["generation"] == selected.navigation["generation"]
+                   and row["manifest_digest"] == selected.digest, "SQUASHFS_DESCRIPTOR_PIN")
+    body = sq.authenticate(raw, selected.port, public)
+    native.require(body["schema"] == sq.VERITY_SCHEMA and TARGET in body["profiles"],
+                   "SQUASHFS_TARGET")
+    native.require(body["image"]["bytes"] <= BUDGET, "USB_REQUIRED")
+    return body["profiles"][TARGET]
+
+
+def pilot_mount_options(boot):
+    """Normal slot3 stays available if the optional pilot cannot be granted.
+
+    No worker, mount, directory creation or service changes here. This only
+    supplies arguments on a separately authorized slot3 start.
+    """
+    from . import gaming_navigation as nav
+    import sys
+    try:
+        row = marker(q.ROOT, boot)
+        if row is None:
+            return []
+        native.require(enabled(boot), "SQUASHFS_PILOT")
+        config = configured_profile(boot, row, nav.PROFILE)
+        return [part for key, value in profile_options(nav.PROFILE/CACHE, config).items()
+                for part in (key, value)]
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
+        print("SQUASHFS_SLOT_PROFILE=BLOCKED", file=sys.stderr, flush=True)
+        return []
 
 
 def slot_profile(owner, cache, config):
