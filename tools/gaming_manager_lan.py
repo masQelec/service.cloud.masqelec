@@ -209,6 +209,12 @@ def receive(state):
     sys.argv = [sys.argv[0], "--store", str(state/"port-profile-lab-v1"),
                 "--credentials", str(folder/"credentials.json"), "--pins", str(folder/"pins.json"),
                 "--receiver-id", RECEIVER]
+    if os.environ.get("SSH_ORIGINAL_COMMAND")==receiver.CALIBRATION_COMMAND:
+        # Separate, default-off receiver capability. Existing forced SSH key
+        # and peer pin remain authoritative. No synthetic receiver reuse.
+        gate=ex.decode(ex.private_read(folder/"calibration-receiver-enable-v1.json",4096),4096)
+        ex.require(gate=={"receiver_id":RECEIVER,"host":row["host"],"source":source},"CALIBRATION_RECEIVER_GATE")
+        sys.argv.append("--calibration-enabled")
     return receiver.main()
 
 

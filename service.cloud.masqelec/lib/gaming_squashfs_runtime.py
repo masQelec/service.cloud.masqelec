@@ -381,6 +381,7 @@ def serve(owner, state, ready, document):
     stopping = False
     telemetry = None
     collector = None
+    calibration = None
     outcome = "PREPARATION_FAILED"
     def stop(*_):
         nonlocal stopping
@@ -432,6 +433,12 @@ def serve(owner, state, ready, document):
             if telemetry:
                 telemetry.event("phase", phase="PRELOADING")
                 reference = observations.marker(owner.root, state)
+                if os.path.lexists(owner.root/"squashfs-calibration-enable-v1"):
+                    try:
+                        from . import gaming_port_calibration as calibration_module
+                        calibration = calibration_module.start(owner, state, telemetry, reference)
+                    except Exception:
+                        calibration = None
                 if reference is not None:
                     from . import gaming_native_attach as attachment, gaming_mixed as mixed
                     def trace_proof():
@@ -472,6 +479,8 @@ def serve(owner, state, ready, document):
                                              telemetry=telemetry)
                 if collector:
                     collector.tick(force=True)
+                if calibration:
+                    calibration.tick(force=True)
                 info = os.fstat(leased.fd)
                 number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
                 proof = session.mount_descriptor(Path("/proc/self/mountinfo").read_text(),
@@ -504,6 +513,8 @@ def serve(owner, state, ready, document):
                         full_guard()
                         if collector:
                             collector.tick(running=True)
+                        if calibration:
+                            calibration.tick()
                         last_full = time.monotonic()
                 try:
                     while not stopping:
@@ -514,6 +525,8 @@ def serve(owner, state, ready, document):
                             telemetry.change("session_state", state=current["state"])
                         if collector:
                             collector.tick(running=current["state"] == "RUNNING")
+                        if calibration:
+                            calibration.tick()
                         if current["state"] != "RUNNING":
                             time.sleep(.25)
                             continue
@@ -586,10 +599,14 @@ def serve(owner, state, ready, document):
         if collector:
             collector.close()
         if telemetry:
+            if calibration:
+                calibration.tick(force=True)
             telemetry.finish(owner.root, outcome)
             try:
                 from . import gaming_runtime_evidence_export as exporter
-                exporter.export_if_enabled(owner, state, telemetry.report)
+                result = exporter.export_if_enabled(owner, state, telemetry.report)
+                if calibration and result in ("EXPORTED", "EXISTS", "RECOVERED"):
+                    calibration_module.finish(owner, state, calibration)
             except Exception:
                 # The optional diagnostic outbox must never affect cleanup.
                 pass
