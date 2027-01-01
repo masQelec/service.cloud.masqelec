@@ -5,8 +5,10 @@ No mount, service restart, catalogue publication, credentials or save changes.
 Run from the installed addon directory with PYTHONPATH set to that directory.
 """
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
+import math
+import re
 import os
 from pathlib import Path
 import shutil
@@ -33,20 +35,67 @@ def platform():
     return gaming.BOOT.read_text().strip()
 
 
+def idle_session(root, boot, restored):
+    """Distinguish a retired local/USB navigation pin from a live session.
+
+    Caller holds mixed-work and admission. NORMAL is written after retirement
+    by gaming.dispatch; a retained view is metadata, not a game reservation.
+    Never mutate the journal or accept a stale/mismatched owner.
+    """
+    native.require(not q.closed(root) and q.read_state(root, mixed.GAME) is None,
+                   "SESSION_ACTIVE")
+    session = q.read_state(root, gaming.SESSION)
+    view = q.read_state(root, mixed.VIEW)
+    if session is None:
+        native.require(view is None, "SESSION_ACTIVE")
+        return
+    sid = session.get("id")
+    try:
+        valid_id = gaming.uuid_text(sid)
+    except (ValueError, TypeError, AttributeError):
+        valid_id = False
+    native.require(valid_id and session.get("boot_id") == boot
+                   and session.get("mode") == "NORMAL"
+                   and session.get("source") in gaming.SOURCES
+                   and session.get("resources") == []
+                   and session.get("local_pilot", False) is False,
+                   "SESSION_ACTIVE")
+    retired = q.read_state(root, "retired-" + sid)
+    native.require(retired in ({"result": "RELEASED"}, {"result": "CANCELLED"}),
+                   "SESSION_RETIREMENT_UNVERIFIED")
+    if retired["result"] == "RELEASED":
+        original = session.get("kodi_invocation")
+        started, confirmed = session.get("started"), session.get("confirmed_at")
+        native.require(type(original) is str and re.fullmatch(r"[a-f0-9]{32}", original)
+                       and original != "0"*32 and original != restored
+                       and type(started) in (int, float) and type(confirmed) in (int, float)
+                       and 0 <= started <= confirmed <= 2**53
+                       and math.isfinite(started) and math.isfinite(confirmed),
+                       "KODI_RECOVERY_PROOF_REQUIRED")
+    if view is not None:
+        expiry = view.get("expires_at")
+        native.require(retired["result"] == "RELEASED"
+                       and view.get("boot") == boot and view.get("session") == sid
+                       and native.valid_hash(view.get("generation"))
+                       and type(expiry) in (int, float) and 0 < expiry <= 2**53
+                       and math.isfinite(expiry), "SESSION_VIEW_UNVERIFIED")
+
+
+@contextmanager
+def pilot_fence(root=None):
+    """Use the same nonblocking lock order as native prepare and staging."""
+    root = q.ROOT if root is None else root
+    with ExitStack() as stack:
+        for lock in ("mixed-work", "admission", "squashfs-policy"):
+            stack.enter_context(q._lock(lock, mixed.EXCLUSIVE, root))
+        yield
+
+
 def safe(*, require_receipts=True):
-    native.require(gaming.recovery_safe() is not None, "KODI_RECOVERY_PROOF_REQUIRED")
-    unit = "masqelec-retro-game.service"
-    group = "/system.slice/"+unit
-    fields = dict(line.split("=", 1) for line in subprocess.check_output(
-        ["/usr/bin/systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState",
-         "-p", "MainPID", "-p", "Job"], text=True).splitlines())
-    native.require(fields["LoadState"] in ("loaded", "not-found")
-                   and fields["ActiveState"] in ("inactive", "failed")
-                   and fields["MainPID"] == "0" and fields["Job"] in gaming.NO_JOB
-                   and not gaming._processes((group,))[group], "GAME_ACTIVE")
-    native.require(all(q.read_state(q.ROOT, name) is None for name in
-                       (gaming.SESSION, mixed.GAME, mixed.VIEW))
-                   and not q.closed(q.ROOT), "SESSION_ACTIVE")
+    restored = gaming.recovery_safe()
+    native.require(restored is not None, "KODI_RECOVERY_PROOF_REQUIRED")
+    native.require(mixed.game_unit()[0] == "EXITED", "GAME_ACTIVE")
+    idle_session(q.ROOT, gaming.BOOT.read_text().strip(), restored)
     native.require(not any(a[4].startswith(("/run/masqelec-j4-", str(q.ROOT)+"/projection-",
                                              "/storage/roms/ports/"))
                            for a,b in volumes.mount_rows()), "EXPERIMENTAL_MOUNT_PRESENT")
@@ -136,10 +185,9 @@ def main():
         boot = gaming.BOOT.read_text().strip()
     else:
         boot = platform()
-    with ExitStack() as stack:
-        if args.operation != "check":
-            for lock in ("mixed-work", "admission", "squashfs-policy"):
-                stack.enter_context(q._lock(lock, mixed.EXCLUSIVE, q.ROOT))
+    # Even read-only check holds admission while validating the snapshot.
+    # No lock persists after this operation; a later pilot needs its own proof.
+    with pilot_fence():
         safe(require_receipts=args.operation != "disarm")
         if args.operation == "disarm":
             base = nav.PROFILE/sr.DIRECTORY
@@ -155,6 +203,7 @@ def main():
             print("CACHE_PRESERVED=YES")
         else:
             row, body, raw, payload = inputs(boot, args.descriptor, args.sha256, args.tree)
+            safe()
             print("DESCRIPTOR_AUTHENTICATED=PASS")
             print("GENERATION="+row["generation"])
             print("NATIVE_MANIFEST_DIGEST="+row["manifest_digest"])
