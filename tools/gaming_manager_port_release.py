@@ -80,7 +80,10 @@ def optimize(port, base, context, reports):
                         cfg["preload_bytes"]==profile["preload_bytes"] and
                         cfg["signed_background_bytes_s"]==profile["background_bytes_s"] and
                         cfg["adaptive"]==profile["adaptive"])
-            if (r["producer"]!="R01-O12-B2" or quality["flags"]!=QUALITY_FLAGS
+            # A deliberately omitted unverified lifecycle tail is not a lost
+            # bracketed window. Historical ambiguous discards remain rejected.
+            clean = quality["flags"] in (QUALITY_FLAGS, QUALITY_FLAGS+["UNVERIFIED_TRACE_TAIL"])
+            if (r["producer"]!="R01-O12-B2" or not clean
                     or not quality["foreground_context_reads"] or not compatible):
                 rejected.append(eid)
                 continue

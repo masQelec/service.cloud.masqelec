@@ -130,6 +130,8 @@ def validate_report(report):
     if report["producer"] != "R01-O12-B2":
         return
     obs = report["observations"]
+    require(obs.get("unverified_tail_windows",0) <= obs["discarded_trace_windows"],
+            "EVIDENCE_TAIL_COUNT")
     windows = obs["trace_windows"]
     reads = obs["foreground_context_reads"]
     cursor, last = 0, -1
@@ -185,8 +187,11 @@ def quality(report):
     for field in ("trace_unavailable","trace_cleanup_failed","sample_limit_reached","vfs_range_limit_reached"):
         if obs.get(field):
             flags.append(field.upper())
-    if obs.get("discarded_trace_windows",0):
+    tails = obs.get("unverified_tail_windows",0)
+    if obs.get("discarded_trace_windows",0) > tails:
         flags.append("DISCARDED_TRACE_WINDOWS")
+    if tails:
+        flags.append("UNVERIFIED_TRACE_TAIL")
     return {"status":"PARTIAL", "validated":False, "validation_eligible":False,
             "flags":flags, "scheduler_reads":len(reads),
             "foreground_context_reads":len(obs.get("foreground_context_reads",[])),

@@ -91,7 +91,7 @@
             },
             "flags": {
               "type": "array",
-              "maxItems": 11,
+              "maxItems": 12,
               "uniqueItems": true,
               "items": {
                 "enum": [
@@ -105,7 +105,8 @@
                   "TRACE_CLEANUP_FAILED",
                   "SAMPLE_LIMIT_REACHED",
                   "VFS_RANGE_LIMIT_REACHED",
-                  "DISCARDED_TRACE_WINDOWS"
+                  "DISCARDED_TRACE_WINDOWS",
+                  "UNVERIFIED_TRACE_TAIL"
                 ]
               }
             },

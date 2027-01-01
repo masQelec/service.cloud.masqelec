@@ -342,12 +342,19 @@ class Collector:
             self.window = None
             self.window_identity = None
 
+    def omit_tail(self):
+        # No end-of-window identity proof after leaving RUNNING. Retain the
+        # omission explicitly, but distinguish lifecycle closure from loss.
+        if self.window:
+            self.result["discarded_trace_windows"] += 1
+            self.result["unverified_tail_windows"] = self.result.get("unverified_tail_windows", 0)+1
+        self.close_window()
+
     def tick(self, running=False, *, force=False):
         try:
             now = self.clock()
             if not running and self.window:
-                self.result["discarded_trace_windows"] += 1
-                self.close_window()
+                self.omit_tail()
             entering = running and not self.was_running
             self.was_running = running
             if not force and not entering and now-self.last < INTERVAL_NS:
@@ -416,6 +423,4 @@ class Collector:
             self.close_window()
 
     def close(self):
-        if self.window:
-            self.result["discarded_trace_windows"] += 1
-        self.close_window()
+        self.omit_tail()

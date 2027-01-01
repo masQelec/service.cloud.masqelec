@@ -1422,3 +1422,13 @@ before/after reads. Conservative storage floor unchanged. No wire change.
 199 directed tests / 24 skipped PASS. Warm/cold performance and exact
 Ubuntu full regression pending. Cold priority profile requires signed
 producer data; NE/client/production HOLD. See SQUASHFS_R01_O10.md.
+
+### SquashFS R01-O12-D — evidence interoperability / E protocol
+Cloud–Manager source interoperability: real recorder/collector, durable
+authenticated local export, Manager import/replay/unsigned optimization
+and signed synthetic Git baseline verified. Normal unverified trace tails
+are distinct from actual trace loss; additive v1 candidate,
+old reports unchanged. 45 directed tests PASS, no physical claims.
+See repository R01_O12_D_E.md for reproducible Galaxy MASTER NG lab protocol.
+No IPC/EmuELEC change. Physical NG/NE, cold progressive validation,
+production signing/publication, rev18 and client deployment HOLD.

@@ -857,6 +857,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "unverified_tail_windows": {
+          "type": "integer",
+          "minimum": 1
+        },
         "trace_unavailable": {
           "type": "boolean"
         },
