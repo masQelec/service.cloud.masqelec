@@ -20,8 +20,8 @@ import gaming_runtime_evidence_delivery as sender
 
 SOURCE = Path(__file__).resolve().parents[1]
 ADDON = Path("/storage/.kodi/addons/service.cloud.masqelec")
-# O12/O13 additions and three known modified blobs, from 7c163d3.
-# Runtime imported last, removed first. No unrelated code or addon.xml.
+# All changed lib blobs since 4c95cf5 plus the two evidence operator tools.
+# Accept only exact ancestor blobs or the target. Runtime last, removed first.
 FILES = {
     "lib/gaming_runtime_evidence.py": None,
     "lib/gaming_runtime_observations.py": None,
@@ -32,8 +32,21 @@ FILES = {
     "tools/gaming_runtime_evidence_export.py": None,
     "tools/gaming_runtime_evidence_delivery.py": None,
     "lib/cloud_daemon.py": "8a620ea1d3199848e33df1fea5c9d83ec00e0b48",
+    "lib/gaming_squashfs_manifest.py": "e49a40c7298ba7c20fb687d615a831d3620bb292",
+    "lib/gaming_squashfs_verity.py": "a82c227dc0df9c04b21dab7f1844eb38a51b583e",
+    "lib/gaming_squashfs_adaptive.py": "8ff47b42fb42e739d0d4416b192f82650e3c0a31",
     "lib/gaming_squashfs_volume.py": "cc1604518630d42c10e19c3d576edbe085a00c9b",
-    "lib/gaming_squashfs_runtime.py": "90136455011a3f4cff0a29c337b80346d09e5ebe",
+    "lib/gaming_squashfs_runtime.py": ("7e251adf10b8e52478fa13c7e65e331e0d14d58e",
+                                     "90136455011a3f4cff0a29c337b80346d09e5ebe"),
+}
+# Independent SHA256 of the SquashFS originals, verified against GitHub.
+ORIGINAL_SHA256 = {
+    "e49a40c7298ba7c20fb687d615a831d3620bb292": "db3d611a7d27f459b73b8d055ed02341212b8e9c0aa57673dffa52275c737b99",
+    "a82c227dc0df9c04b21dab7f1844eb38a51b583e": "94c32b815ee9434648bf40e7d0a0adb8760b1ec75e1b1ca85017804660a2f52e",
+    "8ff47b42fb42e739d0d4416b192f82650e3c0a31": "df8cbf0cabc987a8b2a420c791bffbdbb7afd4ad0ff28cad0b1a69218e0f3882",
+    "7e251adf10b8e52478fa13c7e65e331e0d14d58e": "15d1020ec0bfa6751364a6a903166e0a2f3c955673b5dbbf4bbfc0a1e798acff",
+    "90136455011a3f4cff0a29c337b80346d09e5ebe": "2fe0561946f3d5cf866e8cec5f3d2258d14db65a311508350b47ba3a91aa492f",
+    "cc1604518630d42c10e19c3d576edbe085a00c9b": "ab5c7587dc46055162dbfcdab91e78e5c05400df0d7bea3fb7737e4162336737",
 }
 SERVICES = ("kodi.service", "masqelec-gaming-slot3.service",
             "masqelec-gaming-view.service", "masqelec-cloud-backend.service")
@@ -47,6 +60,25 @@ def require(ok, reason):
 
 def blob(raw):
     return hashlib.sha1(("blob %d\0" % len(raw)).encode() + raw).hexdigest()
+
+
+def known_original(rel, pin):
+    allowed = FILES[rel]
+    return pin in allowed if isinstance(allowed, tuple) else pin == allowed
+
+
+def original_matches(rel, raw):
+    pin = blob(raw) if raw is not None else None
+    if not known_original(rel, pin):
+        return False
+    expected = ORIGINAL_SHA256.get(pin)
+    return expected is None or hashlib.sha256(raw).hexdigest() == expected
+
+
+class PlanConflict(ValueError):
+    def __init__(self, reasons):
+        self.reasons = tuple(sorted(set(reasons)))
+        super().__init__(self.reasons[0])
 
 
 def read(path):
@@ -71,6 +103,7 @@ def plan(source, addon):
     for root in (source, addon):
         for folder in (root, root/"lib", root/"tools"):
             directory(folder)
+    conflicts = []
     for path in source.joinpath("lib").rglob("*"):
         if path.is_dir() and not path.is_symlink() and path.name != "__pycache__":
             directory(path)
@@ -78,25 +111,30 @@ def plan(source, addon):
             continue
         rel = path.relative_to(source).as_posix()
         if rel not in FILES:
-            require(read(path) == read(addon/rel), "DEPENDENCY_DIVERGED:"+rel)
+            if read(path) != read(addon/rel):
+                conflicts.append("DEPENDENCY_DIVERGED:"+rel)
     for path in addon.joinpath("lib").rglob("*"):
         if path.is_dir() and not path.is_symlink() and path.name != "__pycache__":
             directory(path)
         if path.suffix in (".py", ".json"):
             rel = path.relative_to(addon).as_posix()
-            require(rel in FILES or read(source/rel) == read(path), "DEPENDENCY_DIVERGED:"+rel)
+            if rel not in FILES and read(source/rel) != read(path):
+                conflicts.append("DEPENDENCY_DIVERGED:"+rel)
     rows = {}
-    for rel, old in FILES.items():
+    for rel in FILES:
         desired, current = read(source/rel), read(addon/rel)
         require(desired is not None, "SOURCE_MISSING:"+rel)
         if rel.endswith(".py"):
             compile(desired, rel, "exec")
-        require(current == desired or (blob(current) if current is not None else None) == old,
-                "OVERLAY_CONFLICT:"+rel)
+        if current != desired and not original_matches(rel, current):
+            conflicts.append("OVERLAY_CONFLICT:"+rel)
+            continue
         if current != desired:
             rows[rel] = {"before": blob(current) if current is not None else None,
                          "after": blob(desired),
                          "mode": stat.S_IMODE((addon/rel).stat().st_mode) if current is not None else 0o644}
+    if conflicts:
+        raise PlanConflict(conflicts)
     return rows
 
 
@@ -200,7 +238,7 @@ def restore(addon, source, backup, rows):
     # Check every path before changing anything, including after interrupted apply.
     originals = {}
     for rel,row in rows.items():
-        require(rel in FILES and row["before"] == FILES[rel] and
+        require(rel in FILES and known_original(rel, row["before"]) and
                 type(row["mode"]) is int and 0 <= row["mode"] <= 0o777 and not row["mode"] & 0o022, "JOURNAL_PATH")
         old = row["before"]
         new = read(source/rel)
@@ -208,7 +246,9 @@ def restore(addon, source, backup, rows):
         require(new is not None and blob(new)==row["after"] and
                 (blob(raw) if raw is not None else None) in (old,row["after"]), "ROLLBACK_CONFLICT:"+rel)
         original = None if old is None else read(backup/rel.replace("/","__"))
-        require((blob(original) if original is not None else None)==old, "BACKUP_INVALID")
+        require((blob(original) if original is not None else None)==old and
+                original_matches(rel, original), "BACKUP_INVALID")
+        require(raw == new or raw == original, "ROLLBACK_CONFLICT:"+rel)
         originals[rel]=original
     for rel in reversed(FILES):
         if rel in rows:
@@ -279,4 +319,7 @@ if __name__=="__main__":
         reason=str(error)
         safe=isinstance(error,ValueError) and len(reason)<200 and all(c.isalnum() or c in "_:/.-" for c in reason)
         print("REASON="+(reason if safe else type(error).__name__))
+        if isinstance(error, PlanConflict):
+            for conflict in error.reasons:
+                print("CONFLICT="+conflict)
         raise SystemExit(1)

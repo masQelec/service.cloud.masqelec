@@ -146,3 +146,40 @@ class Overlay(unittest.TestCase):
         (self.dst/"lib/dependency.py").write_text("x=3\n")
         with self.assertRaisesRegex(ValueError,"DEPENDENCY_DIVERGED"):
             o.plan(self.src,self.dst)
+
+    def test_multiple_ancestor_pins_exact_rollback(self):
+        import hashlib
+        o=self.overlay
+        alt=b"x=0\n"
+        rel="lib/changed.py"
+        self.names[rel]=(o.blob(self.old),o.blob(alt))
+        with patch.object(o,"ORIGINAL_SHA256",{
+            o.blob(self.old):hashlib.sha256(self.old).hexdigest(),
+            o.blob(alt):hashlib.sha256(alt).hexdigest()}):
+            for original in (self.old,alt):
+                (self.dst/rel).write_bytes(original)
+                rows=o.plan(self.src,self.dst)
+                self.assertEqual(rows[rel]["before"],o.blob(original))
+                (self.backup/"lib__changed.py").write_bytes(original)
+                for name,row in rows.items():
+                    o.replace(self.dst/name,self.new,row["mode"])
+                o.restore(self.dst,self.src,self.backup,rows)
+                self.assertEqual((self.dst/rel).read_bytes(),original)
+                self.assertEqual(o.plan(self.src,self.dst),rows)
+            (self.dst/rel).write_bytes(b"x=3\n")
+            with self.assertRaisesRegex(ValueError,"OVERLAY_CONFLICT"):
+                o.plan(self.src,self.dst)
+
+    def test_independent_sha256_and_grouped_conflicts(self):
+        o=self.overlay
+        rel="lib/changed.py"
+        with patch.object(o,"ORIGINAL_SHA256",{o.blob(self.old):"0"*64}):
+            (self.dst/"lib/dependency.py").write_text("x=3\n")
+            (self.dst/"lib/extra.py").write_text("x=4\n")
+            with self.assertRaises(o.PlanConflict) as result:
+                o.plan(self.src,self.dst)
+            self.assertEqual(set(result.exception.reasons),{
+                "DEPENDENCY_DIVERGED:lib/dependency.py",
+                "DEPENDENCY_DIVERGED:lib/extra.py",
+                "OVERLAY_CONFLICT:lib/changed.py"})
+            self.assertEqual((self.dst/rel).read_bytes(),self.old)
