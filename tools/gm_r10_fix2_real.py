@@ -43,7 +43,8 @@ def run(state):
     if input("Autorizar firma local (FIRMAR): ").strip()!="FIRMAR":
         print("LOCAL_SIGNING=NOT_AUTHORIZED")
         return 2
-    keydir=Path(pointer["public-key"]).parent
+    from gaming_manager_preferences import load, signing_directory
+    keydir=signing_directory(load(state)["key_directory"],pointer["public-key"],(dist,pointer["stage"],Path.home()/"GamingCloud"))
     fields={k:pointer[k] for k in ("dist","ref","public-key","stage","generation")}
     fields.update({"key-directory":str(keydir),"approved":True})
     jid=client.submit("seal",fields)

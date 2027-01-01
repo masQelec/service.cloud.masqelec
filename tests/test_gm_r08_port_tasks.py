@@ -81,9 +81,12 @@ class R08A(unittest.TestCase):
     def test_gui_dispatch_no_sign_or_publish(self):
         from gaming_manager_desktop import App
         app=Mock()
-        with patch("gaming_manager_desktop.native_picker",side_effect=[str(self.port_path),str(self.bundle)]), \
-             patch("gaming_manager_desktop.simpledialog.askinteger",return_value=100):
+        app.port_gid="gc-test"
+        app.choose_path.side_effect=[str(self.port_path),str(self.bundle)]
+        app.preferences={"reference_link_bps":100000000}
+        with patch("gaming_manager_preferences.port_matches") as bound:
             App.port_profile(app)
+        self.assertEqual(bound.call_count,2)
         app.submit.assert_called_once_with("port-profile",{"request":self.request})
 
 

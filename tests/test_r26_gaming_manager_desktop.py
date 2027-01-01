@@ -112,32 +112,33 @@ class LibraryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             import_review(output)
 
-    @unittest.skipUnless(os.environ.get("DISPLAY"), "No graphical X11 display")
+    @unittest.skipUnless(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"), "No graphical display")
     def test_native_gui_smoke(self):
-        import tkinter as tk
         from types import SimpleNamespace
-        from gaming_manager_desktop import App
+        import gaming_manager_desktop as desktop
+        desktop.init_gtk()
         self.prepare()
-        root = tk.Tk()
+        app=desktop.Adw.Application(application_id="org.masqelec.GamingManager.Test")
+        app.register(None)
+        ui=desktop.App(app,SimpleNamespace(state=self.root/"gui-jobs",dist=self.repo,
+            ref=self.ref,public_key=self.key,stage=self.stage,database=self.db,
+            planner=Path("/nonexistent/planner"),worker=Path("/nonexistent/worker")))
+        ui.root.present()
+        context=desktop.GLib.MainContext.default()
+        deadline=time.monotonic()+15
         try:
-            app = App(root, SimpleNamespace(state=self.root/"gui-jobs", dist=self.repo,
-                ref=self.ref, public_key=self.key, stage=self.stage, database=self.db,
-                planner=Path(os.environ["R26_SKYSCRAPER_PLANNER"])))
-            deadline = time.monotonic() + 10
-            while app.pending_load is not None and time.monotonic() < deadline:
-                root.update()
+            while ui.pending_load is not None and time.monotonic()<deadline:
+                while context.pending():context.iteration(False)
                 time.sleep(.025)
-            self.assertIsNotNone(app.library)
-            self.assertEqual(
-                [app.notebook.tab(tab, "text") for tab in app.notebook.tabs()],
-                ["Biblioteca", "Ports nativos", "Importar",
-                 "Catálogo" if app.compact else "Preparar catálogo",
-                 "Tareas", "Configuración"])
-            self.assertEqual(app.games.get_children(), (self.gid,))
-            app.close()
+            self.assertIsNotNone(ui.library)
+            self.assertEqual(list(ui.pages),["library","ports","import","catalog","tasks","settings"])
+            self.assertEqual(ui.ids,[self.gid])
+            ui.select_game(self.gid)
+            self.assertEqual(ui.selected,self.gid)
+            self.assertEqual(self.db.read_bytes(),self.before)
         finally:
-            try: root.destroy()
-            except tk.TclError: pass
+            ui.root.close()
+            app.quit()
 
     def test_real_planner_queue(self):
         self.prepare()

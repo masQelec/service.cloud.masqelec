@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""masQelec Gaming Manager — N20 Ubuntu desktop."""
+"""Gaming Manager Premium — único frontend GTK4 / libadwaita."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
@@ -8,22 +8,17 @@ import io
 import json
 import os
 from pathlib import Path
-import tkinter as tk
 import tempfile
-from tkinter import simpledialog
 from lib import gaming_catalog as c
 from lib.gaming_catalog_runtime import read_handoff
 from gaming_manager_operations import image_data
-from gaming_manager_ui import (parse_editor_fields, gnome_dark, palette, native_picker,
-                               provider_choices)
+from gaming_manager_ui import parse_editor_fields, provider_choices
 import gaming_manager_workspace as workspace
-from tkinter import ttk, messagebox
+import gaming_manager_preferences as prefs
+from gaming_manager_desktop_model import Library, STATUS, TASKS, PORT_TASKS, import_review
+from gaming_manager_queue import PersistentJobs
 
-from gaming_manager_desktop_model import (Library, Jobs, STATUS, TASKS, PORT_TASKS, batch_dirs,
-                                          import_review)
-
-BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT = palette(False)
-PAGE = 250
+PAGE = 48
 PLATFORMS = {"gba":"Game Boy Advance","gb":"Game Boy","gbc":"Game Boy Color",
  "nes":"Nintendo NES","snes":"Super Nintendo","n64":"Nintendo 64","nds":"Nintendo DS",
  "3ds":"Nintendo 3DS","gc":"GameCube","wii":"Wii","megadrive":"Mega Drive","genesis":"Mega Drive",
@@ -60,1154 +55,793 @@ def options():
     p.add_argument("--planner", type=Path, default=home/"GitHub/skyscraper/tools/gamingcloud-planner.py")
     p.add_argument("--worker", type=Path, default=home/"GitHub/skyscraper/tools/gamingcloud-worker.py")
     p.add_argument("--state", type=Path, default=home/".local/state/masqelec/gaming-manager")
-    p.add_argument("--persistent",action="store_true")
+    p.add_argument("--persistent",action="store_true",help=argparse.SUPPRESS)
+    p.add_argument("--smoke",action="store_true",help="Abrir y verificar la interfaz sin operaciones de escritura")
     p.add_argument("--check", action="store_true", help="Validate library and count rows without GUI")
     return p.parse_args()
 
 
+def gtk():
+    import gi
+    gi.require_version("Gtk","4.0")
+    gi.require_version("Adw","1")
+    from gi.repository import Gtk, Adw, GLib, Gio, Gdk, GdkPixbuf
+    return Gtk, Adw, GLib, Gio, Gdk, GdkPixbuf
+
+# Lazy import permits CLI --check and headless backend regressions.
+Gtk=Adw=GLib=Gio=Gdk=GdkPixbuf=None
+
+def init_gtk():
+    global Gtk,Adw,GLib,Gio,Gdk,GdkPixbuf
+    Gtk,Adw,GLib,Gio,Gdk,GdkPixbuf=gtk()
+    Adw.init()
+
+def box(vertical=True, spacing=12):
+    return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,spacing=spacing)
+
+def label(text="",css=None):
+    w=Gtk.Label(label=str(text),xalign=0,wrap=True,selectable=False)
+    if css: w.add_css_class(css)
+    return w
+
+def button(text, cb, icon=None, accent=False):
+    w=Gtk.Button()
+    if icon:
+        b=box(False,7); b.append(Gtk.Image.new_from_icon_name(icon)); b.append(label(text)); w.set_child(b)
+    else: w.set_label(text)
+    if accent: w.add_css_class("suggested-action")
+    w.connect("clicked",lambda *_: cb())
+    return w
+
+def margin(w,n=20):
+    for side in ("top","bottom","start","end"): getattr(w,"set_margin_"+side)(n)
+    return w
+
+def scroll(w):
+    s=Gtk.ScrolledWindow(); s.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    s.set_child(w); s.set_vexpand(True); return s
+
+def clear(w):
+    while w.get_first_child(): w.remove(w.get_first_child())
+
+def entry(value=""):
+    w=Gtk.Entry(); w.set_text(str(value)); w.set_hexpand(True); return w
+
+def textview(text="",editable=False):
+    w=Gtk.TextView(editable=editable,wrap_mode=Gtk.WrapMode.WORD_CHAR)
+    w.get_buffer().set_text(text); return w
+
+def read_text(w):
+    b=w.get_buffer(); return b.get_text(b.get_start_iter(),b.get_end_iter(),True)
+
+def wait_response(dialog):
+    result=[]; loop=GLib.MainLoop()
+    def response(_d,r):
+        result.append(r); loop.quit()
+    dialog.connect("response",response)
+    dialog.show()
+    if not result: loop.run()
+    return result[0]
+
+def native_picker(parent, *, directory=False, title="Seleccionar archivo", initialdir=None, images=False):
+    d=Gtk.FileChooserNative.new(title,parent,Gtk.FileChooserAction.SELECT_FOLDER if directory else Gtk.FileChooserAction.OPEN,"Seleccionar","Cancelar")
+    if initialdir and Path(initialdir).is_dir(): d.set_current_folder(Gio.File.new_for_path(str(initialdir)))
+    if images:
+        f=Gtk.FileFilter(); f.set_name("Imágenes")
+        for suffix in ("png","jpg","jpeg","webp"): f.add_suffix(suffix)
+        d.add_filter(f)
+    try:
+        if wait_response(d)==Gtk.ResponseType.ACCEPT:
+            file=d.get_file(); return file.get_path() if file else None
+        return None
+    finally: d.destroy()
+
 class App:
-    def __init__(self, root, args):
-        global BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT
-        BG, PANEL, EDGE, FG, MUTED, ACCENT, SELECT = palette(gnome_dark())
-        self.root, self.args = root, args
-        if getattr(args,"persistent",False):
-            from gaming_manager_queue import PersistentJobs
-            self.jobs=PersistentJobs(args.state)
-        else:
-            self.jobs = Jobs(args.state)
-        self.workspace = workspace.read(self.jobs.state)
-        self.loading_workspace = None
-        self.pool = ThreadPoolExecutor(max_workers=1)
-        self.library = None
-        self.page = 0
-        self.ids = []
-        self.pending_load = None
-        self.native_future = None
-        self.native_refresh = True
-        self.image_future = None
-        self.image_token = None
-        self.photo = None
-        self.closing = False
-        self.last_job = None
-        self.shown_log = None
-        self.plan_rows = []
-        self.plan_path = None
-        self.plan_sha = None
-        self.extra_batches = []
-        self.sort_column = "title"
-        self.sort_desc = False
-        root.title("masQelec Gaming Manager")
-        self.compact=root.winfo_screenwidth()<1000
-        root.geometry(f"{min(1320,root.winfo_screenwidth())}x{min(820,root.winfo_screenheight()-70)}")
-        root.minsize(600, 540)
-        root.configure(bg=BG)
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        self.style()
-        header = tk.Frame(root, bg=BG, padx=20, pady=12)
-        header.pack(fill="x")
-        brand = tk.Frame(header, bg=BG)
-        brand.pack(side="left")
-        tk.Label(brand, text="Gaming Manager", fg=FG, bg=BG,
-                 font=("Sans", 15 if self.compact else 21, "bold")).pack(anchor="w")
-        self.subtitle = tk.StringVar(value="Cargando biblioteca…")
-        tk.Label(brand, textvariable=self.subtitle, fg=MUTED, bg=BG,
-                 font=("Sans", 10)).pack(anchor="w", pady=(5, 0))
-        self.notebook = ttk.Notebook(root)
-        self.notebook.pack(fill="both", expand=True, padx=20, pady=(0, 12))
-        self.library_tab = self.tab("Biblioteca")
-        self.native_tab = self.tab("Ports nativos")
-        self.import_tab = self.tab("Importar")
-        self.editor_tab = self.tab("Catálogo" if self.compact else "Preparar catálogo")
-        self.tasks_tab = self.tab("Tareas")
-        self.setup_tab = self.tab("Configuración")
-        self.build_library()
-        self.build_native()
-        self.build_import()
-        self.build_editor()
-        self.build_tasks()
-        self.build_setup()
-        self.status = tk.StringVar(value="Publicación deshabilitada · Escrituras con autorización")
-        ttk.Label(root, textvariable=self.status, style="Muted.TLabel").pack(anchor="w", padx=25, pady=(0, 9))
-        if self.workspace is not None:
-            self.show_workspace(self.workspace)
-        self.load_library()
-        self.poll()
+    """One native window; all mutations continue through durable worker requests."""
+    def __init__(self, application,args):
+        self.args=args; self.jobs=PersistentJobs(args.state)
+        self.workspace=workspace.read(self.jobs.state)
+        self.library=None; self.pending_load=None; self.pool=ThreadPoolExecutor(max_workers=2)
+        self.images=ThreadPoolExecutor(max_workers=2); self.image_epoch=0
+        self.image_jobs=[]; self.selected=None; self.port_gid=None; self.page=0; self.ids=[]
+        self.plan_rows=[]; self.plan_path=None; self.plan_sha=None; self.job_id=None
+        self.signed=None; self.remote_verified=None; self.pending_signature=None; self.signature_dirty=True
+        self.editor_windows={}; self.closed=False; self.preferences=prefs.load(self.jobs.state)
+        self.root=Adw.ApplicationWindow(application=application,title="masQelec Gaming Manager",default_width=1320,default_height=820)
+        self.root.connect("close-request",self.close)
+        self.toast=Adw.ToastOverlay(); self.root.set_content(self.toast)
+        outer=box(spacing=0); self.toast.set_child(outer)
+        header=Adw.HeaderBar(); header.set_title_widget(Adw.WindowTitle(title="Gaming Manager",subtitle="masQelec · GamingCloud"))
+        outer.append(header)
+        body=box(False,0); body.set_vexpand(True); outer.append(body)
+        side=box(spacing=10); side.set_size_request(210,-1); side.add_css_class("navigation-sidebar")
+        side.append(margin(label("Gaming Manager","title-3"),12))
+        self.nav=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE); self.nav.add_css_class("navigation-sidebar"); side.append(self.nav)
+        self.stack=Gtk.Stack(); self.stack.set_hexpand(True); self.stack.set_vexpand(True)
+        self.pages={}
+        for name,title,icon in [
+            ("library","Biblioteca","view-grid-symbolic"),("ports","Ports nativos","applications-games-symbolic"),
+            ("import","Importar","folder-download-symbolic"),("catalog","Catálogo","document-send-symbolic"),
+            ("tasks","Tareas","view-list-symbolic"),("settings","Configuración","preferences-system-symbolic")]:
+            row=Gtk.ListBoxRow(); row.page=name; line=margin(box(False,12),11)
+            line.append(Gtk.Image.new_from_icon_name(icon)); line.append(label(title)); row.set_child(line); self.nav.append(row)
+            page=margin(box(),24); self.pages[name]=page; self.stack.add_named(page,name)
+        self.nav.connect("row-selected",lambda _l,r:self.stack.set_visible_child_name(r.page) if r else None)
+        body.append(side); body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)); body.append(self.stack)
+        self.footer=margin(label("Verificando biblioteca…","dim-label"),8); outer.append(self.footer)
+        self.build_library(); self.build_ports(); self.build_import(); self.build_catalog(); self.build_tasks(); self.build_settings()
+        self.nav.select_row(self.nav.get_row_at_index(0))
+        self.load_library(); self.refresh_jobs()
+        self.timer=GLib.timeout_add(350,self.poll)
 
-    def style(self):
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure(".", font=("Sans", 10), background=BG, foreground=FG, bordercolor=EDGE)
-        s.configure("TFrame", background=BG)
-        s.configure("Panel.TFrame", background=PANEL)
-        s.configure("TLabel", background=BG, foreground=FG)
-        s.configure("Muted.TLabel", foreground=MUTED)
-        s.configure("TButton", background=PANEL, foreground=FG, padding=(10, 7), borderwidth=1)
-        s.map("TButton", background=[("active", EDGE), ("disabled", BG)],
-              foreground=[("disabled", MUTED)])
-        s.configure("Accent.TButton", background=ACCENT, foreground="#ffffff", font=("Sans", 10, "bold"))
-        s.map("Accent.TButton", background=[("active", "#a83c16"), ("disabled", EDGE)])
-        s.configure("TEntry", fieldbackground=PANEL, foreground=FG, insertcolor=FG, padding=6)
-        s.configure("TCombobox", fieldbackground=PANEL, foreground=FG, arrowcolor=FG, padding=6)
-        s.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", FG)])
-        s.configure("TCheckbutton", background=BG, foreground=FG)
-        s.configure("TNotebook", background=BG, borderwidth=0)
-        s.configure("TNotebook.Tab", padding=(8 if self.compact else 20, 8), background=BG, foreground=MUTED)
-        s.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", FG)])
-        s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG,
-                    rowheight=27, borderwidth=0)
-        s.configure("Treeview.Heading", background=EDGE, foreground=FG, padding=6)
-        s.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", FG)])
-        s.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=EDGE)
+    def navigate(self,name):
+        self.nav.select_row(self.nav.get_row_at_index(list(self.pages).index(name)))
 
-    def tab(self, label):
-        frame = ttk.Frame(self.notebook, padding=16)
-        self.notebook.add(frame, text=label)
-        return frame
+    def notify(self,msg):
+        self.toast.add_toast(Adw.Toast.new(str(msg)[:500]))
 
-    def heading(self, frame, text, subtitle=None):
-        ttk.Label(frame, text=text, font=("Sans", 16, "bold")).pack(anchor="w", pady=(0, 4))
-        if subtitle:
-            ttk.Label(frame, text=subtitle, style="Muted.TLabel", wraplength=950).pack(anchor="w", pady=(0, 13))
+    def ask(self,title,body,*,value=None,choices=None,confirm="Continuar",parent=None):
+        d=Gtk.Dialog(title=title,transient_for=parent or self.root,modal=True)
+        d.add_button("Cancelar",Gtk.ResponseType.CANCEL); d.add_button(confirm,Gtk.ResponseType.OK)
+        area=d.get_content_area(); content=margin(box(),16); area.append(content); content.append(label(body))
+        w=None
+        if choices is not None:
+            w=Gtk.DropDown.new_from_strings(list(choices)); content.append(w)
+        elif value is not None:
+            w=entry(value); content.append(w); w.connect("activate",lambda *_:d.response(Gtk.ResponseType.OK))
+        d.set_default_response(Gtk.ResponseType.OK)
+        try:
+            if wait_response(d)!=Gtk.ResponseType.OK: return None
+            if choices is not None: return choices[w.get_selected()]
+            return w.get_text() if w is not None else True
+        finally: d.destroy()
 
-    def input_row(self, parent, label, var, mode=None):
-        row = ttk.Frame(parent)
-        row.pack(fill="x", pady=5)
-        ttk.Label(row, text=label, width=23).pack(side="left")
-        ttk.Entry(row, textvariable=var).pack(side="left", fill="x", expand=True)
-        if mode:
-            ttk.Button(row, text="Examinar…", command=lambda: self.browse(var, mode)).pack(side="left", padx=(8, 0))
-        return row
+    def authorize(self,title,body,word):
+        return self.ask(title,body+"\nEscribe "+word+" para confirmar.",value="",confirm=word)==word
 
-    def browse(self, var, mode):
-        value = native_picker(directory=mode == "dir",parent=self.root)
-        if value:
-            var.set(value)
-
-    def tree(self, parent, cols, headings, widths, select="browse"):
-        frame = ttk.Frame(parent)
-        frame.pack(fill="both", expand=True)
-        tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode=select)
-        for key, label, width in zip(cols, headings, widths):
-            tree.heading(key, text=label)
-            tree.column(key, width=width, minwidth=65, stretch=key in ("title", "path", "detail"))
-        bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=bar.set)
-        tree.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
-        return tree
-
+    def choose_path(self,**kwargs): return native_picker(self.root,**kwargs)
+    def title(self,page,title,subtitle):
+        page.append(label(title,"title-1")); page.append(label(subtitle,"dim-label"))
+    def buttons(self,parent,items):
+        bar=box(False,8)
+        for t,cb,icon,accent in items: bar.append(button(t,cb,icon,accent))
+        parent.append(bar)
     def build_library(self):
-        frame = self.library_tab
-        summary = tk.Frame(frame, bg=BG)
-        summary.pack(fill="x", pady=(0, 12))
-        self.metric = {}
-        for label in ("Juegos", "Completos", "Incompletos", "Ports nativos", "Sin estado / otros"):
-            tile = tk.Frame(summary, bg=PANEL, padx=14, pady=10)
-            tile.pack(side="left", fill="x", expand=True, padx=(0, 8))
-            tk.Label(tile, text=label, fg=MUTED, bg=PANEL, font=("Sans", 10)).pack(anchor="w")
-            v = tk.StringVar(value="—")
-            tk.Label(tile, textvariable=v, fg=ACCENT if label == "Completos" else FG,
-                     bg=PANEL, font=("Sans", 21, "bold")).pack(anchor="w")
-            self.metric[label] = v
-        filters = ttk.Frame(frame)
-        filters.pack(fill="x", pady=(0, 10))
-        self.query = tk.StringVar()
-        self.platform = tk.StringVar(value="Todas")
-        self.filter_state = tk.StringVar(value="Todos")
-        self.missing = tk.BooleanVar()
-        ttk.Label(filters, text="Buscar").pack(side="left")
-        ttk.Entry(filters, textvariable=self.query, width=27).pack(side="left", padx=(6, 12), fill="x", expand=True)
-        self.platform_box = ttk.Combobox(filters, textvariable=self.platform, values=["Todas"], state="readonly", width=16)
-        self.platform_box.pack(side="left", padx=(0, 8))
-        ttk.Combobox(filters, textvariable=self.filter_state, values=["Todos", *STATUS.values()],
-                     state="readonly", width=16).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(filters, text="Faltan imágenes", variable=self.missing).pack(side="left")
-        for variable in (self.query, self.platform, self.filter_state, self.missing):
-            variable.trace_add("write", lambda *_: self.filter())
-        split = ttk.Panedwindow(frame, orient="vertical" if self.compact else "horizontal")
-        split.pack(fill="both", expand=True)
-        left = ttk.Frame(split)
-        right = ttk.Frame(split, padding=(12, 0, 0, 0))
-        split.add(left, weight=3); split.add(right, weight=2)
-        self.games = self.tree(left, ("title", "system", "status", "media"),
-            ("Título", "Sistema", "Editorial", "Imágenes"), (270, 165, 110, 90), "extended")
-        self.games.bind("<<TreeviewSelect>>", self.show_game)
-        for column in ("title","system","status","media"):
-            self.games.heading(column,command=lambda col=column:self.sort(col))
-        footer = ttk.Frame(left)
-        footer.pack(fill="x", pady=(8, 0))
-        self.pagination = tk.StringVar(value="0 resultados")
-        ttk.Label(footer, textvariable=self.pagination).pack(side="left")
-        ttk.Button(footer, text="Anterior", command=lambda: self.turn_page(-1)).pack(side="right")
-        ttk.Button(footer, text="Siguiente", command=lambda: self.turn_page(1)).pack(side="right", padx=6)
-        self.game_title = tk.StringVar(value="Selecciona un juego")
-        ttk.Label(right, textvariable=self.game_title, font=("Sans", 15, "bold"), wraplength=350).pack(anchor="w")
-        self.game_meta = tk.StringVar()
-        ttk.Label(right, textvariable=self.game_meta, style="Muted.TLabel", wraplength=350).pack(anchor="w", pady=(5, 8))
-        self.image_role = tk.StringVar(value="cover")
-        roles = ttk.Frame(right)
-        roles.pack(fill="x")
-        for label, role in (("Carátula", "cover"), ("Logo", "logo"), ("Captura", "screenshot")):
-            ttk.Radiobutton(roles, text=label, value=role, variable=self.image_role,
-                            command=self.request_image).pack(side="left", padx=(0, 8))
-        self.picture = tk.Label(right, bg=PANEL, fg=MUTED, text="Sin imagen", height=11)
-        self.picture.pack(fill="x", pady=8)
-        self.description = tk.Text(right, wrap="word", height=6, bg=PANEL, fg=FG, relief="flat",
-                                   padx=10, pady=8, font=("Sans", 10))
-        self.description.pack(fill="both", expand=True)
-        self.description.configure(state="disabled")
-        ttk.Button(right, text="Editar ficha…", command=self.edit_game).pack(anchor="w", pady=(8,0))
-        ttk.Button(right, text="Buscar ficha (ScreenScraper)…", command=self.scrape_one).pack(anchor="w", pady=(5,0))
-        ttk.Button(right, text="Completar datos ausentes…", command=self.scrape_repair).pack(anchor="w", pady=(5,0))
-        ttk.Button(right, text="Plan de retirada…", command=self.withdraw_plan).pack(anchor="w", pady=(5,0))
-        ttk.Button(right, text="Preparar manifiestos seleccionados…",
-                   command=self.manifests).pack(anchor="w", pady=(8, 0))
-        ttk.Button(right,text="Generar todos / pendientes…",command=self.batch_manifests).pack(anchor="w",pady=(5,0))
-
-    def build_import(self):
-        frame = self.import_tab
-        self.heading(frame, "Importar juegos", "Selecciona la carpeta de una plataforma o una carpeta con subcarpetas por sistema.")
-        self.source = tk.StringVar()
-        self.import_platform = tk.StringVar()
-        self.input_row(frame, "Carpeta de origen", self.source, "dir")
-        self.input_row(frame, "Plataforma (opcional)", self.import_platform)
-        ttk.Label(frame, text="Vacío = detectar por subcarpeta. Ports: usa plataforma ports, con ports/ y ports_scripts/.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(3, 10))
-        bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
-        ttk.Button(bar,text="Importar port (analizar)",command=self.plan_port).pack(side="left",padx=4)
-        ttk.Button(frame,text="Preparar manifiesto nativo SMG…",command=self.native_draft).pack(anchor="w",pady=4)
-        ttk.Button(frame,text="Preparar catálogo firmado con SMG…",command=self.native_release).pack(anchor="w",pady=4)
-        ttk.Button(bar, text="Analizar archivos", style="Accent.TButton", command=self.plan).pack(side="left")
-        ttk.Button(bar, text="Abrir plan existente…", command=self.open_plan).pack(side="left", padx=8)
-        ttk.Button(bar, text="Importar plan aprobado…", command=self.import_approved).pack(side="left", padx=8)
-        self.plan_summary = tk.StringVar(value="Sin plan. No se copiará ni sobrescribirá ningún juego.")
-        ttk.Label(frame, textvariable=self.plan_summary, wraplength=970).pack(anchor="w", pady=8)
-        self.plan_filter = tk.StringVar(value="Todos")
-        ttk.Combobox(frame, textvariable=self.plan_filter, values=["Todos", *PLAN_LABELS.values()],
-                     state="readonly", width=25).pack(anchor="w", pady=(0, 8))
-        self.plan_filter.trace_add("write", lambda *_: self.render_plan())
-        self.plan_table = self.tree(frame, ("path", "system", "size", "state"),
-                                    ("Destino previsto", "Sistema", "Tamaño", "Resultado"),
-                                    (600, 110, 100, 180))
-
-    def build_editor(self):
-        frame = self.editor_tab
-        self.heading(frame, "Preparar catálogo incremental", "Reutiliza entregas C13 existentes; no realiza peticiones a ScreenScraper.")
-        self.batch = tk.StringVar()
-        self.input_row(frame, "Carpeta de lotes C13", self.batch, "dir")
-        bar = ttk.Frame(frame); bar.pack(fill="x", pady=12)
-        ttk.Button(bar, text="Preparar catálogo sin firma", style="Accent.TButton", command=self.catalog).pack(side="left")
-        ttk.Button(bar, text="Reconciliar copia editorial", command=self.editorial).pack(side="left", padx=10)
-        nextbar=ttk.Frame(frame); nextbar.pack(fill="x",pady=6)
-        ttk.Button(nextbar,text="Scraping de juegos nuevos…",command=self.scrape).pack(side="left")
-        ttk.Button(nextbar,text="Completar fichas pendientes…",command=lambda:self.scrape_repair(all_pending=True)).pack(side="left")
-        ttk.Button(nextbar,text="Firmar candidato local…",command=self.seal).pack(side="left",padx=8)
-        ttk.Button(nextbar,text="Publicar en GitHub…",command=self.publish_catalog).pack(side="left",padx=8)
-        self.editor_info = tk.StringVar(value="La firma crea un commit local verificable. No se publica en GitHub. El scraping acepta RW; verifica la estabilidad de los recursos.")
-        ttk.Label(frame, textvariable=self.editor_info, wraplength=920).pack(anchor="w", pady=12)
-        self.editor_log = tk.Text(frame, bg=PANEL, fg=FG, relief="flat", height=18, padx=12, pady=10)
-        self.editor_log.pack(fill="both", expand=True); self.editor_log.configure(state="disabled")
-
-    def build_tasks(self):
-        frame = self.tasks_tab
-        self.heading(frame, "Cola de tareas", "Una tarea a la vez. Con servicio activo, los lotes de manifiestos se recuperan tras reinicio.")
-        self.task_table = self.tree(frame, ("detail", "state", "created"),
-                                    ("Tarea", "Estado", "Creada"), (450, 180, 190))
-        self.task_table.bind("<<TreeviewSelect>>", lambda _: self.show_task())
-        bar = ttk.Frame(frame); bar.pack(fill="x", pady=8)
-        ttk.Button(bar, text="Cancelar seleccionada", command=self.cancel).pack(side="left")
-        ttk.Button(bar, text="Ver resultado", command=self.open_result).pack(side="left", padx=8)
-        if getattr(self.args,"persistent",False):
-            ttk.Button(bar,text="Reanudar lote",command=self.resume_batch).pack(side="left",padx=4)
-        self.activity = ttk.Progressbar(bar, mode="indeterminate", length=120)
-        self.activity.pack(side="right")
-        self.task_log = tk.Text(frame, bg=PANEL, fg=FG, height=9, relief="flat", padx=10, pady=8)
-        self.task_log.pack(fill="x"); self.task_log.configure(state="disabled")
-        self.refresh_jobs()
-
-    def build_setup(self):
-        frame = self.setup_tab
-        self.heading(frame, "Fuentes de trabajo", "El commit de distribución y la clave pública fijan la base de lectura. La vista candidata es local y no firmada.")
-        self.dist = tk.StringVar(value=str(self.args.dist))
-        self.ref = tk.StringVar(value=self.args.ref)
-        self.key = tk.StringVar(value=str(self.args.public_key))
-        self.stage = tk.StringVar(value=str(self.args.stage or ""))
-        self.db = tk.StringVar(value=str(self.args.database or ""))
-        self.planner = tk.StringVar(value=str(self.args.planner))
-        self.worker = tk.StringVar(value=str(getattr(self.args,"worker",self.args.planner.with_name("gamingcloud-worker.py"))))
-        for label, var, mode in (("Repositorio distribución", self.dist, "dir"), ("Commit de referencia", self.ref, None),
-                ("Clave pública", self.key, "file"), ("Catálogo candidato", self.stage, "dir"),
-                ("Base editorial SQLite", self.db, "file"), ("Planificador Skyscraper", self.planner, "file"), ("Worker Skyscraper N21",self.worker,"file")):
-            self.input_row(frame, label, var, mode)
-        ttk.Button(frame, text="Cargar biblioteca", style="Accent.TButton", command=self.load_library).pack(anchor="w", pady=12)
-        ttk.Label(frame, text="Carpeta de resultados: " + str(self.jobs.state), style="Muted.TLabel",
-                  wraplength=900).pack(anchor="w", pady=8)
-
-    def show_workspace(self, doc):
-        for var, key in ((self.dist,"dist"),(self.ref,"ref"),(self.key,"public-key"),
-                         (self.stage,"stage"),(self.db,"database")):
-            var.set(doc[key])
-
+        p=self.pages["library"]; self.title(p,"Biblioteca","Explora y edita el catálogo de juegos")
+        self.metrics=box(False,12); p.append(self.metrics)
+        self.summary=label("Cargando…","dim-label"); p.append(self.summary)
+        filters=box(False,8); p.append(filters)
+        self.query=Gtk.SearchEntry(); self.query.set_property("placeholder-text","Buscar juegos…"); self.query.set_hexpand(True); filters.append(self.query)
+        self.platform=Gtk.DropDown.new_from_strings(["Todas las plataformas"]); filters.append(self.platform)
+        self.status_filter=Gtk.DropDown.new_from_strings(["Todos los estados",*STATUS.values()]); filters.append(self.status_filter)
+        self.list_mode=Gtk.ToggleButton(icon_name="view-list-symbolic",tooltip_text="Alternar lista y cuadrícula"); self.list_mode.set_active(True); filters.append(self.list_mode)
+        self.missing=Gtk.CheckButton(label="Sin imágenes"); filters.append(self.missing)
+        for w,signal in ((self.query,"search-changed"),(self.platform,"notify::selected"),(self.status_filter,"notify::selected"),(self.missing,"toggled"),(self.list_mode,"toggled")):
+            w.connect(signal,lambda *_:self.filter())
+        self.platform_ids=[]
+        panel=Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL,wide_handle=True); panel.set_vexpand(True); p.append(panel)
+        self.cards=Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,max_children_per_line=6,min_children_per_line=1,column_spacing=10,row_spacing=10)
+        self.cards.set_valign(Gtk.Align.START); sc=scroll(self.cards); sc.set_hexpand(True); panel.set_start_child(sc); panel.set_resize_start_child(True); panel.set_shrink_start_child(False)
+        self.detail=box(); self.detail.set_size_request(350,-1); panel.set_end_child(scroll(self.detail)); panel.set_position(490); panel.set_shrink_end_child(False)
+        self.page_label=label(""); bar=box(False); p.append(bar)
+        bar.append(button("Anterior",lambda:self.turn(-1),"go-previous-symbolic")); bar.append(self.page_label)
+        bar.append(button("Siguiente",lambda:self.turn(1),"go-next-symbolic"))
+        self.buttons(p,[("Añadir juegos",lambda:self.navigate("import"),"list-add-symbolic",True),
+            ("Completar datos",lambda:self.scrape_repair(True),"system-search-symbolic",False),
+            ("Preparar catálogo",lambda:self.guarded(self.catalog),"document-new-symbolic",False),
+            ("Firmar candidato",lambda:self.guarded(self.seal),"emblem-ok-symbolic",False),
+            ("Publicar",lambda:self.guarded(self.publish_catalog),"document-send-symbolic",False)])
+        self.show_detail()
     def load_library(self):
-        if self.pending_load is not None:
-            messagebox.showinfo("Biblioteca","Espera a que termine la carga actual.",parent=self.root); return
-        current = workspace.read(self.jobs.state)
-        fields = (self.dist.get(),self.ref.get(),self.key.get(),self.stage.get(),self.db.get())
-        if current != self.workspace:
-            self.workspace = current
-            if current is not None:
-                self.show_workspace(current)
-                fields = (current["dist"],current["ref"],current["public-key"],current["stage"],current["database"])
-        if current is not None and fields != tuple(current[k] for k in ("dist","ref","public-key","stage","database")):
-            if not messagebox.askyesno("Cambiar biblioteca activa",
-                    "Se conservará el candidato anterior en disco. ¿Activar explícitamente estas otras rutas?",
-                    parent=self.root):
-                self.show_workspace(current)
-                return
-        self.subtitle.set("Validando catálogo…")
-        self.loading_workspace = current
+        if self.pending_load is not None: return
+        current=workspace.read(self.jobs.state)
+        self.workspace=current
+        self.signed=None; self.remote_verified=None
+        fields=(current["dist"],current["ref"],current["public-key"],current["stage"],current["database"]) if current else (self.args.dist,self.args.ref,self.args.public_key,self.args.stage,self.args.database)
         def verify():
-            lib = Library.load(*fields[:3], fields[3] or None, fields[4] or None)
-            wanted = (current is None or fields != tuple(current[k] for k in ("dist","ref","public-key","stage","database")))
-            active = workspace.activate(self.jobs.state,current,*fields) if wanted else current
-            if workspace.read(self.jobs.state) != active or lib.manifest["generation"] != active["generation"]:
-                raise ValueError("WORKSPACE_CHANGED")
-            return lib, active
-        self.pending_load = self.pool.submit(verify)
-
-    def use_job_result(self, jid, **changes):
-        previous = self.jobs.rows[jid].get("workspace")
-        if previous is None:
-            raise ValueError("Resultado anterior a la persistencia; usa recuperación explícita.")
-        self.workspace = workspace.choose(self.jobs.state,previous,**changes)
-        self.show_workspace(self.workspace)
-        self.load_library()
-
+            lib=Library.load(*fields[:3],fields[3] or None,fields[4] or None)
+            active=current or workspace.activate(self.jobs.state,None,*fields)
+            if workspace.read(self.jobs.state)!=active or lib.manifest["generation"]!=active["generation"]: raise ValueError("WORKSPACE_CHANGED")
+            return lib,active
+        self.pending_load=self.pool.submit(verify)
     def loaded(self):
-        self.platform_labels={f"{platform_name(p)} [{p}]":p for p in {r["platform"] for r in self.library.games.values()}}
-        self.platform_box.configure(values=["Todas", *sorted(self.platform_labels)])
-        self.platform.set("Todas")
-        counts = self.library.counts()
-        total = len(self.library.games)
-        for label, value in (("Juegos", total), ("Completos", counts["READY"]), ("Incompletos", counts["INCOMPLETE"]),
-                             ("Ports nativos", counts["NATIVE"]),
-                             ("Sin estado / otros", total-counts["READY"]-counts["INCOMPLETE"]-counts["NATIVE"])):
-            self.metric[label].set(f"{value:,}".replace(",", "."))
-        rev = self.library.manifest["revision"]
-        from gaming_manager_repair import plan
-        pending=len(plan(self.library))
-        self.subtitle.set(f"Revisión {rev} · {pending} fichas con datos ausentes · " + ("Vista candidata local, no firmada" if self.library.stage else "Base Git autenticada (local o remota)"))
-        self.filter()
-
+        self.platform_ids=sorted({r["platform"] for r in self.library.games.values()})
+        self.platform.set_model(Gtk.StringList.new(["Todas las plataformas",*[platform_name(p) for p in self.platform_ids]]))
+        self.platform.set_selected(0)
+        clear(self.metrics)
+        counts=self.library.counts()
+        for title,n,icon,style in (
+            ("Juegos",len(self.library.games),"view-grid-symbolic","accent"),
+            ("Completos",counts["READY"],"emblem-ok-symbolic","success"),
+            ("Incompletos",counts["INCOMPLETE"],"dialog-warning-symbolic","warning"),
+            ("Ports",counts["NATIVE"],"applications-games-symbolic","accent"),
+            ("Otros",len(self.library.games)-counts["READY"]-counts["INCOMPLETE"]-counts["NATIVE"],"view-list-symbolic","dim-label")):
+            card=box(False,10); card.add_css_class("card"); card.set_hexpand(True)
+            image=Gtk.Image.new_from_icon_name(icon);image.set_pixel_size(28);image.add_css_class(style);card.append(margin(image,10))
+            stats=margin(box(spacing=3),10);stats.append(label(f"{n:,}".replace(",","."),"title-2"));stats.append(label(title,"dim-label"));card.append(stats);self.metrics.append(card)
+        self.signature_dirty=True; self.signed=None; self.remote_verified=None
+        self.summary.set_text(f'Revisión {self.library.manifest["revision"]} · '+("Candidato local" if self.library.stage else "Base Git autenticada"))
+        self.filter(); self.refresh_ports(); self.refresh_catalog()
+        for k,w in self.source_fields.items(): w.set_text(self.workspace[k])
     def filter(self):
-        if self.library is None:
-            return
-        reverse = {value: key for key, value in STATUS.items()}
-        self.ids = self.library.select(self.query.get(), getattr(self,"platform_labels",{}).get(self.platform.get(),""),
-                                      reverse.get(self.filter_state.get(), ""), self.missing.get())
-        self.page = 0
-        self.apply_sort()
-        self.render_page()
-
-    def sort(self,column):
-        self.sort_desc = not self.sort_desc if self.sort_column==column else False
-        self.sort_column=column
-        self.apply_sort(); self.page=0; self.render_page()
-
-    def apply_sort(self):
-        if self.library is None: return
-        def key(gid):
-            row=self.library.games[gid]
-            value={"title":row["title"].casefold(),"system":platform_name(row["platform"]).casefold(),"status":STATUS[self.library.state(gid)],"media":len(row["images"])}[self.sort_column]
-            return value,gid
-        self.ids.sort(key=key,reverse=self.sort_desc)
-
-    def turn_page(self, delta):
-        self.page = max(0, min(self.page+delta, max(0, (len(self.ids)-1)//PAGE)))
-        self.render_page()
-
-    def render_page(self):
-        if self.library is None:
-            return
-        self.games.delete(*self.games.get_children())
-        start = self.page*PAGE
-        for gid in self.ids[start:start+PAGE]:
-            row = self.library.games[gid]
-            self.games.insert("", "end", iid=gid, values=(row["title"], platform_name(row["platform"]),
-                        STATUS[self.library.state(gid)], f"{len(row['images'])}/3"))
-        self.pagination.set(f"{len(self.ids)} juegos · Página {self.page+1}/{max(1,(len(self.ids)+PAGE-1)//PAGE)}")
-
-    def set_text(self, widget, text):
-        widget.configure(state="normal"); widget.delete("1.0", "end"); widget.insert("1.0", text); widget.configure(state="disabled")
-
-    def show_game(self, event=None):
-        selected = self.games.selection()
-        if not selected or self.library is None:
-            self.game_title.set("Selecciona un juego")
-            self.game_meta.set(""); self.set_text(self.description, "")
-            self.picture.configure(image="", text="Sin imagen", height=11)
-            self.image_token = None
-            return
-        gid = selected[0]; row = self.library.games[gid]
-        self.game_title.set(row["title"])
-        self.game_meta.set(f"{platform_name(row['platform'])} · {STATUS[self.library.state(gid)]}\n{self.library.resolver.get(gid, 'Port nativo · manifiesto independiente')}")
-        detail = "\n".join(f"{LABELS[key]}: {float(row[key])*10:.1f}/10" if key=="rating" else f"{LABELS[key]}: {row[key]}" for key in ("developer", "publisher", "genre", "release_date", "players", "rating", "region", "language") if key in row)
-        self.set_text(self.description, (row.get("description") or "Sin descripción") + ("\n\n"+detail if detail else ""))
-        self.request_image()
-
-    def request_image(self):
-        selected = self.games.selection()
-        if not selected or self.library is None:
-            return
-        gid, role = selected[0], self.image_role.get()
-        self.image_token = (id(self.library), gid, role)
-        self.picture.configure(image="", text="Cargando imagen…", height=11)
-        # Discard queued image requests; decoding/I/O never blocks the UI.
-        if self.image_future is not None:
-            self.image_future.cancel()
-        lib = self.library
-        self.image_future = self.pool.submit(self.decode_image, lib, gid, role, self.image_token)
-
-    @staticmethod
-    def decode_image(library, gid, role, token):
-        raw = library.image(gid, role)
-        if raw is None:
-            return token, None
-        from PIL import Image
-        with Image.open(io.BytesIO(raw)) as image:
-            if image.width * image.height > 32_000_000 or getattr(image, "n_frames", 1) != 1:
-                raise ValueError("IMAGE_LIMIT")
-            image.thumbnail((350, 240))
-            return token, image.convert("RGBA")
-
+        if not self.library: return
+        idx=self.platform.get_selected(); st=self.status_filter.get_selected()
+        self.ids=self.library.select(self.query.get_text(),self.platform_ids[idx-1] if 0<idx<=len(self.platform_ids) else "",list(STATUS)[st-1] if 0<st<=len(STATUS) else "",self.missing.get_active())
+        self.page=0; self.render_cards()
+    def turn(self,delta):
+        self.page=max(0,min(self.page+delta,max(0,(len(self.ids)-1)//PAGE))); self.render_cards()
+    def picture(self,width,height):
+        p=Gtk.Picture(); p.set_size_request(width,height); p.set_content_fit(Gtk.ContentFit.CONTAIN); return p
+    def queue_image(self,picture,gid,role="cover",size=(180,220)):
+        lib=self.library; epoch=self.image_epoch
+        for item in self.image_jobs[:]:
+            if item[1] is picture: item[0].cancel(); self.image_jobs.remove(item)
+        picture.set_paintable(None)
+        def decode():
+            from PIL import Image
+            raw=lib.image(gid,role)
+            if not raw: return None
+            with Image.open(io.BytesIO(raw)) as im:
+                if im.width*im.height>32000000 or getattr(im,"n_frames",1)!=1: raise ValueError("IMAGE_LIMIT")
+                im.thumbnail(size); out=io.BytesIO(); im.convert("RGBA").save(out,format="PNG"); return out.getvalue()
+        f=self.images.submit(decode); self.image_jobs.append((f,picture,epoch))
+    def render_cards(self):
+        self.image_epoch+=1
+        for f,_,_ in self.image_jobs: f.cancel()
+        self.image_jobs=[]; clear(self.cards); self.card_buttons={}
+        page_ids=self.ids[self.page*PAGE:(self.page+1)*PAGE]
+        if self.selected not in page_ids:self.selected=page_ids[0] if page_ids else None
+        list_mode=self.list_mode.get_active(); self.cards.set_max_children_per_line(1 if list_mode else 6)
+        self.page_label.set_text(f"{len(self.ids)} juegos · {self.page+1}/{max(1,(len(self.ids)+PAGE-1)//PAGE)}")
+        for gid in page_ids:
+            row=self.library.games[gid]; card=box(not list_mode,6); card.set_size_request(140 if not list_mode else 300,-1)
+            pic=self.picture(48 if list_mode else 136,48 if list_mode else 165); card.append(pic)
+            if "cover" in row["images"]: self.queue_image(pic,gid,size=(140,180))
+            else: pic.set_paintable(Gtk.IconTheme.get_for_display(self.root.get_display()).lookup_icon("applications-games-symbolic",None,48,1,Gtk.TextDirection.NONE,Gtk.IconLookupFlags(0)))
+            info=box(spacing=3); info.append(label(row["title"],"heading")); info.append(label(platform_name(row["platform"])+" · "+STATUS[self.library.state(gid)],"dim-label")); card.append(info)
+            b=Gtk.Button(child=margin(card,8)); b.add_css_class("card"); b.connect("clicked",lambda _b,g=gid:self.select_game(g)); self.cards.append(b);self.card_buttons[gid]=b
+            if gid==self.selected:b.add_css_class("suggested-action")
+        if self.selected not in self.ids: self.selected=None
+        self.show_detail()
+    def select_game(self,gid):
+        for g,b in self.card_buttons.items():
+            if g==gid:b.add_css_class("suggested-action")
+            else:b.remove_css_class("suggested-action")
+        self.selected=gid;self.show_detail()
+    def show_detail(self):
+        clear(self.detail)
+        if not self.library or self.selected not in self.library.games:
+            self.detail.append(label("Selecciona un juego","title-3")); return
+        gid=self.selected; row=self.library.games[gid]
+        self.detail.append(label(row["title"],"title-2")); self.detail.append(label(platform_name(row["platform"])+" · "+STATUS[self.library.state(gid)],"dim-label"))
+        content=box(False,12); self.detail.append(content)
+        visuals=box(spacing=8); content.append(visuals); pic=self.picture(160,220); visuals.append(pic)
+        media=box(False,4); visuals.append(media)
+        for role,title,icon in (("cover","Carátula","image-x-generic-symbolic"),("logo","Logo","applications-games-symbolic"),("screenshot","Captura","camera-photo-symbolic")):
+            b=Gtk.Button(icon_name=icon,tooltip_text=title);b.connect("clicked",lambda _b,r=role:self.queue_image(pic,gid,r,(350,240)));media.append(b)
+        self.queue_image(pic,gid,size=(350,240))
+        metadata=box(spacing=8);metadata.set_hexpand(True);content.append(metadata)
+        for k in LABELS:
+            if k not in ("title","description") and k in row:
+                val=f'{float(row[k])*100:g}%' if k=="rating" else row[k]
+                metadata.append(label(f"{LABELS[k]}: {val}","dim-label"))
+        self.detail.append(Gtk.Separator())
+        self.detail.append(label("Descripción","heading"))
+        desc=label(row.get("description") or "Sin descripción");desc.set_max_width_chars(65);self.detail.append(desc)
+        if self.library.state(gid)=="NATIVE":
+            self.detail.append(button("Gestionar port",lambda:self.select_port(gid),"applications-games-symbolic",True))
+        else:
+            self.detail.append(button("Editar ficha",self.edit_game,"document-edit-symbolic",True))
+            self.detail.append(button("Buscar metadatos",self.scrape_one,"system-search-symbolic"))
+            self.detail.append(button("Completar datos ausentes",self.scrape_repair,"list-add-symbolic"))
+            self.detail.append(button("Manifiesto",lambda:self.guarded(self.manifests),"document-properties-symbolic"))
+            self.detail.append(button("Plan de retirada",self.withdraw_plan,"edit-delete-symbolic"))
     def base_fields(self):
-        return {"dist": self.dist.get(), "ref": self.ref.get(), "public-key": self.key.get()}
-
-    def submit(self, action, fields):
+        if not self.library or not self.workspace or self.pending_load: raise ValueError("LIBRARY_NOT_READY")
+        return {k:self.workspace[k] for k in ("dist","ref","public-key")}
+    def candidate_fields(self):
+        if not self.library or not self.library.stage: raise ValueError("Carga primero un candidato local")
+        return {**self.base_fields(),"stage":self.workspace["stage"],"generation":self.workspace["generation"]}
+    def submit(self,action,fields,navigate=True):
         try:
-            if self.pending_load is not None:
-                raise ValueError("Espera a que se valide la biblioteca activa.")
-            jid = self.jobs.submit(action, fields)
-            self.refresh_jobs()
-            self.notebook.select(self.tasks_tab)
+            jid=self.jobs.submit(action,fields); self.job_id=jid; self.refresh_jobs()
+            if navigate: self.navigate("tasks")
             return jid
-        except (OSError, ValueError, KeyError) as exc:
-            if action in {"seal","catalog","native-seal","native-release"}:
-                from gaming_manager_diagnostics import lines
-                from lib.rclone_two_mount_journal import _replace_private
-                safe = lines(action, exc)
-                try:
-                    _replace_private(self.jobs.state/"last-submission-diagnostic.log",safe.encode())
-                except OSError:
-                    pass
-                messagebox.showerror("Tarea bloqueada", safe, parent=self.root)
-            else:
-                messagebox.showerror("Tarea bloqueada", str(exc), parent=self.root)
-            return False
-
-    def plan(self):
-        self.submit("plan", {"source": self.source.get(), "platform": self.import_platform.get().strip().lower()})
-
-    def build_native(self):
-        frame=self.native_tab
-        self.heading(frame,"Ports nativos","Biblioteca complementaria · no altera los juegos existentes.")
-        self.native_info=tk.StringVar(value="Pendiente de validar biblioteca")
-        ttk.Label(frame,text="Super Mario Galaxy",font=("Sans",18,"bold")).pack(anchor="w",pady=(12,8))
-        ttk.Label(frame,text="RMGE01 · ARM64 · NG acreditado desde USB · 3,39 GB de datos").pack(anchor="w")
-        ttk.Label(frame,textvariable=self.native_info,wraplength=540 if self.compact else 680).pack(anchor="w",pady=8)
-        native_actions=ttk.Frame(frame)
-        native_actions.pack(anchor="w",fill="x")
-        ttk.Button(native_actions,text="Preparar catálogo firmado (local)…",command=self.native_release).pack(side="left",pady=4)
-        ttk.Button(native_actions,text="Manifiesto sin firma…",command=self.native_draft).pack(side="left",padx=6,pady=4)
-        ttk.Separator(frame).pack(fill="x",pady=8)
-        ttk.Label(frame,text="Perfilador automático SquashFS",font=("Sans",13,"bold")).pack(anchor="w")
-        ttk.Button(frame,text="Analizar imagen local y generar perfil NG/NE…",command=self.port_profile).pack(anchor="w",pady=4)
-        ttk.Button(frame,text="Procesar bandeja de evidencias y optimizar…",
-                   command=lambda:self.port_task_config("port-evidence-cycle")).pack(anchor="w",pady=4)
-        ttk.Button(frame,text="Conexión MASTER · LAN y evidencias…",command=self.master_lan).pack(anchor="w",pady=4)
-        ttk.Button(frame,text="Verificar Galaxy existente (sin reconstruir)…",
-                   command=lambda:self.port_task_config("port-galaxy-check")).pack(anchor="w",pady=4)
-        ttk.Label(frame,text="Borradores locales · perfil físico y publicación pendientes",
-                  style="Muted.TLabel").pack(anchor="w",pady=4)
-        ttk.Label(frame,text="La ejecución remota y la descarga en EmuELEC requieren el contrato definitivo y la validación física.",wraplength=680,style="Muted.TLabel").pack(anchor="w",pady=12)
-
-    def master_lan(self):
-        from gaming_manager_lan import load, save, probe, last_received
-        state=Path(self.jobs.state)
-        try:
-            row=load(state)
-        except (OSError,ValueError,TypeError):
-            messagebox.showerror("MASTER LAN","Configuración privada inválida.",parent=self.root)
-            return
-        win=tk.Toplevel(self.root)
-        win.title("MASTER · red LAN")
-        win.transient(self.root)
-        panel=ttk.Frame(win,padding=16)
-        panel.pack(fill="both",expand=True)
-        fields={}
-        for i,(key,label) in enumerate((("host","IP de MASTER"),("port","Puerto SSH"),("user","Usuario SSH"))):
-            ttk.Label(panel,text=label).grid(row=i,column=0,sticky="w",pady=4)
-            fields[key]=tk.StringVar(value=str(row[key]))
-            ttk.Entry(panel,textvariable=fields[key],width=24).grid(row=i,column=1,sticky="ew",pady=4)
-        status=tk.StringVar()
-        last=tk.StringVar()
-        ttk.Label(panel,textvariable=status,wraplength=460).grid(row=4,column=0,columnspan=2,sticky="w",pady=6)
-        ttk.Label(panel,textvariable=last,wraplength=460).grid(row=5,column=0,columnspan=2,sticky="w",pady=6)
-        def refresh():
+        except Exception as exc:
+            from gaming_manager_diagnostics import lines
+            from lib.rclone_two_mount_journal import _replace_private
+            safe=lines(action,exc)
+            try: _replace_private(self.jobs.state/"last-submission-diagnostic.log",safe.encode())
+            except OSError: pass
+            self.notify(safe); return None
+    def guarded(self,cb):
+        try: return cb()
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as e: self.notify(str(e))
+    def build_ports(self):
+        p=self.pages["ports"]; self.title(p,"Ports nativos","Selecciona un port para gestionar sus recursos y perfiles")
+        self.port_list=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE); self.port_list.add_css_class("boxed-list")
+        p.append(self.port_list); self.port_list.connect("row-selected",lambda _l,r:self.port_details(r.gid if r else None))
+        self.port_panel=box(); p.append(scroll(self.port_panel))
+    def refresh_ports(self):
+        clear(self.port_list)
+        for gid in self.library.select(state="NATIVE"):
+            row=Adw.ActionRow(title=self.library.games[gid]["title"],subtitle=gid,use_markup=False)
+            row.gid=gid; row.add_prefix(Gtk.Image.new_from_icon_name("applications-games-symbolic")); self.port_list.append(row)
+        if self.port_list.get_first_child(): self.port_list.select_row(self.port_list.get_first_child())
+        else: self.port_details(None)
+    def select_port(self,gid):
+        self.navigate("ports"); row=self.port_list.get_first_child()
+        while row:
+            if row.gid==gid: self.port_list.select_row(row); break
+            row=row.get_next_sibling()
+    def port_details(self,gid):
+        self.port_gid=gid; clear(self.port_panel)
+        if not gid or not self.library: self.port_panel.append(label("No hay ports nativos en la biblioteca")); return
+        row=self.library.games[gid]
+        self.port_panel.append(label(row["title"],"title-2"))
+        self.port_panel.append(label("Revisión de recursos: "+row["resource_revision"],"dim-label"))
+        self.port_panel.append(label("Perfiles NG / NE · borradores locales, homologación física pendiente"))
+        self.port_panel.append(button("Generar perfil automático",lambda:self.guarded(self.port_profile),"system-run-symbolic",True))
+        self.port_panel.append(button("Importar evidencias y optimizar",lambda:self.guarded(lambda:self.port_config("port-evidence-cycle")),"document-open-symbolic"))
+        from gaming_manager_port_tasks import GALAXY_ID
+        if gid==GALAXY_ID:
+            self.port_panel.append(button("Verificar imagen existente",lambda:self.guarded(lambda:self.port_config("port-galaxy-check")),"emblem-ok-symbolic"))
+            exp=Gtk.Expander(label="Operaciones del manifiesto piloto existente"); b=box()
+            b.append(button("Preparar manifiesto local",lambda:self.guarded(lambda:self.native_action("native-draft"))))
+            b.append(button("Firma nativa local",lambda:self.guarded(lambda:self.native_action("native-release")))); exp.set_child(b); self.port_panel.append(exp)
+        for jid,job in sorted(self.jobs.rows.items(),key=lambda x:x[1]["created"],reverse=True):
+            if job.get("status")!="DONE" or job.get("action") not in PORT_TASKS:continue
             try:
-                received=last_received(state)
-                last.set("Última evidencia SSH: "+(received["received_at"]+" · "+received["id"][:16] if received else "Sin recepción acreditada"))
-            except (OSError,ValueError,RuntimeError):
-                last.set("Ledger no disponible")
-            except Exception:
-                last.set("Ledger no disponible")
-        def store():
-            try:
-                save(state,{"host":fields["host"].get().strip(),"port":int(fields["port"].get()),"user":fields["user"].get().strip()})
-                status.set("Guardado. Si cambia el destino, revisar la confianza y autorización SSH.")
-                refresh()
-                return True
-            except (OSError,ValueError,TypeError):
-                status.set("Configuración inválida: solo IPv4 LAN privada y puerto válido.")
-                return False
-        def check():
-            if not store(): return
-            button.state(["disabled"])
-            status.set("Comprobando ruta LAN y autenticación SSH…")
-            pool=ThreadPoolExecutor(max_workers=1)
-            future=pool.submit(probe,state)
-            pool.shutdown(wait=False)
-            def poll():
-                if not win.winfo_exists(): return
-                if not future.done():
-                    win.after(150,poll);return
-                try:
-                    r=future.result()
-                    status.set(f'Ubuntu: {r["source"]} · {r["interface"]} · TCP: {r["tcp"]} · SSH: {r["authentication"]}')
-                except Exception:
-                    status.set("HOLD: ruta LAN directa no acreditada o prueba fallida.")
-                button.state(["!disabled"])
-                refresh()
-            win.after(150,poll)
-        ttk.Button(panel,text="Guardar",command=store).grid(row=3,column=0,sticky="w",pady=8)
-        button=ttk.Button(panel,text="Comprobar conexión",command=check)
-        button.grid(row=3,column=1,sticky="e",pady=8)
-        ttk.Button(panel,text="Actualizar última evidencia",command=refresh).grid(row=6,column=0,columnspan=2,sticky="w")
-        status.set("Sin comprobar · transporte de laboratorio")
-        refresh()
-
+                report=prefs.result_report(self.jobs.state,jid)
+                if any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published")):continue
+                request=c.decode(read_handoff(self.jobs.state/jid,"port-request.json",16384))
+                if job["action"]=="port-profile":
+                    from gaming_manager_port_analyzer import read_json
+                    from lib import native_port_manifest as native
+                    source=read_json(Path(request["port"]))
+                    if native.sha(native.canonical(source))!=request["port_sha256"]:continue
+                    prefs.port_matches(self.library,gid,source)
+                    profiles=report["result"]["profile"]["descriptor_draft"]["profiles"]
+                else:
+                    # Historical evidence is displayed only if its authenticated context still identifies this port.
+                    from lib import gaming_runtime_evidence_export as ex
+                    raw=ex.private_read(Path(request["context"]),8192)
+                    if c.digest(raw)!=request["context_sha256"]:continue
+                    ctx=ex.decode(raw,8192)
+                    if ctx["game_id"]!=gid or ctx["catalog_parent"]!=self.workspace["ref"]:
+                        # Context generation may be the signed parent of the candidate; avoid claiming current profile.
+                        continue
+                    review=report["result"].get("review")
+                    profiles=review["descriptor_draft"]["profiles"] if review else {}
+                if profiles:
+                    self.port_panel.append(label("Último borrador verificado","heading"))
+                    for target,profile in sorted(profiles.items()):
+                        self.port_panel.append(label(f'{target} · {profile["strategy"]} · {human_bytes(profile["preload_bytes"])}'))
+                    break
+            except (OSError,ValueError,TypeError,KeyError):continue
+        self.port_panel.append(label("Los perfiles no se firman ni publican desde este flujo hasta completar la homologación.","dim-label"))
     def port_profile(self):
         from gaming_manager_port_tasks import profile_request
-        port=native_picker(title="Manifiesto de recursos del port (JSON)",
-                           filetypes=[("JSON","*.json")],parent=self.root)
+        from gaming_manager_port_analyzer import read_json
+        gid=self.port_gid
+        port=self.choose_path(title="Manifiesto de recursos del port")
         if not port: return
-        bundle=native_picker(directory=True,title="Carpeta SquashFS preparada (imagen, árbol e inventario)",parent=self.root)
+        prefs.port_matches(self.library,gid,read_json(Path(port)))
+        bundle=self.choose_path(directory=True,title="Carpeta SquashFS preparada")
         if not bundle: return
-        mbps=simpledialog.askinteger("Red de referencia","Velocidad nominal (Mbps)",initialvalue=100,
-                                     minvalue=1,maxvalue=10000,parent=self.root)
-        if mbps is None: return
-        try:
-            self.submit("port-profile",{"request":profile_request(port,bundle,mbps*1000000)})
-        except (OSError,ValueError,TypeError,KeyError) as exc:
-            messagebox.showerror("Perfil bloqueado",str(exc),parent=self.root)
-
-    def port_task_config(self, action):
-        from gaming_manager_port_tasks import pinned_request, MAX_REQUEST
+        if gid!=self.port_gid:raise ValueError("PORT_SELECTION_MISMATCH")
+        prefs.port_matches(self.library,gid,read_json(Path(port)))
+        self.submit("port-profile",{"request":profile_request(port,bundle,self.preferences["reference_link_bps"])})
+    def port_config(self,action):
+        from gaming_manager_port_tasks import pinned_request, MAX_REQUEST, base_inputs
         from lib import gaming_runtime_evidence_export as ex
-        path=native_picker(title="Configuración local aprobada (sin claves privadas)",
-                           filetypes=[("JSON","*.json")],parent=self.root)
+        path=self.choose_path(title="Configuración autenticada de este port")
         if not path: return
-        try:
-            config=ex.decode(ex.private_read(Path(path),MAX_REQUEST),MAX_REQUEST)
-            self.submit(action,{"request":pinned_request(action,config)})
-        except (OSError,ValueError,TypeError,KeyError):
-            messagebox.showerror("Tarea bloqueada","Configuración privada inválida o incompleta.",parent=self.root)
-
-    def show_port_result(self, output, action):
-        report=c.decode(read_handoff(output,"report.json",16*1024**2))
-        if (report.get("schema")!="gaming-manager-port-task/1" or report.get("action")!=action
-                or any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published"))):
-            raise ValueError("Informe de perfil inválido")
-        result=report["result"]
-        lines=[result["status"],"Homologación física y publicación: HOLD"]
-        if action=="port-profile":
-            draft=result["profile"]
-            lines.append(f'Referencia: {draft["reference_link_bps"]/1000000:g} Mbps')
-            for target,config in sorted(draft["descriptor_draft"]["profiles"].items()):
-                lines.append(f'{target}: {config["strategy"]} · {human_bytes(config["preload_bytes"])}')
-            for row in result["simulation"]["results"]:
-                lines.append(f'{row["target"]} / {row["scenario"]}: {row["recommendation"]}')
-        elif action=="port-evidence-cycle":
-            lines.append(f'Importadas: {len(result["imported"])} · existentes: {len(result["existing"])} · rechazadas: {len(result["rejected"])}')
-            review=result["review"]
-            if review:
-                lines.append("Revisión propuesta: "+str(review["descriptor_draft"]["profile_revision"]))
-                for target,diag in sorted(review["targets"].items()):
-                    lines.append(f'{target}: {diag["state"]} · evidencias: {len(diag["evidence_used"])}')
-        else:
-            lines.append("Imagen: "+result["integrity"]["image_sha256"])
-            lines.append("Verity: "+result["integrity"]["verity_verify"])
-        lines.append("Informe completo: "+str(output/"report.json"))
-        self.editor_info.set("Perfil de port · "+result["status"])
-        self.set_text(self.editor_log,"\n".join(lines))
-        self.notebook.select(self.editor_tab)
-
-    def native_release(self):
-        if self.library is None or self.workspace is None:
-            messagebox.showinfo("Firma nativa","Carga primero la biblioteca activa.",parent=self.root)
-            return
-        inventory=native_picker(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],initialdir=str(Path.home()/"Downloads"),parent=self.root)
+        req=pinned_request(action,ex.decode(ex.private_read(Path(path),MAX_REQUEST),MAX_REQUEST))
+        port,_,ctx=base_inputs(req)
+        if ctx["game_id"]!=self.port_gid: raise ValueError("PORT_SELECTION_MISMATCH")
+        prefs.port_matches(self.library,self.port_gid,port)
+        self.submit(action,{"request":req})
+    def native_action(self,action):
+        from gaming_manager_port_tasks import GALAXY_ID
+        if self.port_gid!=GALAXY_ID: raise ValueError("NATIVE_PILOT_ONLY")
+        inventory=self.choose_path(title="Inventario acreditado del piloto")
         if not inventory: return
-        key=native_picker(title="Clave existente navigation-signing.pem",initialdir=str(Path.home()/".config/masqelec/gaming-producer"),parent=self.root)
-        if key and simpledialog.askstring("Firma nativa","Firmar el catálogo activo y SMG en un candidato Git local. No se publicará ni cambiará la biblioteca activa. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
-            self.submit("native-release",{**self.base_fields(),"inventory":inventory,"signing-key":key,
-                       "state":self.jobs.state,"stage":self.library.stage or "",
-                       "generation":self.library.manifest["generation"],"approved":True})
-
-    def native_draft(self):
-        path=native_picker(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
-        if path:
-            self.submit("native-draft",{"inventory":path})
-
-    def native_seal(self):
-        if self.library is None or self.library.stage is not None:
-            messagebox.showinfo("Firma nativa","Selecciona primero una base autenticada sin candidato editorial pendiente.",parent=self.root)
-            return
-        inventory=native_picker(title="Inventario SMG acreditado",filetypes=[("JSON","*.json")],parent=self.root)
-        if not inventory: return
-        key=native_picker(title="Clave privada existente",parent=self.root)
-        if key and simpledialog.askstring("Firma nativa","Candidato Git local; sin publicar ni habilitar juego. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
-            self.submit("native-seal",{**self.base_fields(),"inventory":inventory,"signing-key":key,"approved":True})
-
+        if action=="native-draft": self.submit(action,{"inventory":inventory}); return
+        key=self.signing_key()
+        if self.authorize("Firma local","No activa ni publica el catálogo.","FIRMAR"):
+            self.submit(action,{**self.base_fields(),"inventory":inventory,"signing-key":key,"state":self.jobs.state,"stage":self.workspace["stage"],"generation":self.workspace["generation"],"approved":True})
+    def input_row(self,parent,title,value="",directory=None):
+        row=box(False,8); row.append(label(title)); w=entry(value); row.append(w)
+        if directory is not None:
+            def pick():
+                p=native_picker(self.root,directory=directory,initialdir=w.get_text())
+                if p: w.set_text(p)
+            row.append(button("",pick,"folder-open-symbolic"))
+        parent.append(row); return w
+    def build_import(self):
+        p=self.pages["import"]; self.title(p,"Importar juegos","Analiza los archivos y revisa el plan antes de transferirlos")
+        self.source=self.input_row(p,"Origen",directory=True)
+        self.import_platform=self.input_row(p,"Plataforma (opcional)")
+        self.buttons(p,[("Analizar",lambda:self.guarded(self.plan),"system-search-symbolic",True),("Abrir plan",lambda:self.guarded(self.open_plan),"folder-open-symbolic",False),("Importar port",lambda:self.guarded(self.plan_port),"applications-games-symbolic",False)])
+        self.plan_summary=label("Sin plan"); p.append(self.plan_summary)
+        self.plan_view=textview(); p.append(scroll(self.plan_view))
+        p.append(button("Importar plan revisado",lambda:self.guarded(self.import_approved),"document-save-symbolic",True))
+    def plan(self): self.submit("plan",{"source":self.source.get_text(),"platform":self.import_platform.get_text().strip().lower()})
     def plan_port(self):
-        path=native_picker(directory=True,title="Carpeta con ports/ y ports_scripts/",parent=self.root)
-        if path:
-            self.source.set(path); self.import_platform.set("ports"); self.plan()
-
+        p=self.choose_path(directory=True,title="Carpeta con ports/ y ports_scripts/")
+        if p: self.source.set_text(p); self.import_platform.set_text("ports"); self.plan()
     def open_plan(self):
-        path = native_picker(directory=True,parent=self.root)
-        if path:
-            self.load_plan(Path(path))
-
-    def load_plan(self, path):
-        self.plan_path=None; self.plan_sha=None; self.plan_rows=[]
-        self.render_plan()
-        try:
-            self.plan_rows, counts, sha = import_review(path)
-            self.plan_path, self.plan_sha = Path(path)/"plan.json", sha
-            self.plan_summary.set(" · ".join(f"{PLAN_LABELS[k]}: {v}" for k,v in sorted(counts.items())) +
-                                  f"  |  SHA-256 {sha[:16]}…")
-            self.render_plan()
-            self.notebook.select(self.import_tab)
-            review=Path(path)/"review.json"
-            if review.is_file():
-                report=c.decode(read_handoff(Path(path),"review.json",8*1024**2))
-                items=report["items"]
-                details="\n".join(f"{r['source']}: {r['reason']}" for r in items[:20])
-                self.plan_summary.set(self.plan_summary.get()+f" · {len(items)} pendientes de revisar")
-                messagebox.showwarning("Archivos sin importar",f"{len(items)} archivos quedaron fuera del plan. "
-                    "Los demás se pueden importar por separado si no tienen conflictos. "
-                    "Resuelve la plataforma o dependencias y vuelve a planificar.\n\n"+details,parent=self.root)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            messagebox.showerror("Plan no válido", str(exc), parent=self.root)
-
-    def render_plan(self):
-        self.plan_table.delete(*self.plan_table.get_children())
-        wanted = self.plan_filter.get()
-        rows = [r for r in self.plan_rows if wanted == "Todos" or PLAN_LABELS[r["state"]] == wanted]
-        for r in rows[:5000]:
-            self.plan_table.insert("", "end", values=(r["destination"], r["platform"],
-                                     human_bytes(r["size"]), PLAN_LABELS[r["state"]]))
-        if len(rows) > 5000:
-            self.status.set("Vista limitada a 5.000 filas; el plan JSON conserva todas.")
-
-    def catalog(self):
-        try:
-            batches = batch_dirs(self.batch.get()) if self.batch.get() else []
-            batches=list(dict.fromkeys([*batches,*self.extra_batches]))
-            fields={**self.base_fields(),"batches":batches}
-            if self.library and self.library.stage: fields["previous-stage"]=self.library.stage
-            self.submit("catalog",fields)
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Lotes inválidos", str(exc), parent=self.root)
-
-    def editorial(self):
-        if self.library is None or self.library.mapping is None or not self.db.get():
-            messagebox.showinfo("Plan editorial", "Carga un catálogo candidato y una base editorial.", parent=self.root)
-            return
-        self.submit("scraper-preview", {"planner": self.planner.get(), "database": self.db.get(),
-                                       "mapping": self.library.mapping})
-
-    def candidate_fields(self):
-        if self.library is None or self.library.stage is None:
-            raise ValueError("Carga primero un candidato local")
-        return {**self.base_fields(),"stage":self.library.stage,"generation":self.library.manifest["generation"]}
-
+        p=self.choose_path(directory=True,title="Resultado del plan")
+        if p: self.load_plan(Path(p))
+    def load_plan(self,path):
+        self.plan_path=None; self.plan_rows=[]; self.plan_sha=None
+        rows,counts,sha=import_review(path); self.plan_path=Path(path)/"plan.json"; self.plan_rows=rows; self.plan_sha=sha
+        self.plan_summary.set_text(" · ".join(f"{PLAN_LABELS[k]}: {v}" for k,v in sorted(counts.items()))+f" · SHA-256 {sha[:16]}…")
+        lines=[f'{PLAN_LABELS[r["state"]]} · {r["destination"]} · {human_bytes(r["size"])}' for r in rows[:5000]]
+        if (Path(path)/"review.json").is_file():
+            report=c.decode(read_handoff(Path(path),"review.json",8*1024**2))
+            lines+=["Archivos excluidos del plan:"]+[f'{r["source"]}: {r["reason"]}' for r in report["items"][:100]]
+        self.plan_view.get_buffer().set_text("\n".join(lines)); self.navigate("import")
     def import_approved(self):
-        if not self.plan_path or not self.plan_rows:
-            messagebox.showinfo("Importación","Analiza y revisa primero un plan.",parent=self.root); return
-        if any(row["state"] not in {"NEW","IDENTICAL"} for row in self.plan_rows):
-            blocked=Counter(r["state"] for r in self.plan_rows if r["state"] not in {"NEW","IDENTICAL"})
-            details="\n".join(f"{PLAN_LABELS[k]}: {v}" for k,v in blocked.items())
-            messagebox.showerror("Importación","El plan no se puede transferir:\n"+details+"\nRevisa las filas marcadas.",parent=self.root); return
-        probe=simpledialog.askstring("Prueba de transporte","Identificador de prueba crypt PASS del mismo acceso OneDrive:",parent=self.root)
+        if not self.plan_path or not self.plan_rows or any(r["state"] not in {"NEW","IDENTICAL"} for r in self.plan_rows): raise ValueError("Revisa primero un plan sin conflictos.")
+        probe=self.ask("Prueba de transporte","Identificador crypt PASS de este acceso OneDrive",value="")
         if not probe: return
-        count=sum(row["state"]=="NEW" for row in self.plan_rows)
-        size=sum(row["size"] for row in self.plan_rows if row["state"]=="NEW")
-        answer=simpledialog.askstring("Confirmar escritura real",
-            f"{count} nuevos · {human_bytes(size)}\nSHA del plan: {self.plan_sha}\n"
-            "RW permitido. Confirma que NO hay otros escritores ni cargas pendientes. "
-            "Escribe IMPORTAR para autorizar este plan exacto:",parent=self.root)
-        if answer=="IMPORTAR":
+        new=[r for r in self.plan_rows if r["state"]=="NEW"]
+        if self.authorize("Escritura real",f"{len(new)} nuevos · {human_bytes(sum(r['size'] for r in new))}\nSHA: {self.plan_sha}\nConfirma que no hay otros escritores ni cargas pendientes.","IMPORTAR"):
             self.submit("import",{"plan":self.plan_path,"sha256":self.plan_sha,"probe":probe.strip(),"approved":True})
-
-    def edit_game(self):
-        selected=self.games.selection()
-        if len(selected)!=1 or not self.library or not self.library.stage:
-            messagebox.showinfo("Editor","Selecciona un juego del candidato local.",parent=self.root); return
-        gid=selected[0]; row=self.library.games[gid]
-        if row.get("format") == "native":
-            messagebox.showinfo("Editor", "La ficha nativa está vinculada al manifiesto firmado.", parent=self.root); return
-        if any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):
-            messagebox.showinfo("Editor","Espera a que termine la tarea pendiente.",parent=self.root); return
-        fields=self.candidate_fields()
-        win=tk.Toplevel(self.root); win.title("Editar ficha · candidato local"); win.transient(self.root)
-        win.configure(bg=BG); win.geometry("650x730")
-        frame=ttk.Frame(win,padding=10); frame.pack(fill="both",expand=True)
-        variables={}
-        for key in ("title","developer","publisher","genre","release_date","players","rating","region","language"):
-            var=variables[key]=tk.StringVar(value=str(row.get(key,"")))
-            self.input_row(frame,LABELS[key]+(" (0–1)" if key=="rating" else ""),var)
-        ttk.Label(frame,text="Fecha: AAAA (01/01 convencional), DD/MM/AAAA o AAAA-MM-DD.\nValoración: 0,8 · 8/10 · 80%.",style="Muted.TLabel",wraplength=600).pack(anchor="w",pady=(2,6))
-        ttk.Label(frame,text="Descripción").pack(anchor="w")
-        desc=tk.Text(frame,height=5,wrap="word",bg=PANEL,fg=FG,insertbackground=FG,relief="solid",borderwidth=1); desc.pack(fill="x"); desc.insert("1.0",row.get("description",""))
-        images={}
-        def pick(role):
-            path=native_picker(parent=win,title="Seleccionar imagen",filetypes=[("Imágenes","*.png *.jpg *.jpeg *.webp")])
-            if path:
-                try:
-                    image,_=image_data(path)
-                    images[role]={"path":path,"sha256":image["sha256"]}
-                    image_status.set("Imágenes seleccionadas: "+", ".join(images))
-                except Exception as exc: messagebox.showerror("Imagen inválida",str(exc),parent=win)
-        bar=ttk.Frame(frame); bar.pack(fill="x",pady=5)
-        for label,role in (("Carátula","cover"),("Logo","logo"),("Captura","screenshot")):
-            ttk.Button(bar,text=label,command=lambda r=role:pick(r)).pack(side="left")
-        image_status=tk.StringVar(value="Conservar imágenes existentes")
-        ttk.Label(frame,textvariable=image_status).pack(anchor="w")
-        def save():
-            try:
-                if self.workspace is None or self.workspace["generation"] != fields["generation"]:
-                    raise ValueError("La biblioteca cambió. Abre de nuevo la ficha antes de guardar.")
-                if self.pending_load is not None or any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):
-                    raise ValueError("Espera a que termine la tarea pendiente.")
-                changes=parse_editor_fields(row,{k:v.get() for k,v in variables.items()},desc.get("1.0","end-1c"))
-                if not changes and not images: win.destroy(); return
-                raw=c.encode({"game":gid,"changes":changes,"images":images})
-                with tempfile.NamedTemporaryFile(dir=self.jobs.state,suffix=".json") as f:
-                    f.write(raw); f.flush()
-                    submitted=self.submit("edit",{**fields,"request":Path(f.name),"request-sha256":c.digest(raw)})
-                if submitted:
-                    save_button.configure(state="disabled")
-                    image_status.set("Guardando… la ventana se cerrará cuando se verifique.")
-                    def finish():
-                        if not win.winfo_exists(): return
-                        status=self.jobs.rows.get(submitted,{}).get("status")
-                        if status=="DONE":
-                            win.destroy()
-                        elif status in {"FAILED","CANCELLED","INTERRUPTED"}:
-                            save_button.configure(state="normal")
-                            image_status.set("Guardado no aplicado. Los datos del formulario se conservan.")
-                            log=self.jobs.log(submitted)
-                            messagebox.showerror("Guardado no aplicado",log[-1200:] or status,parent=win)
-                        else:
-                            win.after(450,finish)
-                    win.after(450,finish)
-            except (ValueError,OSError) as exc: messagebox.showerror("Edición",str(exc),parent=win)
-        save_button=ttk.Button(frame,text="Guardar cambios",style="Accent.TButton",command=save)
-        save_button.pack(anchor="w",pady=8)
-
-    def scrape_one(self):
-        try: fields=self.candidate_fields()
-        except ValueError as exc: messagebox.showinfo("Scraping",str(exc),parent=self.root); return
-        selected=self.games.selection()
-        if len(selected)!=1:
-            messagebox.showinfo("Scraping","Selecciona exactamente un juego.",parent=self.root); return
-        gid=selected[0]
-        if gid not in self.library.resolver:
-            messagebox.showinfo("Scraping","Los ports nativos utilizan su manifiesto, no scraping de ROM.",parent=self.root); return
-        query=simpledialog.askstring("ScreenScraper","Título de búsqueda o gameid=123. Se realizará una consulta manual; no se cambia la ROM.",
-                                      initialvalue=self.library.games[gid]["title"],parent=self.root)
-        if query and messagebox.askyesno("ScreenScraper","¿Autorizar una búsqueda real? El resultado se revisará antes de incorporarlo.",parent=self.root):
-            self.submit("scrape-one",{**fields,"worker":self.worker.get(),"game":gid,"query":query,"approved":True})
-
-    def scrape_repair(self, all_pending=False):
-        from gaming_manager_repair import plan, PROVIDERS, policy, policy_path
+    def build_catalog(self):
+        p=self.pages["catalog"]; self.title(p,"Catálogo","Preparación incremental, firma local y publicación explícita")
+        self.catalog_state=label("Pendiente de verificar","title-3"); p.append(self.catalog_state)
+        self.batch_status=label("","dim-label"); p.append(self.batch_status)
+        for t,cb,ic,accent in [("Preparar catálogo sin firma",self.catalog,"document-new-symbolic",True),("Reconciliar copia editorial",self.editorial,"view-refresh-symbolic",False),("Scraping de novedades",self.scrape,"system-search-symbolic",False),("Completar fichas pendientes",lambda:self.scrape_repair(True),"list-add-symbolic",False),("Firmar candidato local",self.seal,"document-properties-symbolic",False),("Verificar revisión publicada",self.check_remote,"network-server-symbolic",False),("Publicar catálogo",self.publish_catalog,"document-send-symbolic",False),("Lote de manifiestos",self.batch_manifests,"folder-documents-symbolic",False)]:
+            p.append(button(t,lambda f=cb:self.guarded(f),ic,accent))
+        self.catalog_log=textview(); p.append(scroll(self.catalog_log))
+    def refresh_catalog(self):
+        if not self.library: return
+        state="Candidato local sin firma verificada" if self.library.stage else "Base Git autenticada (publicación no comprobada)"
+        if self.signed: state="Candidato firmado y verificado · "+self.signed["commit"][:12]+" · "+("publicado" if self.remote_verified and self.remote_verified[0]==self.signed["commit"] else "pendiente de confirmación remota")
+        self.catalog_state.set_text(f'Revisión {self.library.manifest["revision"]} · '+state)
+        if self.remote_verified:
+            oid,rev=self.remote_verified
+            self.catalog_state.set_text(self.catalog_state.get_text()+f"\nGitHub verificado: revisión {rev} · {oid[:12]}")
         try:
-            fields=self.candidate_fields()
-            available=policy(policy_path())
-            ready=provider_choices(self.db.get(),available)
-            if not ready:
-                raise ValueError("No hay proveedores autorizados con configuración válida.")
-        except (ValueError,OSError) as exc:
-            messagebox.showinfo("Multiproveedor","Configura proveedores autorizados en scraper-providers.json. "+str(exc),parent=self.root)
-            return
-        rows=plan(self.library)
-        eligible={r["game"] for r in rows if r["qualified"]}
-        selected=[] if all_pending else list(self.games.selection())
-        if not all_pending and (not selected or not set(selected)<=eligible):
-            messagebox.showinfo("Multiproveedor","Selecciona juegos con datos ausentes y plataforma admitida.",parent=self.root)
-            return
-        if not eligible or len(selected)>100:
-            messagebox.showinfo("Multiproveedor","No hay juegos pendientes o la selección supera 100.",parent=self.root)
-            return
-        names={"launchbox":"LaunchBox","screenscraper":"ScreenScraper","thegamesdb":"TheGamesDB",
-               "mobygames":"MobyGames","igdb":"IGDB","openretro":"OpenRetro"}
-        choices={"Automático (proveedores autorizados)": "auto",
-                 **{f"{names[p]} · máximo {available[p]} consultas":p for p in ready}}
-        class ProviderDialog(simpledialog.Dialog):
-            def body(self, master):
-                ttk.Label(master,text="Proveedor de metadatos").pack(anchor="w",pady=6)
-                self.combo=ttk.Combobox(master,state="readonly",values=list(choices),width=42)
-                self.combo.current(0)
-                self.combo.pack(fill="x",pady=6)
-                return self.combo
-            def apply(self):
-                self.result=choices[self.combo.get()]
-        choice=ProviderDialog(self.root,title="Completar datos ausentes").result
-        if choice is None: return
-        limit=len(selected) if selected else simpledialog.askinteger("Completar fichas","Pendientes: "+str(len(eligible))+". Máximo a revisar:",
-                      minvalue=1,maxvalue=min(100,len(eligible)),initialvalue=min(10,len(eligible)),parent=self.root)
-        if not limit: return
-        query=None
-        if choice!="auto" and len(selected)==1:
-            query=simpledialog.askstring("Búsqueda opcional",
-                                          "ID de LaunchBox (gameid=123) o vacío para buscar por ROM." if choice=="launchbox" else "Introduce un título/consulta o deja vacío para buscar por ROM.",
-                                          initialvalue="",parent=self.root)
-            if query is None: return
-            query=query.strip() or None
-        if messagebox.askyesno("Completar fichas","¿Autorizar consultas reales? Solo se añadirán datos ausentes a un candidato sin firma. Se revisará antes de activarlo.",parent=self.root):
-            self.submit("scrape-repair",{**fields,"worker":self.worker.get(),"database":self.db.get(),
-                        "provider":choice,"limit":str(limit),"games":",".join(selected),"query":query,"approved":True})
-
-    def withdraw_plan(self):
-        try: fields=self.candidate_fields()
-        except ValueError as exc: messagebox.showinfo("Retirada",str(exc),parent=self.root); return
-        selected=self.games.selection()
-        if selected and messagebox.askyesno("Plan de retirada",f"Revisar {len(selected)} juegos seleccionados. No se elimina ningún recurso.",parent=self.root):
-            self.submit("withdraw-plan",{**fields,"games":",".join(selected)})
-
-    def scrape(self):
-        try: fields=self.candidate_fields()
-        except ValueError as exc: messagebox.showinfo("Scraping",str(exc),parent=self.root); return
-        n=simpledialog.askinteger("Nuevos juegos","Máximo de juegos nuevos (1–100). No repite READY ni intentos anteriores.",minvalue=1,maxvalue=100,initialvalue=10,parent=self.root)
-        if n and messagebox.askyesno("ScreenScraper","Se consumirán peticiones reales. Solo novedades, con recursos estables. ¿Continuar?",parent=self.root):
-            self.submit("scrape",{**fields,"worker":self.worker.get(),"limit":str(n),"database":self.db.get(),"approved":True})
-
+            batches=prefs.discover_batches(self.jobs.state,self.jobs.rows,self.workspace,self.preferences["batch_root"])
+            self.batch_status.set_text(f"{len(batches)} lotes editoriales recuperados · se validarán al preparar")
+        except (OSError,ValueError): self.batch_status.set_text("Carpeta de lotes configurada no válida")
+    def catalog(self):
+        batches=prefs.discover_batches(self.jobs.state,self.jobs.rows,self.workspace,self.preferences["batch_root"])
+        fields={**self.base_fields(),"batches":batches}
+        if self.library.stage: fields["previous-stage"]=self.library.stage
+        self.submit("catalog",fields)
+    def editorial(self):
+        if not self.library or not self.library.mapping or not self.workspace["database"]: raise ValueError("Carga un candidato y una base editorial.")
+        self.submit("scraper-preview",{"planner":self.args.planner,"database":self.workspace["database"],"mapping":self.library.mapping})
+    def signing_key(self):
+        return prefs.signing_directory(self.preferences["key_directory"],self.workspace["public-key"],(self.workspace["dist"],self.workspace["stage"],Path.home()/"GamingCloud",Path(__file__).parents[1]))/"navigation-signing.pem"
     def seal(self):
-        try: fields=self.candidate_fields()
-        except ValueError as exc: messagebox.showinfo("Firma",str(exc),parent=self.root); return
-        keydir=native_picker(directory=True,title="Directorio privado de la clave de firma existente",
-                             initialdir=str(Path.home()/".config/masqelec/gaming-producer"),parent=self.root)
-        if keydir and simpledialog.askstring("Firma local","Se comprobarán todos los recursos vivos. No se publicará. Escribe FIRMAR:",parent=self.root)=="FIRMAR":
-            self.submit("seal",{**fields,"key-directory":keydir,"approved":True})
-
-    def manifests(self):
-        gids = list(self.games.selection())
-        if not gids or self.library is None:
-            return
-        if self.library.stage is not None:
-            messagebox.showinfo("Manifiestos", "Carga la base GitHub firmada (sin carpeta candidata). "
-                                "El productor exige inventario autenticado y recursos estables.", parent=self.root)
-            return
-        policy = native_picker(title="Política de dependencias firmada", parent=self.root)
-        if not policy:
-            return
-        sha = simpledialog.askstring("Política", "SHA-256 aprobado de esta política:", parent=self.root)
-        if sha:
-            fields={**self.base_fields(),"policy":policy,"policy-sha256":sha,"games":gids}
-            if messagebox.askyesno("Manifiestos","¿Firmar localmente con la clave existente? No = preparar sin firma.",parent=self.root):
-                key=native_picker(title="Clave privada existente",parent=self.root)
-                if not key: return
-                if simpledialog.askstring("Firma","Escribe FIRMAR para autorizar:",parent=self.root)!="FIRMAR": return
-                fields.update({"signing-key":key,"approved":True})
-            self.submit("manifest",fields)
-
+        fields=self.candidate_fields(); key=self.signing_key()
+        if prefs.verified_seal(self.jobs.state,self.jobs.rows,self.library,self.workspace): raise ValueError("Ya hay un candidato firmado y verificado para esta generación.")
+        if self.authorize("Firma local","Se comprobarán todos los recursos. No se publicará ni activará.","FIRMAR"):
+            self.submit("seal",{**fields,"key-directory":key.parent,"approved":True})
+    def check_remote(self):
+        from gaming_manager_publish import check_origin, remote_head
+        from gaming_ubuntu_stage import GitBaseline,validate_baseline
+        from gaming_ubuntu_download import pinned_public
+        p=dict(self.workspace)
+        def run():
+            check_origin(Path(p["dist"])); oid=remote_head(Path(p["dist"]))
+            m,_,_=validate_baseline(GitBaseline(p["dist"],oid),pinned_public(p["public-key"]))
+            return oid,m["revision"]
+        self.check_remote_future=self.pool.submit(run); self.notify("Comprobando GitHub en modo lectura…")
     def policy_fields(self):
-        path=native_picker(title="Política de dependencias firmada",parent=self.root)
-        if not path: return None
-        sha=simpledialog.askstring("Política","SHA-256 aprobado:",parent=self.root)
-        if not sha: return None
-        return {"policy":path,"policy-sha256":sha.strip()}
-
-    def batch_manifests(self):
-        if self.library is None or self.library.stage is not None:
-            messagebox.showinfo("Manifiestos","Carga primero una base autenticada, o firma el candidato local.",parent=self.root); return
+        path=self.choose_path(title="Política de dependencias firmada")
+        if not path:return None
+        sha=self.ask("Política","SHA-256 aprobado",value="")
+        return {"policy":path,"policy-sha256":sha.strip()} if sha else None
+    def manifests(self):
+        if not self.selected or not self.library or self.library.stage: raise ValueError("Carga la base autenticada sin candidato editorial.")
         rules=self.policy_fields()
-        if not rules: return
-        fields={**self.base_fields(),**rules}
-        fields["pending"]=messagebox.askyesno("Manifiestos","¿Solo pendientes? No = todos los válidos.",parent=self.root)
-        if messagebox.askyesno("Firma","¿Firmar con la clave existente? No = generar sin firma.",parent=self.root):
-            key=native_picker(title="Clave privada existente",parent=self.root)
-            if not key or simpledialog.askstring("Firma","Escribe FIRMAR:",parent=self.root)!="FIRMAR": return
+        if not rules:return
+        fields={**self.base_fields(),**rules,"games":[self.selected]}
+        if self.ask("Manifiesto","¿Firmar localmente? Cancelar prepara sin firma.",confirm="Firmar"):
+            key=self.signing_key()
+            if not self.authorize("Firma","Firma local del manifiesto.","FIRMAR"):return
+            fields.update({"signing-key":key,"approved":True})
+        self.submit("manifest",fields)
+    def batch_manifests(self):
+        if not self.library or self.library.stage: raise ValueError("Activa explícitamente una base Git autenticada.")
+        rules=self.policy_fields()
+        if not rules:return
+        mode=self.ask("Lote","Alcance del lote",choices=["Pendientes","Todos"])
+        if mode is None:return
+        fields={**self.base_fields(),**rules,"pending":mode=="Pendientes"}
+        if self.ask("Firma","¿Firmar localmente? Cancelar prepara sin firma.",confirm="Firmar"):
+            key=self.signing_key()
+            if not self.authorize("Firma","Firma local de manifiestos.","FIRMAR"):return
             fields.update({"signing-key":key,"approved":True})
         self.submit("batch",fields)
-
     def publish_catalog(self):
-        if self.library is None or self.library.stage is not None:
-            messagebox.showinfo("Publicar","Firma primero el candidato local.",parent=self.root); return
-        parent=simpledialog.askstring("Publicación","Commit remoto esperado de lab/gaming-catalog-v2:",parent=self.root)
-        if not parent: return
+        if not self.library or self.library.stage: raise ValueError("Activa explícitamente el candidato firmado desde Tareas antes de publicar.")
+        parent=self.ask("Publicación","Commit remoto esperado de lab/gaming-catalog-v2",value="")
+        if not parent:return
         fields={**self.base_fields(),"parent":parent.strip()}
-        if messagebox.askyesno("Publicar","¿Incluir un lote de manifiestos firmado?",parent=self.root):
-            batch=native_picker(directory=True,title="Resultado del lote firmado",parent=self.root)
+        if self.ask("Manifiestos","¿Incluir un lote firmado?",confirm="Incluir"):
+            batch=self.choose_path(directory=True,title="Resultado del lote firmado")
             rules=self.policy_fields() if batch else None
-            if not rules: return
+            if not rules:return
             fields.update({"batch":batch,**rules})
-        if simpledialog.askstring("Publicación real","Solo lab/gaming-catalog-v2. Verifica el catálogo y el lote. Escribe PUBLICAR:",parent=self.root)!="PUBLICAR": return
-        self.submit("publish",{**fields,"approved":True})
-
-    def resume_batch(self):
-        jid=self.selected_job()
-        if jid:
-            try: self.jobs.resume(jid)
-            except ValueError: messagebox.showinfo("Reanudar","Solo se reanudan lotes de manifiestos.",parent=self.root)
-
-    def refresh_jobs(self):
-        selected = self.task_table.selection()
-        self.task_table.delete(*self.task_table.get_children())
-        for jid, row in sorted(self.jobs.rows.items(), key=lambda pair: pair[1]["created"], reverse=True):
-            self.task_table.insert("", "end", iid=jid, values=(TASKS[row["action"]], JOB_LABELS[row["status"]],
-                                    datetime.fromtimestamp(row["created"]).strftime("%d/%m %H:%M:%S")))
-        if selected and self.task_table.exists(selected[0]):
-            self.task_table.selection_set(selected[0])
-
-    def selected_job(self):
-        selection = self.task_table.selection()
-        return selection[0] if selection else None
-
-    def show_task(self):
-        jid = self.selected_job()
-        log = self.jobs.log(jid) if jid else ""
-        explanations={
-            "ARCHIVE_AMBIGUOUS_OR_UNSUPPORTED":"El archivo contiene varias ROM o un formato no reconocido. Separa los títulos.",
-            "ARCHIVE_DEPENDENCIES_REVIEW":"El archivo contiene dependencias; comprueba el conjunto completo antes de importar.",
-            "ARCHIVE_UNSAFE_PATH":"Ruta no segura dentro del archivo; importación rechazada.",
-            "ARCHIVE_CORRUPT_OR_ENCRYPTED":"Archivo corrupto, cifrado o no compatible.",
-            "ARCHIVE_DESTINATION_COLLISION":"Dos archivos producirían el mismo destino. Revisa los nombres.",
-            "LIBARCHIVE_MISSING":"Instala libarchive13t64 (o la versión disponible en Ubuntu).",
-            "VFS_WRITES_PENDING_OR_UNVERIFIED":"Hay escrituras pendientes o no se puede certificar la caché VFS. Espera a que se estabilice; RW está permitido.",
-            "SCRAPER_NO_MATCH":"No hay ficha válida para esa consulta. Cambia el título o prueba un ID.",
-            "SCRAPER_PLATFORM_NOT_QUALIFIED":"Plataforma no homologada en el scraper existente.",
-            "EDITORIAL_VALUE":"Campo editorial inválido; revisa el nombre del campo indicado.",
-            "EDITORIAL_TEXT":"Título o descripción inválidos; revisa longitud y contenido.",
-            "IMAGE_SIZE_LIMIT_8_MIB":"La imagen supera 8 MiB o está vacía.",
-            "EDIT_IMAGE_CHANGED":"La imagen cambió desde que fue seleccionada; vuelve a elegirla.",
-            "WORKSPACE_CHANGED":"La biblioteca cambió; abre la ficha de nuevo antes de editar.",
-            "PRIVATE_DIRECTORY_UNSAFE":"El directorio privado debe pertenecer al usuario y tener permisos 0700. No se modificarán permisos automáticamente.",
-            "PRIVATE_FILE_PERMISSIONS_UNSAFE":"El archivo privado tiene permisos inseguros. Comprueba el archivo de firma original.",
-            "SIGNING_KEY_OR_CONFIG_UNSAFE":"La clave o configuración privada no supera los controles de identidad y permisos.",
-            "LIVE_RESOURCES_CHANGED":"El inventario remoto no coincide con el candidato. Revisa las diferencias sin publicar.",
-            "DIRECT_TIMESTAMP_UNVERIFIED":"No se puede determinar la revisión de un juego a partir de su fecha remota.",
-            "RESOLUTION_INDEX_INVALID":"El índice de resolución no coincide con el catálogo.",
-            "RESOLUTION_PATH_INVALID":"Un recurso no coincide con su identidad o plataforma.",
-            "MISSING_GAMES_REQUIRE_REVIEW":"Faltan juegos ya publicados; no se elimina nada automáticamente.",
-        }
-        for code,msg in explanations.items():
-            if "BLOCKED="+code in log: log+="\nDiagnóstico: "+msg
-        if self.shown_log != (jid, log):
-            self.set_text(self.task_log, log)
-            self.shown_log = (jid, log)
-
-    def cancel(self):
-        jid = self.selected_job()
-        if jid:
-            self.jobs.cancel(jid); self.refresh_jobs()
-
-    def open_result(self):
-        jid = self.selected_job()
-        if jid is None:
-            return
+        if self.authorize("Publicación real","Solo lab/gaming-catalog-v2. Verifica catálogo y lote.","PUBLICAR"):self.submit("publish",{**fields,"approved":True})
+    def edit_game(self):
         try:
-            action = self.jobs.rows[jid]["action"]
-            if action=="scrape" and self.jobs.rows[jid]["status"]=="FAILED":
-                output=self.jobs.state/jid/"result"
-                if not (output/"report.json").is_file(): raise ValueError("No hay informe recuperable")
-                if not messagebox.askyesno("Revisión requerida","La tarea no completó todos los juegos. ¿Revisar los lotes válidos recuperados?",parent=self.root): return
-            else:
-                output = self.jobs.result(jid)
-            if action in PORT_TASKS:
-                self.show_port_result(output, action)
-            elif action == "plan":
-                self.load_plan(output)
-            elif action in {"catalog","edit"}:
-                if action=="edit":
-                    current=workspace.read(self.jobs.state)
-                    if current is None or current["stage"] != str(output):
-                        raise ValueError("Edición histórica: no se restaura sobre el candidato activo.")
-                    self.workspace=current
-                    self.show_workspace(current)
-                    self.load_library()
-                else:
-                    self.use_job_result(jid,stage=str(output))
-                if action=="catalog":
-                    self.extra_batches.clear(); self.batch.set("")
-                self.notebook.select(self.library_tab)
-            elif action == "scraper-preview":
-                # Preview is a reporting copy; never replace the canonical SQLite pointer.
-                self.editor_info.set("Plan editorial local: "+str(output/"editorial.sqlite3"))
-                self.set_text(self.editor_log,self.jobs.log(jid))
-                self.notebook.select(self.editor_tab)
-            elif action=="seal":
-                report=c.decode((output/"report.json").read_bytes())
-                self.use_job_result(jid,ref=report["commit"],stage="")
-                self.notebook.select(self.library_tab)
-            elif action=="publish":
-                report=c.decode((output/"report.json").read_bytes())
-                if report["published"]:
-                    self.use_job_result(jid,ref=report["commit"],stage="")
-            elif action=="scrape-one":
-                report=c.decode((output/"report.json").read_bytes())
-                if (not self.library or self.library.manifest["generation"]!=report["previous_generation"]):
-                    raise ValueError("El candidato ha cambiado; repite la búsqueda sobre el actual.")
-                if messagebox.askyesno("Elegir ficha",f'Actual: {report["previous_title"]}\nResultado: {report["result_title"]}\n\n{report["description"][:700]}\n\n¿Incorporar esta ficha al candidato local?',parent=self.root):
-                    self.use_job_result(jid,stage=str(output/"candidate"))
-                    self.notebook.select(self.library_tab)
-            elif action=="scrape-repair":
-                report=c.decode((output/"report.json").read_bytes())
-                if (not self.library or self.library.manifest["generation"]!=report["previous_generation"]):
-                    raise ValueError("El candidato ha cambiado; repite la búsqueda sobre el actual.")
-                self.set_text(self.editor_log,json.dumps(report,ensure_ascii=False,indent=2))
-                self.editor_info.set(f'Fichas con datos nuevos: {report["changed"]}. Informe de proveedores: {output/"report.json"}')
-                self.notebook.select(self.editor_tab)
-                if report["candidate"] and messagebox.askyesno("Revisar reparación",
-                        f'{report["changed"]} fichas con datos añadidos. No se reemplaza ningún campo. ¿Incorporar el candidato local?',parent=self.root):
-                    self.use_job_result(jid,stage=str(output/"candidate"))
-                    self.notebook.select(self.library_tab)
-            elif action=="scrape":
-                report=c.decode((output/"report.json").read_bytes())
-                self.extra_batches.extend(Path(p) for p in report["batches"])
-                self.use_job_result(jid,database=report["database"])
-                self.editor_info.set(f"{len(self.extra_batches)} lotes pendientes. Pulsa Preparar catálogo sin firma.")
-                self.notebook.select(self.editor_tab)
-            else:
-                self.editor_info.set("Resultado local: " + str(output))
-                self.set_text(self.editor_log, self.jobs.log(jid))
-                self.notebook.select(self.editor_tab)
-        except (ValueError, OSError, KeyError) as exc:
-            messagebox.showinfo("Resultado no disponible", str(exc), parent=self.root)
-
-    def poll(self):
-        if self.pending_load is not None and self.pending_load.done():
-            future, self.pending_load = self.pending_load, None
+            fields=self.candidate_fields(); gid=self.selected; row=self.library.games[gid]
+            if self.library.state(gid)=="NATIVE": raise ValueError("Ficha vinculada al manifiesto nativo")
+            if any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):raise ValueError("Espera a que termine la tarea pendiente.")
+        except (KeyError,ValueError) as e: self.notify(e); return
+        win=Adw.Window(title="Editar ficha",transient_for=self.root,modal=True,default_width=640,default_height=720)
+        outer=box(spacing=0); win.set_content(outer); header=Adw.HeaderBar(); outer.append(header)
+        content=margin(box(),20); outer.append(scroll(content)); content.append(label(row["title"],"title-2"))
+        vars={k:self.input_row(content,LABELS[k],str(row.get(k,""))) for k in ("title","developer","publisher","genre","release_date","players","rating","region","language")}
+        content.append(label("Fecha AAAA, DD/MM/AAAA o AAAA-MM-DD · valoración 0–1, 8/10 o 80%","dim-label"))
+        content.append(label("Descripción")); desc=textview(row.get("description",""),True); desc.set_size_request(-1,100); content.append(desc)
+        images={}; info=label("Se conservan las imágenes existentes","dim-label")
+        def select_image(role):
+            p=native_picker(win,title="Seleccionar imagen",images=True)
+            if p:
+                try:
+                    image,_=image_data(p); images[role]={"path":p,"sha256":image["sha256"]}; info.set_text("Imágenes seleccionadas: "+", ".join(images))
+                except (ValueError,OSError) as exc: info.set_text(str(exc))
+        bar=box(False,8); content.append(bar)
+        for role,t in (("cover","Carátula"),("logo","Logo"),("screenshot","Captura")):bar.append(button(t,lambda r=role:select_image(r)))
+        content.append(info)
+        def save():
             try:
-                self.library, self.workspace = future.result()
-                self.show_workspace(self.workspace)
-                self.loaded()
-                self.native_refresh=True
-            except Exception:
-                self.library = None
-                self.ids = []
-                self.games.delete(*self.games.get_children())
-                for v in self.metric.values(): v.set("—")
-                self.subtitle.set("No se pudo verificar la biblioteca")
-                self.status.set("Revisa las rutas, el commit y los archivos en Configuración.")
-        if self.pending_load is None:
+                if workspace.read(self.jobs.state)!=self.workspace or self.workspace["generation"]!=fields["generation"] or self.pending_load:raise ValueError("La biblioteca cambió. Abre otra vez la ficha.")
+                if any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):raise ValueError("Espera a que termine la tarea pendiente.")
+                changes=parse_editor_fields(row,{k:w.get_text() for k,w in vars.items()},read_text(desc))
+                if not changes and not images:win.close();return
+                raw=c.encode({"game":gid,"changes":changes,"images":images})
+                with tempfile.NamedTemporaryFile(dir=self.jobs.state,suffix=".json") as f:
+                    f.write(raw); f.flush(); jid=self.submit("edit",{**fields,"request":Path(f.name),"request-sha256":c.digest(raw)},navigate=False)
+                if jid: self.editor_windows[jid]=(win,save_button,info); save_button.set_sensitive(False); info.set_text("Guardando y verificando…")
+            except (ValueError,OSError) as exc:info.set_text(str(exc))
+        save_button=button("Guardar",save,"document-save-symbolic",True); header.pack_end(save_button)
+        def closed(*_):
+            if any(w is win for w,_,_ in self.editor_windows.values()):return True
+            return False
+        win.connect("close-request",closed); win.present()
+    def scrape_one(self):
+        def run():
+            fields=self.candidate_fields(); gid=self.selected
+            if gid not in self.library.resolver:raise ValueError("Selecciona una ROM")
+            query=self.ask("ScreenScraper","Título o gameid=123",value=self.library.games[gid]["title"])
+            if query and self.ask("Consulta real","¿Autorizar una búsqueda real? Se revisará el resultado."):
+                self.submit("scrape-one",{**fields,"worker":self.args.worker,"game":gid,"query":query,"approved":True})
+        self.guarded(run)
+    def scrape_repair(self,all_pending=False):
+        def run():
+            from gaming_manager_repair import plan,policy,policy_path
+            fields=self.candidate_fields(); budgets=policy(policy_path()); ready=provider_choices(self.workspace["database"],budgets)
+            if not ready:raise ValueError("No hay proveedores autorizados configurados.")
+            eligible={r["game"] for r in plan(self.library) if r["qualified"]}
+            selected=[] if all_pending else [self.selected]
+            if not eligible or (selected and not set(selected)<=eligible):raise ValueError("No hay fichas elegibles en la selección.")
+            provider=self.ask("Completar fichas","Proveedor autorizado",choices=["auto",*ready])
+            if not provider:return
+            limit=self.ask("Límite","Número máximo (1–100)",value=str(min(10,len(eligible)))) if all_pending else "1"
+            if not limit:return
+            n=int(limit)
+            if not 1<=n<=min(100,len(eligible)):raise ValueError("Límite inválido")
+            query=self.ask("Búsqueda opcional","Título o ID del proveedor; vacío para ROM",value="") if selected and provider!="auto" else ""
+            if query is None:return
+            if self.ask("Consulta real","Solo se añadirán datos ausentes; se revisará antes de activar."):
+                self.submit("scrape-repair",{**fields,"worker":self.args.worker,"database":self.workspace["database"],"provider":provider,"limit":str(n),"games":",".join(selected),"query":query,"approved":True})
+        self.guarded(run)
+    def scrape(self):
+        fields=self.candidate_fields(); n=self.ask("Scraping de novedades","Máximo de juegos nuevos (1–100)",value="10")
+        if n and 1<=int(n)<=100 and self.ask("Consulta real","¿Autorizar consultas reales a ScreenScraper?"):
+            self.submit("scrape",{**fields,"worker":self.args.worker,"limit":n,"database":self.workspace["database"],"approved":True})
+    def withdraw_plan(self):
+        self.guarded(lambda:self.submit("withdraw-plan",{**self.candidate_fields(),"games":self.selected}) if self.selected and self.ask("Retirada","Solo preparar plan, no eliminar recursos.") else None)
+    def build_tasks(self):
+        p=self.pages["tasks"]; self.title(p,"Tareas","Cola persistente · progreso y resultados reales")
+        self.task_list=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE); self.task_list.add_css_class("boxed-list")
+        self.task_list.connect("row-selected",self.task_selected); p.append(scroll(self.task_list))
+        self.buttons(p,[("Ver resultado",lambda:self.guarded(self.open_result),"document-open-symbolic",True),("Cancelar",lambda:self.guarded(lambda:self.jobs.cancel(self.job_id)) if self.job_id else None,"process-stop-symbolic",False),("Reanudar lote",lambda:self.guarded(lambda:self.jobs.resume(self.job_id)) if self.job_id else None,"media-playback-start-symbolic",False)])
+        exp=Gtk.Expander(label="Registro y diagnóstico"); self.task_log=textview(); self.task_log.set_monospace(True); sc=scroll(self.task_log); sc.set_min_content_height(180); exp.set_child(sc); p.append(exp)
+    def refresh_jobs(self):
+        selected=self.job_id; clear(self.task_list)
+        for jid,r in sorted(self.jobs.rows.items(),key=lambda x:x[1]["created"],reverse=True):
+            row=Adw.ActionRow(title=TASKS[r["action"]],subtitle=datetime.fromtimestamp(r["created"]).strftime("%d/%m %H:%M:%S"))
+            row.jid=jid; row.add_suffix(label(JOB_LABELS.get(r["status"],r["status"]))); self.task_list.append(row)
+            if selected==jid:self.task_list.select_row(row)
+        self.job_id=selected
+    def task_selected(self,_list,row):
+        if row:self.job_id=row.jid; self.task_log.get_buffer().set_text(self.jobs.log(row.jid))
+    def use_job_result(self,jid,**changes):
+        previous=self.jobs.rows[jid].get("workspace")
+        if not previous:raise ValueError("Resultado histórico sin contexto.")
+        self.workspace=workspace.choose(self.jobs.state,previous,**changes); self.load_library(); self.navigate("library")
+    def open_result(self):
+        jid=self.job_id
+        if not jid:return
+        row=self.jobs.rows[jid]; action=row["action"]
+        out=self.jobs.result(jid) if row["status"]=="DONE" else self.jobs.state/jid/"result"
+        if row["status"]!="DONE" and not (action=="scrape" and (out/"report.json").is_file()):raise ValueError("Resultado no completado")
+        if action=="plan":self.load_plan(out);return
+        if action=="edit":
+            if not prefs.edit_committed(self.jobs.state,jid,row):raise ValueError("Edición histórica.")
+            self.load_library();self.navigate("library");return
+        report=prefs.result_report(self.jobs.state,jid) if (out/"report.json").is_file() else {}
+        self.catalog_log.get_buffer().set_text(json.dumps(report,indent=2,ensure_ascii=False) if report else self.jobs.log(jid)); self.navigate("catalog")
+        if action=="catalog" and self.ask("Activar candidato","¿Activar explícitamente este candidato local?"):self.use_job_result(jid,stage=str(out))
+        elif action=="seal":
+            if not self.library or not self.workspace:raise ValueError("Carga la biblioteca")
+            verified=prefs.verified_seal(self.jobs.state,{jid:row},self.library,self.workspace)
+            if not verified:raise ValueError("Firma no coincide con la generación activa")
+            if self.ask("Firma verificada","¿Activar explícitamente el commit local firmado? No se publica."):self.use_job_result(jid,ref=verified["commit"],stage="")
+        elif action=="publish" and report.get("published") is True:self.use_job_result(jid,ref=report["commit"],stage="")
+        elif action in {"scrape-one","scrape-repair"}:
+            if self.workspace["generation"]!=report["previous_generation"]:raise ValueError("Candidato cambiado")
+            if action=="scrape-one" or report.get("candidate"):
+                desc=report.get("result_title",f'{report.get("changed",0)} fichas actualizadas')
+                if self.ask("Revisar resultado",desc+"\n¿Incorporar al candidato local?"):self.use_job_result(jid,stage=str(out/"candidate"))
+        elif action=="scrape":
+            if self.ask("Lotes recuperados",f'{len(report["batches"])} lotes editoriales. ¿Conservar la base y preparar después?'):
+                if report["database"]!=self.workspace["database"]:self.use_job_result(jid,database=report["database"])
+                self.refresh_catalog()
+        elif action in PORT_TASKS:
+            if (report.get("schema")!="gaming-manager-port-task/1" or report.get("action")!=action or
+                any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published"))):
+                raise ValueError("Informe de perfil inválido")
+            req=c.decode(read_handoff(self.jobs.state/jid,"port-request.json",16384))
+            from lib import gaming_native_navigation as nn, native_port_manifest as native
+            if action=="port-profile":
+                from gaming_manager_port_analyzer import read_json
+                port=read_json(Path(req["port"]))
+                if native.sha(native.canonical(port))!=req["port_sha256"]:raise ValueError("PORT_DRAFT_CHANGED")
+                gid=nn.game_id(self.library.manifest["library"],port["port_id"],port["variant"])
+            else:
+                from gaming_manager_port_tasks import base_inputs
+                port,_,ctx=base_inputs(req);gid=ctx["game_id"]
+            prefs.port_matches(self.library,gid,port)
+            self.select_port(gid);self.port_details(gid)
+            result=report["result"]
+            self.port_panel.append(label("Resultado: "+result["status"],"title-3"))
+            if action=="port-profile":
+                for target,profile in sorted(result["profile"]["descriptor_draft"]["profiles"].items()):
+                    self.port_panel.append(label(f'{target} · {profile["strategy"]} · {human_bytes(profile["preload_bytes"])}'))
+            elif action=="port-evidence-cycle":
+                self.port_panel.append(label(f'Importadas: {len(result["imported"])} · existentes: {len(result["existing"])} · rechazadas: {len(result["rejected"])}'))
+            else:
+                self.port_panel.append(label("DM-Verity: "+result["integrity"]["verity_verify"]))
+            exp=Gtk.Expander(label="Informe detallado");tv=textview(json.dumps(result,indent=2,ensure_ascii=False));sc=scroll(tv);sc.set_min_content_height(180);exp.set_child(sc);self.port_panel.append(exp)
+    def build_settings(self):
+        p=self.pages["settings"]; self.title(p,"Configuración","Preferencias locales · las claves privadas nunca se muestran")
+        content=box(); p.append(scroll(content))
+        self.key_dir=self.input_row(content,"Directorio de firma",self.preferences["key_directory"],True)
+        self.batch_root=self.input_row(content,"Lotes editoriales adicionales",self.preferences["batch_root"],True)
+        self.link=self.input_row(content,"Referencia de red (Mbps)",self.preferences["reference_link_bps"]/1000000)
+        content.append(button("Guardar preferencias",lambda:self.guarded(self.save_preferences),"document-save-symbolic",True))
+        content.append(label("Conexión MASTER · exclusivamente LAN","title-3"))
+        from gaming_manager_lan import load
+        lan=load(self.jobs.state); self.lan_fields={k:self.input_row(content,t,lan[k]) for k,t in (("host","IP MASTER"),("port","Puerto SSH"),("user","Usuario SSH"))}
+        self.lan_status=label("Sin comprobar","dim-label"); content.append(self.lan_status)
+        self.buttons(content,[("Guardar conexión",lambda:self.guarded(self.save_lan),"document-save-symbolic",False),("Comprobar conexión",lambda:self.guarded(self.probe_lan),"network-wired-symbolic",False)])
+        exp=Gtk.Expander(label="Fuentes avanzadas de biblioteca"); b=box(); exp.set_child(b); content.append(exp)
+        self.source_fields={k:self.input_row(b,t,"",mode) for k,t,mode in [("dist","Repositorio distribución",True),("ref","Commit Git",None),("public-key","Clave pública",False),("stage","Candidato",True),("database","SQLite",False)]}
+        b.append(button("Validar y activar otras rutas",lambda:self.guarded(self.change_workspace),"view-refresh-symbolic"))
+    def save_preferences(self):
+        doc={"key_directory":self.key_dir.get_text(),"batch_root":self.batch_root.get_text(),"reference_link_bps":int(float(self.link.get_text())*1000000)}
+        prefs.signing_directory(doc["key_directory"],self.workspace["public-key"],(self.workspace["dist"],self.workspace["stage"],Path.home()/"GamingCloud",Path(__file__).parents[1]))
+        if doc["batch_root"]:prefs.discover_batches(self.jobs.state,{},self.workspace,doc["batch_root"])
+        prefs.save(self.jobs.state,doc);self.preferences=doc;self.refresh_catalog();self.notify("Preferencias guardadas")
+    def save_lan(self):
+        from gaming_manager_lan import save
+        save(self.jobs.state,{"host":self.lan_fields["host"].get_text().strip(),"port":int(self.lan_fields["port"].get_text()),"user":self.lan_fields["user"].get_text().strip()})
+        self.lan_status.set_text("Guardado · comprueba la confianza SSH si cambia el destino.")
+    def probe_lan(self):
+        from gaming_manager_lan import probe,last_received
+        self.save_lan(); self.lan_future=self.pool.submit(lambda:(probe(self.jobs.state),last_received(self.jobs.state)));self.lan_status.set_text("Comprobando…")
+    def change_workspace(self):
+        if self.pending_load or any(r["status"] in {"QUEUED","RUNNING"} for r in self.jobs.rows.values()):raise ValueError("Espera a las tareas activas.")
+        fields={k:w.get_text() for k,w in self.source_fields.items()}
+        if not self.ask("Cambiar biblioteca","¿Activar explícitamente estas rutas? Se conserva el candidato anterior."):return
+        old=self.workspace
+        def run():
+            active=workspace.activate(self.jobs.state,old,**{"dist":fields["dist"],"ref":fields["ref"],"public_key":fields["public-key"],"stage":fields["stage"],"database":fields["database"]})
+            lib=Library.load(active["dist"],active["ref"],active["public-key"],active["stage"] or None,active["database"] or None)
+            return lib,active
+        self.pending_load=self.pool.submit(run)
+    def poll(self):
+        if self.closed:return False
+        if self.pending_load and self.pending_load.done():
+            f,self.pending_load=self.pending_load,None
+            try:self.library,self.workspace=f.result();self.loaded()
+            except Exception as e:self.library=None;self.notify("Biblioteca no verificada: "+type(e).__name__)
+        if not self.pending_load:
             try:
                 current=workspace.read(self.jobs.state)
-                if current is not None and current != self.workspace:
-                    self.workspace=current
-                    self.show_workspace(current)
-                    self.load_library()
-            except (OSError,ValueError):
-                self.status.set("Estado de biblioteca inválido · no se ha restaurado una versión anterior.")
-        if self.image_future is not None and self.image_future.done():
-            future, self.image_future = self.image_future, None
+                if current is not None and current!=self.workspace:self.load_library()
+            except (ValueError,OSError):self.footer.set_text("Estado de biblioteca inválido")
+        for item in self.image_jobs[:]:
+            f,p,epoch=item
+            if not f.done():continue
+            self.image_jobs.remove(item)
             try:
-                token, img = future.result()
-                if token == self.image_token:
-                    from PIL import ImageTk
-                    self.photo = ImageTk.PhotoImage(img) if img is not None else None
-                    if self.photo:
-                        self.picture.configure(image=self.photo, text="", height=img.height)
-                    else:
-                        self.picture.configure(image="", text="Imagen no disponible", height=11)
-            except Exception:
-                self.picture.configure(image="", text="Imagen no disponible o inválida", height=11)
+                raw=f.result()
+                if raw and epoch==self.image_epoch:p.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(raw)))
+            except Exception:pass
         if self.jobs.tick():
-            self.refresh_jobs()
-            self.native_refresh=True
-        if self.native_future is not None and self.native_future.done():
-            future,self.native_future=self.native_future,None
+            self.refresh_jobs();self.signature_dirty=True
+            if self.library and not self.pending_load:self.refresh_catalog()
+        for jid,(win,b,info) in list(self.editor_windows.items()):
+            row=self.jobs.rows.get(jid,{}); status=row.get("status")
+            if status in {"FAILED","CANCELLED","INTERRUPTED","DONE"}:
+                self.editor_windows.pop(jid)
+                try:ok=prefs.edit_committed(self.jobs.state,jid,row)
+                except (OSError,ValueError,KeyError):ok=False
+                if ok:win.close();self.notify("Ficha guardada y biblioteca actualizada")
+                else:b.set_sensitive(True);info.set_text("Guardado no aplicado. Datos conservados. "+self.jobs.log(jid)[-800:])
+        if self.pending_signature and self.pending_signature.done():
+            f,self.pending_signature=self.pending_signature,None
             try:
-                snapshot,report=future.result()
-                if self.library and snapshot==self.workspace:
-                    if report:
-                        self.native_info.set("Firmado y verificado · candidato local "+report["commit"]+" · sin publicar")
-                    elif any(row.get("format") == "native" for row in self.library.games.values()):
-                        self.native_info.set("Manifiesto nativo heredado · candidato sin firmar" if self.library.stage
-                                             else "Catálogo nativo autenticado · base Git")
-                    else:
-                        self.native_info.set("Pendiente de firma para la biblioteca activa · sin publicar")
-            except Exception:
-                self.native_info.set("No se pudo verificar el candidato nativo")
-        if self.native_refresh and self.native_future is None and self.library is not None:
-            from gaming_native_release import latest
-            lib=self.library
-            snapshot=dict(self.workspace)
-            key=Path(snapshot["public-key"])
-            rows=dict(self.jobs.rows)
-            state=self.jobs.state
-            self.native_refresh=False
-            self.native_future=self.pool.submit(lambda: (snapshot,latest(state,lib,key.read_bytes(),rows)))
-        if self.jobs.active:
-            if self.last_job != self.jobs.active:
-                self.activity.start(15)
-            self.last_job = self.jobs.active
-            self.status.set("Tarea en ejecución: " + TASKS[self.jobs.rows[self.jobs.active]["action"]])
-        elif self.last_job:
-            self.activity.stop()
-            self.status.set("Tarea terminada · consulta su estado y resultado en Tareas")
-            self.last_job = None
-        if self.selected_job():
-            self.show_task()
-        self.root.after(350, self.poll)
-
-    def close(self):
-        if self.jobs.child is not None or any(self.jobs.rows[j]["status"] == "QUEUED" for j,_ in self.jobs.pending):
-            messagebox.showinfo("Tareas activas", "Cancela o espera a que terminen las tareas antes de cerrar.", parent=self.root)
-            return
-        self.jobs.close()
-        self.pool.shutdown(wait=False, cancel_futures=True)
-        self.root.destroy()
-
+                pointer,result=f.result()
+                if pointer==self.workspace:self.signed=result;self.refresh_catalog()
+            except Exception:self.signed=None
+        if self.signature_dirty and not self.pending_signature and self.library and not self.pending_load:
+            p=dict(self.workspace);lib=self.library;rows=dict(self.jobs.rows);self.signature_dirty=False
+            self.pending_signature=self.pool.submit(lambda:(p,prefs.verified_seal(self.jobs.state,rows,lib,p)))
+        for attr in ("lan_future","check_remote_future"):
+            f=getattr(self,attr,None)
+            if f and f.done():
+                setattr(self,attr,None)
+                try:
+                    a,b=f.result()
+                    if attr=="lan_future":self.lan_status.set_text(f'LAN {a["source"]} · TCP {a["tcp"]} · SSH {a["authentication"]} · última evidencia: '+(b["received_at"] if b else "ninguna"))
+                    else:self.remote_verified=(a,b); self.refresh_catalog(); self.notify(f"GitHub autenticado · revisión {b} · {a[:12]}")
+                except Exception:self.notify("Comprobación no acreditada")
+        self.footer.set_text("Tarea en ejecución: "+TASKS[self.jobs.rows[self.jobs.active]["action"]] if self.jobs.active else ("Biblioteca verificada · operaciones con autorización" if self.library else "Validación pendiente"))
+        if self.job_id and self.stack.get_visible_child_name()=="tasks":self.task_log.get_buffer().set_text(self.jobs.log(self.job_id))
+        return True
+    def close(self,*_):
+        if self.editor_windows:return True
+        self.closed=True;GLib.source_remove(self.timer);self.jobs.close();self.pool.shutdown(wait=False,cancel_futures=True);self.images.shutdown(wait=False,cancel_futures=True)
+        return False
 
 def main():
-    os.umask(0o077)
-    args = options()
+    os.umask(0o077);args=options()
     if args.check:
         active=workspace.read(args.state)
-        if active is not None:
-            library=Library.load(active["dist"],active["ref"],active["public-key"],
-                                 active["stage"] or None,active["database"] or None)
-            if library.manifest["generation"]!=active["generation"]:
-                raise ValueError("WORKSPACE_CHANGED")
-        else:
-            library = Library.load(args.dist, args.ref, args.public_key, args.stage, args.database)
-        print(json.dumps({"games": len(library.games), "revision": library.manifest["revision"],
-                          "states": library.counts(), "baseline_signature": "PASS", "candidate_signed": False if library.stage else None,
-                          "publication": False}, indent=2))
-        return
-    root = tk.Tk()
-    try:
-        App(root, args)
-    except (OSError, ValueError) as exc:
-        messagebox.showerror("Gaming Manager", str(exc), parent=root)
-        root.destroy()
-        return
-    root.mainloop()
+        lib=Library.load(active["dist"],active["ref"],active["public-key"],active["stage"] or None,active["database"] or None) if active else Library.load(args.dist,args.ref,args.public_key,args.stage,args.database)
+        if active and lib.manifest["generation"]!=active["generation"]:raise ValueError("WORKSPACE_CHANGED")
+        print(json.dumps({"games":len(lib.games),"revision":lib.manifest["revision"],"states":lib.counts(),"baseline_signature":"PASS","candidate_signed":False if lib.stage else None,"publication":False},indent=2));return
+    if args.smoke and workspace.read(args.state) is None:raise ValueError("SMOKE_REQUIRES_ACTIVE_LIBRARY")
+    init_gtk()
+    application=Adw.Application(application_id="org.masqelec.GamingManager")
+    def activate(app):
+        if app.get_active_window():app.get_active_window().present();return
+        ui=App(app,args);app.ui=ui;ui.root.present()
+        if args.smoke:
+            def smoke():
+                if ui.pending_load:return True
+                ok=ui.library is not None and len(ui.pages)==6
+                if ok:
+                    try:
+                        if ui.ids:ui.select_game(ui.ids[0])
+                        ui.list_mode.set_active(False);ui.list_mode.set_active(True)
+                        for page in ui.pages:
+                            ui.navigate(page)
+                            assert ui.stack.get_visible_child_name()==page
+                        ui.navigate("library")
+                        assert workspace.read(ui.jobs.state)==ui.workspace
+                    except Exception:ok=False
+                print("GM_R11_GUI_SMOKE="+("PASS" if ok else "FAIL"),flush=True)
+                app.smoke_ok=ok;ui.root.close();app.quit();return False
+            GLib.timeout_add(200,smoke)
+    application.connect("activate",activate)
+    code=application.run([])
+    if args.smoke and not getattr(application,"smoke_ok",False):raise SystemExit(2)
+    raise SystemExit(code)
 
-
-if __name__ == "__main__":
-    main()
-
+if __name__=="__main__":main()

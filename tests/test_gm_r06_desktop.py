@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from PIL import Image
 from lib import gaming_catalog as c
-from gaming_manager_ui import parse_editor_fields, native_picker, provider_choices, palette
+from gaming_manager_ui import parse_editor_fields, provider_choices
 from gaming_manager_operations import edited_row, image_data
 from gaming_manager_queue import PersistentJobs
 from gaming_manager_desktop_model import Library, json_at
@@ -36,22 +36,11 @@ class FormTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"EDITORIAL_VALUE:rating"):
             edited_row({},{"rating":1.1})
 
-    @patch("gaming_manager_ui.shutil.which",return_value="/usr/bin/zenity")
-    @patch("gaming_manager_ui.subprocess.run")
-    def test_gtk_picker(self,run,which):
-        run.return_value=subprocess.CompletedProcess([],0,"/tmp/Ficha #1.png\n","")
-        self.assertEqual(native_picker(filetypes=[("Imágenes","*.png *.webp")]),"/tmp/Ficha #1.png")
-        self.assertIn("--file-filter=Imágenes | *.png *.webp",run.call_args.args[0])
-        run.return_value=subprocess.CompletedProcess([],1,"","")
-        self.assertEqual(native_picker(directory=True),"")
-        self.assertIn("--directory",run.call_args.args[0])
-
     @patch("gaming_manager_repair.worker_base",return_value=Path("/tmp"))
     @patch("gaming_manager_repair.credential_ready",side_effect=lambda conf,p:p=="launchbox")
     def test_providers_only_authorized_and_ready(self,ready,base):
         self.assertEqual(provider_choices("/tmp/db",{"launchbox":3,"igdb":2}),["launchbox"])
         self.assertEqual(provider_choices("/tmp/db",{"igdb":2}),[])
-        self.assertNotEqual(palette(True),palette(False))
 
 class QueueTests(unittest.TestCase):
     setUp=fixtures.LibraryTests.setUp
