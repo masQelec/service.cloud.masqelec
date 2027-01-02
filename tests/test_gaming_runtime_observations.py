@@ -111,6 +111,38 @@ class Observations(unittest.TestCase):
             self.assertIsNone(rec.report["measurements"]["remote_transfer_bytes"])
             self.assertFalse(rec.report["validated"])
 
+    def test_tail_requires_exit_proof_and_never_accepts_lost_data(self):
+        for proven in (True, False):
+            with self.subTest(proven=proven):
+                t=fixtures.Evidence();t.setUp();self.addCleanup(t.doCleanups)
+                rec=t.recorder()
+                identity=[("7:3",42,"s","i")]; now=[10**10]
+                with patch.object(o,"TraceWindow") as window:
+                    c=o.Collector(rec,100000000,lambda:None,lambda:None,
+                        lambda:identity[0],clock=lambda:now[0],tail_proof=lambda _:proven)
+                    c.tick(True,force=True)
+                    identity[0]=None; now[0]+=o.INTERVAL_NS
+                    c.tick(True)
+                    self.assertEqual(c.result["discarded_trace_windows"],1)
+                    self.assertEqual(c.result.get("unverified_tail_windows",0),int(proven))
+                    self.assertEqual(c.failure_reason,None if proven else "IDENTITY_MISMATCH")
+                    window.return_value.take.assert_not_called()
+                    self.assertEqual(c.result["foreground_context_reads"],[])
+    def test_real_overflow_not_reclassified_as_exit(self):
+        t=fixtures.Evidence();t.setUp();self.addCleanup(t.doCleanups)
+        rec=t.recorder(); now=[10**10]
+        with patch.object(o,"TraceWindow") as window:
+            c=o.Collector(rec,100000000,lambda:None,lambda:None,
+                lambda:("7:3",42,"s","i"),clock=lambda:now[0],tail_proof=lambda _:True)
+            c.tick(True,force=True)
+            window.return_value.take.side_effect=ValueError("TRACE_OVERFLOW")
+            now[0]+=o.INTERVAL_NS
+            c.tick(True)
+            self.assertEqual(c.failure_reason,"TRACE_OVERFLOW")
+            self.assertEqual(c.result.get("unverified_tail_windows",0),0)
+        with self.assertRaisesRegex(ValueError,"TRACE_OVERFLOW"):
+            o.trace_reads(self.trace(self.line(),1,2),"7:3",42,2*o.BLOCK,10**10,11*10**9)
+
     def test_collector_proof_failure_and_sample_limit(self):
         t=fixtures.Evidence();t.setUp();self.addCleanup(t.doCleanups)
         rec=t.recorder()

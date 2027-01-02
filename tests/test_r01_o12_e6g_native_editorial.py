@@ -106,6 +106,35 @@ class Diagnostic(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "MOUNT_CHANGED"):
             sr.running_checkpoint(lambda: None, lost, lambda: self.fail("sample after lost fence"))
 
+    def test_orderly_release_requires_same_stable_revoked_exit(self):
+        from types import SimpleNamespace
+        from lib import gaming_native_protocol as protocol
+        state = dict.fromkeys(protocol.IDENTITY, "same")
+        state.update(native={"port_id":"test"}, native_transport=protocol.SQUASHFS,
+                     squashfs_digest="d", receipt=[1])
+        current = dict(state, state="RUNNING", native_revoked=True,
+                       invocation="a"*32, native_attachment={"pid":42,"start":"s"},
+                       expires_at=200)
+        owner = SimpleNamespace(root=Path("/not-used"), boot="same",
+                                clock=lambda:100, probe=lambda:("EXITED","a"*32))
+        def check(value, *, revoked=True, trace=None):
+            with patch.object(sr.q, "read_state", return_value=value):
+                return sr.verified_game_exit(owner, state, revoked=revoked, trace_identity=trace)
+        self.assertTrue(check(current))
+        self.assertFalse(check(dict(current, native_revoked=False)))
+        self.assertFalse(check(dict(current, reservation="foreign")))
+        self.assertFalse(check(dict(current, squashfs_digest="foreign")))
+        self.assertFalse(check(dict(current, expires_at=99)))
+        self.assertTrue(check(dict(current, native_revoked=False), revoked=False,
+                              trace=("7:3",42,"s","a"*32)))
+        self.assertFalse(check(current, trace=("7:3",43,"s","a"*32)))
+        with patch.object(sr.q, "read_state", side_effect=[current, dict(current, expires_at=201)]):
+            self.assertFalse(sr.verified_game_exit(owner, state, revoked=True))
+        owner.probe=lambda:("RUNNING","a"*32)
+        self.assertFalse(check(current))
+        owner.probe=lambda:("EXITED","b"*32)
+        self.assertFalse(check(current))
+
     def test_comparison_does_not_conflate_repeated_demand_with_payload(self):
         size = 8*4*1024**2
         full = pf.full(size)

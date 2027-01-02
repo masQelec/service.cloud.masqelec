@@ -67,6 +67,38 @@ def runtime_fault_detail(error):
     return "UNKNOWN_RUNTIME_FAULT"
 
 
+def verified_game_exit(owner, state, *, revoked=False, trace_identity=None):
+    """Negative game proof for this exact reservation, never a read permit.
+
+    The native owner revokes reads before stopping the projection. A worker
+    can see that revocation before SIGTERM; only a stable matching RUNNING
+    journal and a fresh EXITED proof allow normal shutdown classification.
+    """
+    from . import gaming_native_runtime as runtime, gaming_mixed as mixed
+    try:
+        current = q.read_state(owner.root, mixed.GAME)
+        if not (runtime.same(current, state) and current["boot"] == owner.boot
+                and current["state"] == "RUNNING"
+                and current["squashfs_digest"] == state["squashfs_digest"]
+                and current["receipt"] == state["receipt"]
+                and owner.clock() < current["expires_at"]
+                and (not revoked or current.get("native_revoked") is True)):
+            return False
+        invocation = current["invocation"]
+        attachment = current["native_attachment"]
+        if not (isinstance(invocation, str) and len(invocation) == 32
+                and invocation != "0"*32 and all(c in "0123456789abcdef" for c in invocation)):
+            return False
+        if trace_identity is not None and (
+                attachment["pid"], attachment["start"], invocation) != tuple(trace_identity[1:]):
+            return False
+        observed = owner.probe()
+        return (observed[0] == "EXITED" and observed[1] in ("", invocation)
+                and q.read_state(owner.root, mixed.GAME) == current)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        return False
+
+
 def running_checkpoint(guard, lease_guard, sample):
     """Only sample after both live fences; also called during scheduler pauses."""
     guard()
@@ -415,7 +447,7 @@ def serve(owner, state, ready, document):
             if collector:
                 result = collector.result
                 if result["discarded_trace_windows"] > result.get("unverified_tail_windows", 0):
-                    calibration.abort = calibration.abort or "TRACE_OVERFLOW"
+                    calibration.abort = calibration.abort or collector.failure_reason or "OTHER"
                 if result["sample_limit_reached"] or result["vfs_range_limit_reached"] or calibration.capture.limited:
                     calibration.abort = calibration.abort or "CAPTURE_LIMIT"
                 if calibration.abort:
@@ -499,7 +531,8 @@ def serve(owner, state, ready, document):
                     collector = observations.Collector(telemetry, reference,
                         lambda: observations.cache_ranges(cache, slot.CRYPT, relative, size, remote_mtime),
                         lambda: observations.tcp_snapshot(*slot_identity), trace_proof,
-                        raw_sink=calibration.capture.append if calibration else None)
+                        raw_sink=calibration.capture.append if calibration else None,
+                        tail_proof=lambda identity: verified_game_exit(owner, state, trace_identity=identity))
                     if not (calibration and calibration.abort):
                         collector.tick(force=True)
             first, _ = dv.plan(size, config)
@@ -622,23 +655,36 @@ def serve(owner, state, ready, document):
                                            background_rate=0)
                             time.sleep(1)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                    outcome = "RUNTIME_FAULT"
-                    # Fault blocks handoff/status. Do not tear down underneath
-                    # an attached game; existing owner must prove game exit.
-                    q.write_state(owner.root, "projection-fault-"+rid,
-                                  {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT",
-                                   "detail": runtime_fault_detail(error)})
-                    # Projection cleanup removes the marker; retain the bounded
-                    # code in the service journal, not the persisted wire schema.
-                    try:
-                        print("SQUASHFS_RUNTIME_DETAIL=" + runtime_fault_detail(error),
-                              flush=True)
-                    except (OSError, ValueError):
-                        pass
-                    if collector:
-                        collector.close()
-                    while not stopping:
-                        time.sleep(.25)
+                    if (str(error) == "NATIVE_RESERVATION_UNVERIFIED"
+                            and verified_game_exit(owner, state, revoked=True)):
+                        # No reread or guard bypass. Wait for the owner's stop
+                        # signal; only it authorizes actual projection teardown.
+                        if collector:
+                            collector.close()
+                        try:
+                            print("SQUASHFS_ORDERLY_RELEASE=PASS", flush=True)
+                        except (OSError, ValueError):
+                            pass
+                        while not stopping:
+                            time.sleep(.25)
+                    else:
+                        outcome = "RUNTIME_FAULT"
+                        # Fault blocks handoff/status. Do not tear down underneath
+                        # an attached game; existing owner must prove game exit.
+                        q.write_state(owner.root, "projection-fault-"+rid,
+                                      {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT",
+                                       "detail": runtime_fault_detail(error)})
+                        # Projection cleanup removes the marker; retain the bounded
+                        # code in the service journal, not the persisted wire schema.
+                        try:
+                            print("SQUASHFS_RUNTIME_DETAIL=" + runtime_fault_detail(error),
+                                  flush=True)
+                        except (OSError, ValueError):
+                            pass
+                        if collector:
+                            collector.close()
+                        while not stopping:
+                            time.sleep(.25)
                 finally:
                     if collector:
                         collector.close()

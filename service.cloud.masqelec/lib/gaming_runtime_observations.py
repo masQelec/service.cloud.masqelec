@@ -116,8 +116,12 @@ TRACE = re.compile(r"-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{1,9}):\s+block_bio_queu
 def trace_reads(raw, device, pid, size, start_ns, end_ns):
     """Reject lost/unknown events or geometry. No PID/comm is exported."""
     header = HEADER.search(raw)
-    if not header or header[1] != header[2] or int(header[1]) > MAX_READS:
+    if not header or int(header[1]) > int(header[2]):
         raise ValueError("TRACE_LOSS")
+    if int(header[1]) < int(header[2]):
+        raise ValueError("TRACE_OVERFLOW")
+    if int(header[1]) > MAX_READS:
+        raise ValueError("TRACE_LIMIT")
     events, last = [], start_ns-1000
     count = 0
     for line in raw.splitlines():
@@ -309,8 +313,10 @@ def tcp_delta(before, after):
 
 class Collector:
     """Diagnostics are independently best effort. No exceptions escape tick/close."""
-    def __init__(self, recorder, reference, cache, tcp, proof, *, clock=time.monotonic_ns, raw_sink=None):
+    def __init__(self, recorder, reference, cache, tcp, proof, *, clock=time.monotonic_ns, raw_sink=None, tail_proof=None):
         self.raw_sink = raw_sink
+        self.tail_proof = tail_proof
+        self.failure_reason = None
         self.rec, self.cache, self.tcp, self.proof, self.clock = recorder, cache, tcp, proof, clock
         self.window = None
         self.window_identity = None
@@ -371,9 +377,16 @@ class Collector:
             if self.window:
                 try:
                     if identity != self.window_identity:
+                        if identity is None and self.tail_proof and self.attempt(
+                                lambda: self.tail_proof(self.window_identity)) is True:
+                            raise ValueError("TRACE_EXIT_TAIL")
                         raise ValueError("TRACE_IDENTITY")
                     reads = self.window.take()
-                    if self.attempt(self.proof) != identity:
+                    after = self.attempt(self.proof)
+                    if after != identity:
+                        if after is None and self.tail_proof and self.attempt(
+                                lambda: self.tail_proof(self.window_identity)) is True:
+                            raise ValueError("TRACE_EXIT_TAIL")
                         raise ValueError("TRACE_IDENTITY")
                     target = self.result["foreground_context_reads"]
                     if len(target)+len(reads) > MAX_READS:
@@ -390,8 +403,17 @@ class Collector:
                         "start_ns": max(0,self.window.start-self.rec.origin),
                         "end_ns": max(0,self.window.end-self.rec.origin),
                         "reads": len(reads)})
-                except Exception:
+                except Exception as exc:
                     self.result["discarded_trace_windows"] += 1
+                    if str(exc) == "TRACE_EXIT_TAIL":
+                        self.result["unverified_tail_windows"] = self.result.get("unverified_tail_windows", 0)+1
+                        identity = None
+                    else:
+                        self.failure_reason = self.failure_reason or {
+                            "TRACE_OVERFLOW": "TRACE_OVERFLOW",
+                            "TRACE_IDENTITY": "IDENTITY_MISMATCH",
+                            "TRACE_LIMIT": "CAPTURE_LIMIT",
+                        }.get(str(exc), "OTHER")
                 finally:
                     self.close_window()
             current = self.attempt(self.tcp)
