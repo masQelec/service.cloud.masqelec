@@ -303,6 +303,8 @@ def command(action, fields, output, *, executable=sys.executable):
             option("parent")
             if fields.get("batch"):
                 option("batch"); option("policy"); option("policy-sha256")
+            if fields.pop("compatible-active-consumers",False) is True:
+                cmd.append("--compatible-active-consumers")
             cmd.append("--authorize-publish")
         else:
             option("policy"); option("policy-sha256")
@@ -369,7 +371,7 @@ def command(action, fields, output, *, executable=sys.executable):
     result = cmd[:3]
     i = 3
     while i < len(cmd):
-        if cmd[i] in {"--preview-rw","--authorize-import","--confirm-exclusive-account-writer","--authorize-sign","--authorize-scrape","--authorize-publish","--pending"}:
+        if cmd[i] in {"--preview-rw","--authorize-import","--confirm-exclusive-account-writer","--authorize-sign","--authorize-scrape","--authorize-publish","--compatible-active-consumers","--pending"}:
             result.append(cmd[i]); i += 1
         else:
             result.append(cmd[i] + "=" + cmd[i+1]); i += 2

@@ -592,6 +592,12 @@ class App:
             rules=self.policy_fields() if batch else None
             if not rules:return
             fields.update({"batch":batch,**rules})
+        from gaming_manager_publish import NATIVE_EDITORIAL_ACKS
+        if not include_batch and any(fields["ref"]==entry[0] for entry in NATIVE_EDITORIAL_ACKS):
+            if not self.authorize("Compatibilidad de consumidores",
+                                  "Confirma que TODOS los consumidores activos (MASTER y clientes) tienen soporte de edición de ports nativos. Los incompatibles deben permanecer desconectados hasta actualizarse. No basta con la validación del código fuente.",
+                                  "COMPATIBLES"):return
+            fields["compatible-active-consumers"]=True
         if self.authorize("Publicación real","Solo lab/gaming-catalog-v2. Se comprobará automáticamente el commit remoto y no se sobrescribirán cambios concurrentes.","PUBLICAR"):
             self.submit("publish",{**fields,"approved":True})
     def edit_game(self,gid=None):

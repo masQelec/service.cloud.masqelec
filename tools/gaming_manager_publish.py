@@ -26,6 +26,27 @@ ORIGINS = {"git@github.com:masQelec/cloud.masqelec.git",
            "ssh://git@github.com/masQelec/cloud.masqelec.git"}
 SHA = re.compile("[0-9a-f]{40}")
 
+# Reviewed Cloud ACK registry. An entry authorizes exactly one signed child,
+# never a later generation. Compatibility of the live fleet is an independent
+# operator attestation, not inferred from the MASTER deployment.
+NATIVE_EDITORIAL_ACKS = frozenset({
+    ("c2af9a88c2275902a1eae480d5dcf3a421dfb612",
+     "41c2b592a81813ba386b1abee46a0847f191108d",
+     "092ee904d21b9cfed435fe3a91b7ec9f72dbef3e60e925d8f5e221da4af3b69c", 19),
+})
+
+
+def native_editorial_scope(candidate, parent, generation, revision):
+    return (candidate, parent, generation, revision) in NATIVE_EDITORIAL_ACKS
+
+
+def require_native_editorial_ack(candidate, parent, manifest, compatible, batch_dir):
+    m.require(native_editorial_scope(candidate,parent,manifest["generation"],manifest["revision"]),
+              "NATIVE_EDITORIAL_PUBLICATION_HOLD")
+    m.require(compatible is True,"ACTIVE_CONSUMERS_COMPATIBILITY_REQUIRED")
+    m.require(batch_dir is None,"NATIVE_EDITORIAL_EXACT_CANDIDATE_REQUIRED")
+
+
 
 def git(repo,*args,**kwargs):
     env=dict(os.environ,GIT_TERMINAL_PROMPT="0",**kwargs.pop("extra_env",{}))
@@ -54,7 +75,7 @@ def changed(repo,old,new):
     return dict(zip(items[1::2],items[::2]))
 
 
-def prepare_commit(repo, parent, candidate, public, rules, source, scanner, output, batch_dir=None):
+def prepare_commit(repo, parent, candidate, public, rules, source, scanner, output, batch_dir=None, *, compatible_active_consumers=False, review_only=False):
     """Validate all objects and closures before constructing a single child of parent."""
     base=GitBaseline(repo,parent)
     signed=GitBaseline(repo,candidate)
@@ -67,8 +88,14 @@ def prepare_commit(repo, parent, candidate, public, rules, source, scanner, outp
         m.require(git(repo,"rev-list","--parents","-n","1",candidate).decode().split()==[candidate,parent],
                   "CANDIDATE_PARENT_INVALID")
     m.require(nn.technical_rows(index)==nn.technical_rows(previous),"NATIVE_SELECTION_CHANGED")
-    # Hold native editorial publication until the deployed consumer is homologated.
-    m.require(native_rows(index)==native_rows(previous),"NATIVE_EDITORIAL_PUBLICATION_HOLD")
+    native_editorial = native_rows(index)!=native_rows(previous)
+    if native_editorial:
+        require_native_editorial_ack(candidate,parent,new,
+                                     compatible_active_consumers is True or review_only is True,batch_dir)
+        m.require(resolver["paths"]==prevresolver["paths"]
+                  and {gid: row for gid,row in index["games"].items() if not nn.is_native(row)}
+                  == {gid: row for gid,row in previous["games"].items() if not nn.is_native(row)},
+                  "NATIVE_EDITORIAL_ROM_CHANGED")
     port=native_port(base,old,public)
     m.require(native_port(signed,new,public)==port,"NATIVE_MANIFEST_CHANGED")
     wanted={gid:(path,index["games"][gid]["resource_revision"]) for gid,path in resolver["paths"].items()}
@@ -106,10 +133,16 @@ def prepare_commit(repo, parent, candidate, public, rules, source, scanner, outp
     with phase("publish_inventory"):
         m.require(identities(scanner())==wanted,"LIVE_RESOURCES_CHANGED")
     m.require(changes or updates,"NOTHING_TO_PUBLISH")
+    m.require(not review_only or not updates,"REVIEW_ONLY_BATCH_UNSUPPORTED")
     if not updates:
         # Exact already-authenticated signed direct child, no needless new tree/commit.
         report={"parent":parent,"commit":candidate,"candidate":candidate,"generation":new["generation"],
                 "revision":new["revision"],"files_changed":len(changes),"manifests_changed":0,"published":False}
+        if native_editorial:
+            report["native_editorial_ack"]=True
+            report["compatible_active_consumers"]=compatible_active_consumers is True and not review_only
+        if review_only:
+            report["review_only"]=True
         record(output,report,"report.json")
         return report
     # Retain exact original tree, change only explicitly verified objects.
@@ -139,6 +172,18 @@ def prepare_commit(repo, parent, candidate, public, rules, source, scanner, outp
 
 def publish(repo, report):
     check_origin(repo)
+    # Recheck the reviewed scope at the transport boundary; no batch-derived
+    # commit or modified report can use this authorization.
+    m.require(not report.get("review_only"),"PUBLICATION_REVIEW_ONLY")
+    scope=any(report["commit"]==entry[0] or
+              (report["candidate"]==entry[0] and report["parent"]==entry[1])
+              for entry in NATIVE_EDITORIAL_ACKS)
+    if scope or report.get("native_editorial_ack"):
+        require_native_editorial_ack(report["candidate"],report["parent"],report,
+                                     report.get("compatible_active_consumers"),None)
+        m.require(report.get("native_editorial_ack") is True
+                  and report["commit"]==report["candidate"] and report["manifests_changed"]==0,
+                  "NATIVE_EDITORIAL_EXACT_CANDIDATE_REQUIRED")
     observed=remote_head(repo)
     if observed != report["commit"]:
         m.require(observed==report["parent"],"REMOTE_HEAD_CHANGED")
@@ -164,6 +209,8 @@ def main():
     p.add_argument("--policy",type=Path)
     p.add_argument("--policy-sha256")
     p.add_argument("--authorize-publish",action="store_true",required=True)
+    p.add_argument("--compatible-active-consumers",action="store_true",
+                   help="Operator attests all active consumers are compatible; others remain offline")
     a=p.parse_args()
     try:
         m.require((a.parent=="auto" or SHA.fullmatch(a.parent)) and SHA.fullmatch(a.ref),"INVALID_COMMIT")
@@ -195,7 +242,8 @@ def main():
             def scan():
                 require_stable_mount(binding)
                 return direct_scan(source.remote)
-            report=prepare_commit(a.dist,a.parent,a.ref,public,rules,source,scan,a.output,a.batch)
+            report=prepare_commit(a.dist,a.parent,a.ref,public,rules,source,scan,a.output,a.batch,
+                                  compatible_active_consumers=a.compatible_active_consumers)
             require_stable_mount(binding)
             report=publish(a.dist,report)
             record(a.output,report,"report.json")
