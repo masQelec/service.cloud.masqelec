@@ -58,7 +58,7 @@ class PersistentJobs:
             _replace_private(self.state/jid/"cancel",b"cancel")
 
     def resume(self,jid):
-        if self.rows[jid]["action"] not in {"batch","import-flow"} or self.rows[jid]["status"] not in {"FAILED","CANCELLED","INTERRUPTED"}:
+        if self.rows[jid]["action"] not in {"batch","import-flow","port-import"} or self.rows[jid]["status"] not in {"FAILED","CANCELLED","INTERRUPTED"}:
             fail("TASK_RESUME_UNSUPPORTED")
         _replace_private(self.state/jid/"resume",b"resume")
 

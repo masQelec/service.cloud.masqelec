@@ -250,7 +250,8 @@ def build_recipe(settings, kernel_configs=None, approved=False):
     return settings,args
 
 
-def build(source, output, *, settings=None, kernel_configs=None, approved=False):
+def build(source, output, *, settings=None, kernel_configs=None, approved=False, progress=None):
+    emit=progress or (lambda *_:None)
     settings,args=build_recipe(settings,kernel_configs,approved)
     source = canonical_path(source)
     output = Path(output).absolute()
@@ -269,6 +270,7 @@ def build(source, output, *, settings=None, kernel_configs=None, approved=False)
         work=Path(tmp)
         stage=work/"stage"
         stage.mkdir()
+        emit(25,"Copia local de recursos")
         entries=inventory(source,stage)
         require(inventory(source)==entries and inventory(stage)==entries,"BUILD_SNAPSHOT_CHANGED")
         raw_inventory=native.canonical(entries)
@@ -277,13 +279,16 @@ def build(source, output, *, settings=None, kernel_configs=None, approved=False)
         result=work/"result"
         result.mkdir(mode=0o700)
         image=result/"game.squashfs"
+        emit(40,"Compresión SquashFS")
         command([versions["mksquashfs"]["path"],stage,image,*args])
         check_superblock(image,settings)
         size,digest,blocks=sq.image_index(image)
         require(size%4096==0 and size>0 and native.valid_hash(digest),"BUILD_IMAGE_ALIGNMENT")
         extracted=work/"extracted"
+        emit(55,"Extracción y comparación de contenido")
         command([versions["unsquashfs"]["path"],"-no-progress","-processors","2","-d",extracted,image])
         require(inventory(extracted)==entries,"BUILD_EXTRACTED_INVENTORY")
+        emit(70,"Generación y verificación DM-Verity")
         v=make_verity(image,result/"hash.verity",size,digest,versions["veritysetup"]["path"])
         report={"schema":"gaming-manager-squashfs-build/1",
                 "resource_revision":resource_revision,"data_bytes":sum(x.get("bytes",0) for x in entries),

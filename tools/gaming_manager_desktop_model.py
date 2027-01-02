@@ -36,8 +36,8 @@ TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "scrape-one": "Scraping individual", "scrape-repair": "Completar fichas (multiproveedor)", "withdraw-plan": "Plan de retirada",
          "native-draft": "Preparar port nativo SMG", "native-seal": "Firmar catálogo nativo local", "native-release": "Preparar catálogo firmado con SMG", "batch": "Manifiestos pendientes / todos", "publish": "Publicar catálogo y manifiestos"}
 TASKS["import-flow"]="Importación y metadatos"
-PORT_TASKS = {"port-profile", "port-evidence-cycle", "port-galaxy-check"}
-TASKS.update({"port-profile":"Perfil automático de port",
+PORT_TASKS = {"port-profile", "port-evidence-cycle", "port-galaxy-check", "port-import"}
+TASKS.update({"port-import":"Preparar port local","port-profile":"Perfil automático de port",
               "port-evidence-cycle":"Importar evidencias y optimizar perfil",
               "port-galaxy-check":"Comprobar Galaxy sin reconstruir"})
 TERMINAL = {"DONE", "FAILED", "CANCELLED", "INTERRUPTED"}
@@ -465,6 +465,8 @@ class Jobs:
             if set(fields)!={"request"}:
                 fail("PORT_REQUEST_FIELDS")
             from lib.native_port_manifest import canonical
+            if action=="port-import" and (workspace is None or fields["request"].get("workspace")!=workspace):
+                fail("WORKSPACE_CHANGED")
             raw=canonical(validate_request(action,fields["request"]))
             if len(raw)>MAX_REQUEST:
                 fail("PORT_REQUEST_SIZE")
@@ -561,7 +563,7 @@ class Jobs:
                     jid=row["id"]
                     if jid not in self.rows:
                         self.rows[jid]=row
-                    if jid != self.active and (path/"resume").exists() and self.rows[jid]["action"] in {"batch","import-flow"} and self.rows[jid]["status"] in {"FAILED","INTERRUPTED","CANCELLED"}:
+                    if jid != self.active and (path/"resume").exists() and self.rows[jid]["action"] in {"batch","import-flow","port-import"} and self.rows[jid]["status"] in {"FAILED","INTERRUPTED","CANCELLED"}:
                         (path/"resume").unlink()
                         (path/"cancel").unlink(missing_ok=True)
                         self.rows[jid]["status"]="QUEUED"
@@ -661,7 +663,7 @@ class Jobs:
             try:
                 from gaming_manager_workspace import read
                 current=read(self.state)
-                if row["action"] in {"edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan","catalog","publish","native-release"} and current!=row.get("workspace"):
+                if row["action"] in {"edit","seal","scrape","scrape-one","scrape-repair","withdraw-plan","catalog","publish","native-release","port-import"} and current!=row.get("workspace"):
                     with (self.state / jid / "output.log").open("ab") as log:
                         log.write(b"BLOCKED=WORKSPACE_CHANGED\n")
                     row["status"]="FAILED"

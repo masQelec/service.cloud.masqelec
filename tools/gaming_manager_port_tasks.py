@@ -19,7 +19,7 @@ import gaming_manager_port_evidence as pe
 import gaming_manager_port_release as release
 import gaming_manager_port_binding as binding
 
-ACTIONS={"port-profile","port-evidence-cycle","port-galaxy-check"}
+ACTIONS={"port-profile","port-evidence-cycle","port-galaxy-check","port-import"}
 BASE={"dist","public_key","context","descriptor","context_sha256"}
 FIELDS={"port-profile":{"port","bundle","report_sha256","port_sha256","reference_link_bps"},
         "port-evidence-cycle":BASE|{"inbox","credentials","pins","pins_sha256"},
@@ -44,6 +44,9 @@ def local_path(value):
 
 
 def validate_request(action, request):
+    if action=="port-import":
+        from gaming_manager_port_import import validate_request as validate_import
+        return validate_import(request)
     ex.require(action in ACTIONS and type(request) is dict and set(request)==FIELDS[action],
                "PORT_REQUEST_FIELDS")
     for key,value in request.items():
@@ -234,6 +237,10 @@ def main():
     raw=ex.private_read(a.request,MAX_REQUEST)
     ex.require(native.sha(raw)==a.request_sha256,"PORT_REQUEST_CHANGED")
     request=ex.decode(raw,MAX_REQUEST)
+    if a.action=="port-import":
+        from gaming_manager_port_import import execute as prepare_import
+        prepare_import(request,state,a.output)
+        return
     # No existing result is ever overwritten; a new task retries the durable ledger.
     ex.require(not a.output.exists() and not a.output.is_symlink(),"PORT_RESULT_EXISTS")
     print("PORT_TASK="+a.action,flush=True)

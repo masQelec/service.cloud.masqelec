@@ -404,6 +404,13 @@ class App:
                 report=prefs.result_report(self.jobs.state,jid)
                 if any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published")):continue
                 request=c.decode(read_handoff(self.jobs.state/jid,"port-request.json",16384))
+                if job["action"]=="port-import":
+                    if (report.get("game_id")==gid and report.get("schema")=="gaming-manager-port-import/1"
+                            and request.get("workspace")==self.workspace):
+                        self.port_panel.append(label("Port preparado · contrato común pendiente","title-3"))
+                        self.port_panel.append(label(f'{human_bytes(report["data_bytes"])} → {human_bytes(report["image_bytes"])}'))
+                        break
+                    continue
                 if job["action"]=="port-profile":
                     from gaming_manager_port_analyzer import read_json
                     from lib import native_port_manifest as native
@@ -554,8 +561,52 @@ class App:
         p.append(button("Importar plan revisado",lambda:self.guarded(self.import_approved),"document-save-symbolic",True))
     def plan(self): self.submit("plan",{"source":self.source.get_text(),"platform":self.import_platform.get_text().strip().lower()})
     def plan_port(self):
-        p=self.choose_path(directory=True,title="Carpeta con ports/ y ports_scripts/")
-        if p: self.source.set_text(p); self.import_platform.set_text("ports"); self.plan()
+        from gaming_manager_port_import import request
+        from gaming_manager_simple_profiles import load,NG,NE,COMMON_BUILD_DEFAULTS,effective_build
+        from lib import gaming_native_navigation as nn
+        from gaming_manager_port_analyzer import read_json
+        self.base_fields()
+        pointer=dict(self.workspace)
+        folder=self.choose_path(directory=True,title="Carpeta local del port adaptado (gamedata y embedded)")
+        if not folder:return
+        existing=[g for g in self.library.games if self.library.state(g)=="NATIVE"]
+        choices=["Nuevo / actualización con manifiesto"]+[
+            self.library.games[g]["title"]+" · "+g for g in existing]
+        mode=self.ask("Identidad del port","Conservar identidad existente o usar los datos de adaptación",choices=choices)
+        if mode is None:return
+        spec=None
+        if mode==choices[0]:
+            path=self.choose_path(title="Manifiesto de adaptación port-spec.json")
+            if not path:return
+            spec=read_json(Path(path))
+            gid=nn.game_id(self.library.manifest["library"],spec["port_id"],spec["variant"])
+        else:gid=existing[choices.index(mode)-1]
+        editorial=None
+        if gid not in self.library.games:
+            from gaming_manager_operations import image_data
+            desc=self.ask("Ficha editorial","Descripción (opcional)",value="")
+            if desc is None:return
+            editorial={"description":desc,"images":{}}
+            for role,title in (("cover","Carátula"),("logo","Logo"),("screenshot","Captura")):
+                if not self.ask("Ficha editorial","¿Añadir "+title+"?"):continue
+                path=self.choose_path(title=title)
+                if not path:return
+                image,_=image_data(path)
+                editorial["images"][role]={"path":path,"sha256":image["sha256"]}
+        configs={}
+        for target in (NG,NE):
+            path=self.choose_path(title="Configuración de kernel "+target)
+            if not path:return
+            configs[target]=path
+        settings=load(self.jobs.state)
+        cfg=effective_build(settings,gid)
+        choice=self.ask("Construcción local","Elegir receta para esta preparación",choices=["LZ4 normal · 128 KiB",f'Configurada · {cfg["compression"]} · {cfg["block_bytes"]//1024} KiB'])
+        if choice is None:return
+        recipe=COMMON_BUILD_DEFAULTS if choice.startswith("LZ4 normal") else cfg
+        if self.workspace!=pointer:raise ValueError("WORKSPACE_CHANGED")
+        if not self.authorize("Preparar port","Se leerán los recursos locales y se creará una imagen verificada independiente. No se subirá ni reemplazará nada. Los perfiles se guardarán como borrador sin firma.","PREPARAR"):return
+        req=request(folder,pointer,self.library.manifest["library"],gid,spec,configs,settings,recipe,editorial)
+        self.submit("port-import",{"request":req})
     def open_plan(self):
         p=self.choose_path(directory=True,title="Resultado del plan")
         if p: self.load_plan(Path(p))
@@ -762,6 +813,8 @@ class App:
         self.buttons(p,[("Ver resultado",lambda:self.guarded(self.open_result),"document-open-symbolic",True),("Cancelar",lambda:self.guarded(lambda:self.jobs.cancel(self.job_id)) if self.job_id else None,"process-stop-symbolic",False),("Reanudar tarea",lambda:self.guarded(self.resume_task) if self.job_id else None,"media-playback-start-symbolic",False)])
         exp=Gtk.Expander(label="Registro y diagnóstico"); self.task_log=textview(); self.task_log.set_monospace(True); sc=scroll(self.task_log); sc.set_min_content_height(180); exp.set_child(sc); p.append(exp)
     def resume_task(self):
+        if self.jobs.rows[self.job_id]["action"]=="port-import" and not self.ask("Reanudar port","Reutilizar la última imagen completa verificada o repetir la construcción interrumpida. No se subirá nada."):
+            return
         if self.jobs.rows[self.job_id]["action"]=="import-flow" and not self.ask("Reanudar importación","Continuar desde la última fase verificada. Puede repetir una consulta interrumpida."):
             return
         self.jobs.resume(self.job_id)
@@ -812,6 +865,17 @@ class App:
             if self.ask("Lotes recuperados",f'{len(report["batches"])} lotes editoriales. ¿Conservar la base y preparar después?'):
                 if report["database"]!=self.workspace["database"]:self.use_job_result(jid,database=report["database"])
                 self.refresh_catalog()
+        elif action=="port-import":
+            if report.get("schema")!="gaming-manager-port-import/1" or report.get("status")!="PREPARED_LOCAL" or any(report.get(k) is not False for k in ("signed","published","validated","eligible_for_signing")):
+                raise ValueError("E8_RESULT_INVALID")
+            size=report["data_bytes"];image=report["image_bytes"]
+            self.ask("Port preparado localmente",f'{report["editorial"]["title"]} · {report["classification"]}\n'
+                     f'Recursos: {human_bytes(size)} · Imagen: {human_bytes(image)}\n'
+                     f'DM-Verity: {report["image"]["verity_verify"]}\n'
+                     f'Pendientes de ficha: {", ".join(report["missing_editorial"]) or "ninguno"}\n'
+                     f'Archivos: {report["bundle"]}\nSin autorización individual de Cloud. Falta activar el contrato común de distribución.')
+            if report["game_id"] in self.library.games:
+                self.select_port(report["game_id"])
         elif action in PORT_TASKS:
             if (report.get("schema")!="gaming-manager-port-task/1" or report.get("action")!=action or
                 any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published"))):
@@ -941,7 +1005,14 @@ class App:
                     else:self.remote_verified=(a,b); self.refresh_catalog(); self.notify(f"GitHub autenticado · revisión {b} · {a[:12]}")
                 except Exception:self.notify("Comprobación no acreditada")
         self.footer.set_text("Tarea en ejecución: "+TASKS[self.jobs.rows[self.jobs.active]["action"]] if self.jobs.active else ("Biblioteca verificada · operaciones con autorización" if self.library else "Validación pendiente"))
-        if self.job_id and self.stack.get_visible_child_name()=="tasks":self.task_log.get_buffer().set_text(self.jobs.log(self.job_id))
+        if self.job_id and self.stack.get_visible_child_name()=="tasks":
+            current_log=self.jobs.log(self.job_id)
+            self.task_log.get_buffer().set_text(current_log)
+            if self.jobs.rows.get(self.job_id,{}).get("action")=="port-import":
+                phases=[x for x in current_log.splitlines() if x.startswith("E8_PROGRESS=")]
+                if phases:
+                    value=phases[-1].split("=",1)[1].split(" ",1)
+                    self.footer.set_text("Fase "+value[0]+"% · "+value[1])
         return True
     def close(self,*_):
         if self.editor_windows:return True
