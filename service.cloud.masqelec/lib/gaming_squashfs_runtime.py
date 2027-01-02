@@ -46,6 +46,34 @@ def failure(error):
     } else "SQUASHFS_PREPARATION_FAILED"
 
 
+def runtime_fault_detail(error):
+    """Bounded diagnostic, never an exception message containing paths/credentials."""
+    code = str(error)
+    if code in frozenset((
+        "NATIVE_RESERVATION_UNVERIFIED", "BOOT_MISMATCH", "NAVIGATION_CHANGED",
+        "NATIVE_SELECTION_UNVERIFIED", "SQUASHFS_PILOT", "MOUNT_CHANGED", "OFFLINE",
+        "SQUASHFS_REMOTE_CHANGED", "SQUASHFS_SPACE_LOW", "SQUASHFS_SHORT_READ",
+        "SQUASHFS_DM_CHANGED", "SQUASHFS_DM_STATUS", "SQUASHFS_RANGE",
+    )):
+        return code
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "SUBPROCESS_TIMEOUT"
+    if isinstance(error, subprocess.SubprocessError):
+        return "SUBPROCESS_FAILED"
+    if isinstance(error, OSError):
+        return "IO_ERROR"
+    if isinstance(error, (KeyError, TypeError)):
+        return "STATE_INVALID"
+    return "UNKNOWN_RUNTIME_FAULT"
+
+
+def running_checkpoint(guard, lease_guard, sample):
+    """Only sample after both live fences; also called during scheduler pauses."""
+    guard()
+    lease_guard()
+    sample()
+
+
 def limits():
     return {"integrity": ["DM_VERITY"], "readonly": True, "cache_bytes": BUDGET,
             "reserve_bytes": FLOOR, "prepare_timeout_seconds": PREPARE_TIMEOUT,
@@ -517,18 +545,20 @@ def serve(owner, state, ready, document):
                 # A warm complete VFS range does not require speculative I/O.
                 # Monitor the hint every second; invalidation resumes normally.
                 # PAUSED is not COMPLETE: only actual verified reads count.
+                def sample_running():
+                    if collector and not (calibration and calibration.abort):
+                        collector.tick(running=True)
+                    calibration_guard()
                 def full_guard():
-                    guard()
-                    leased.guard()
+                    # The background pause loop invokes this guard, unlike
+                    # pacing_guard. Do not lose observations during pressure.
+                    running_checkpoint(guard, leased.guard, sample_running)
                 last_full = float("-inf")
                 def pacing_guard():
                     nonlocal last_full
                     identity_guard()
                     if time.monotonic()-last_full >= .5:
                         full_guard()
-                        if collector and not (calibration and calibration.abort):
-                            collector.tick(running=True)
-                        calibration_guard()
                         last_full = time.monotonic()
                 try:
                     while not stopping:
@@ -591,12 +621,20 @@ def serve(owner, state, ready, document):
                             report.publish(phase="COMPLETE" if not remaining else "READY",
                                            background_rate=0)
                             time.sleep(1)
-                except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
                     outcome = "RUNTIME_FAULT"
                     # Fault blocks handoff/status. Do not tear down underneath
                     # an attached game; existing owner must prove game exit.
                     q.write_state(owner.root, "projection-fault-"+rid,
-                                  {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT"})
+                                  {"reservation": rid, "reason": "SQUASHFS_RUNTIME_FAULT",
+                                   "detail": runtime_fault_detail(error)})
+                    # Projection cleanup removes the marker; retain the bounded
+                    # code in the service journal, not the persisted wire schema.
+                    try:
+                        print("SQUASHFS_RUNTIME_DETAIL=" + runtime_fault_detail(error),
+                              flush=True)
+                    except (OSError, ValueError):
+                        pass
                     if collector:
                         collector.close()
                     while not stopping:

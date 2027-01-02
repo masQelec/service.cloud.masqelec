@@ -26,6 +26,40 @@ def is_native(item):
     return item.get("format") == "native"
 
 
+TECHNICAL_FIELDS = frozenset(("platform", "format", "availability", "resource_revision"))
+PRESENTATION_FIELDS = frozenset(("title", "description", "images"))
+OPTIONAL_EDITORIAL = nav.EDITORIAL
+
+
+def technical_row(item):
+    """Validate the exact native row shape; return only admission fields.
+
+    Full generation/index signature verification remains the caller's duty.
+    No unrecognized field or ROM resolver path may be discarded here.
+    """
+    required = TECHNICAL_FIELDS | PRESENTATION_FIELDS
+    native.require(isinstance(item, dict) and required <= item.keys()
+                   and item.keys() <= required | OPTIONAL_EDITORIAL,
+                   "NATIVE_NAVIGATION_ROW")
+    native.require(item["platform"] == "ports" and item["format"] == "native"
+                   and item["availability"] == "UNVERIFIED"
+                   and nav.fullmatch(c.SHA, item["resource_revision"]),
+                   "NATIVE_NAVIGATION_ROW")
+    native.require(nav.text(item["title"], 256)
+                   and nav.text(item["description"], 4096, empty=True)
+                   and isinstance(item["images"], dict)
+                   and item["images"].keys() <= nav.MEDIA
+                   and all(nav.image_descriptor(v) for v in item["images"].values())
+                   and nav.editorial_fields(item) == {k: item[k] for k in OPTIONAL_EDITORIAL if k in item},
+                   "NATIVE_NAVIGATION_EDITORIAL")
+    return {k: item[k] for k in TECHNICAL_FIELDS}
+
+
+def technical_rows(index):
+    """Keep the game IDs in the comparison; reject added/removed native rows."""
+    return {gid: technical_row(item) for gid, item in index["games"].items() if is_native(item)}
+
+
 def verify_parts(manifest, index, resolver, binding, raw, *, public=None):
     """Authenticate the index, resolver and native envelope as one unit."""
     manifest = nav.manifest(c.encode(manifest))
@@ -38,7 +72,7 @@ def verify_parts(manifest, index, resolver, binding, raw, *, public=None):
     games = index["games"]
     native.require({g for g,v in games.items() if is_native(v)} == {gid},
                    "NATIVE_NAVIGATION_SET")
-    native.require(games[gid] == row(port), "NATIVE_NAVIGATION_ROW")
+    native.require(technical_row(games[gid]) == technical_row(row(port)), "NATIVE_NAVIGATION_ROW")
     ordinary = dict(index, games={g:v for g,v in games.items() if g != gid})
     nav.validate_resolver(manifest, ordinary, resolver)
     return port

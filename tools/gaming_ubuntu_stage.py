@@ -128,8 +128,8 @@ def ordinary_index(indexed):
 
 
 def preview_resolver(manifest, indexed, resolver, previous):
-    """Unsigned candidate: inherit the authenticated native selection unchanged."""
-    require(native_rows(indexed) == native_rows(previous), "NATIVE_SELECTION_CHANGED")
+    """Unsigned candidate: inherit the authenticated native technical selection unchanged."""
+    require(nn.technical_rows(indexed) == nn.technical_rows(previous), "NATIVE_SELECTION_CHANGED")
     return nav.validate_resolver(manifest, ordinary_index(indexed), resolver)
 
 

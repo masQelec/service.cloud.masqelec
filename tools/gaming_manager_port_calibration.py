@@ -133,6 +133,32 @@ def evaluate(body):
                 artifacts=[dict(sha256=a["sha256"],availability="PENDING") for a in body["artifacts"]],validated=False)
 
 
+def early_demand_coverage(size, profile, cold):
+    """Compare preloaded blocks with observed first 5s of demand, per run.
+
+    No assumption about rclone, foreground latency, cache hits, or equivalent
+    startup time. Repeated logical reads are counted once per observed event
+    aggregate, not as unique payload. Never merge timelines between runs.
+    """
+    preloaded, _ = dv.plan(size, profile)
+    preloaded = set(preloaded)
+    runs = []
+    for body, _ in cold:
+        rows = body["windows"]["block_demand"]["rows"]
+        if not rows:
+            continue
+        first = rows[0][0]
+        early = [(block, n) for window, block, n in rows if first <= window < first + 50]
+        total = sum(n for _, n in early)
+        covered = sum(n for block, n in early if block in preloaded)
+        runs.append(dict(parent=body["identity"]["parent_evidence_id"],
+                         first_window=first, window_count=50,
+                         observed_demand_bytes=total, preload_covered_demand_bytes=covered,
+                         preload_coverage_ppm=covered*1000000//total if total else None,
+                         unique_demand_blocks=len({block for block, _ in early})))
+    return sorted(runs, key=lambda x: x["parent"])
+
+
 def optimize(folder, port, base, context, credentials, pins, *, receiver_id, reference_link_bps=100000000):
     """Reuse P6 identity and P4 model; immutable descriptor, unsigned proposals only."""
     integer(reference_link_bps,1,10**10)
@@ -146,11 +172,11 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
             e=evaluate(body); s=body["scenario"]
             diagnostics.append(dict(parent=parent["evidence_id"],quality=e))
             if not e["eligible"] or s["reference_link_bps"]!=reference_link_bps: continue
-            budgets.append(body["resources"]["cache_budget_bytes"])
-            floors.append(body["resources"]["minimum_free_bytes"])
             cfg=parent["report"]["configuration"]; profile=base["profiles"][target]
             if any(cfg[k]!=profile[p] for k,p in (("strategy","strategy"),("preload_bytes","preload_bytes"),
                     ("signed_background_bytes_s","background_bytes_s"),("adaptive","adaptive"))): continue
+            budgets.append(body["resources"]["cache_budget_bytes"])
+            floors.append(body["resources"]["minimum_free_bytes"])
             group=(s["scenario_id"],s["workload_sha256"],s["coexistence_sha256"],
                    body["identity"]["producer_id"],body["identity"]["key_id"],
                    sha(ex.canonical(parent["report"]["hardware"])))
@@ -176,10 +202,12 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
                 if len({b["scenario"]["cache_basis"] for m in ("BASELINE","INSTRUMENTED") for b,_ in cells[c,m]})!=1 or a.keys()!=z.keys() or any(z[i]["cpu_mpercent"]-a[i]["cpu_mpercent"]>3000 or
                     100*z[i]["startup_latency_us"]>105*a[i]["startup_latency_us"] for i in a): good=False
             if not good: continue
-            cold=cells["COLD","INSTRUMENTED"]; resources=[b["resources"] for b,_ in cold]
+            cold=cells["COLD","INSTRUMENTED"]
+            matched=[(b,o) for k in needed for b,o in cells[k]]
+            resources=[b["resources"] for b,_ in matched]
             budget=min(r["cache_budget_bytes"] for r in resources)
-            free=min(r["minimum_free_bytes"] for r in resources)
-            if budget<size or any(o["memory_used_bytes"]>b["resources"]["memory_budget_bytes"] for b,o in cold): continue
+            free=max(r["minimum_free_bytes"] for r in resources)
+            if budget<size or any(o["memory_used_bytes"]>b["resources"]["memory_budget_bytes"] for b,o in matched): continue
             candidates.append((group,cold,budget,free))
         profile=pf.full(size); strategy="CONSERVATIVE_FALLBACK"; proposal=None
         row=sim.default_scenarios([target],reference_link_bps)["scenarios"][0]
@@ -216,15 +244,15 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
                 model=sim.model_profile(size,cfg,row,set(),network),validated=False))
         if candidates:
             # Compare generic counterfactual strategies only on qualified
-            # paired data. The first demand window is a heuristic, not a
+            # paired data. The first five seconds of demand are a heuristic, not a
             # validated startup working set. No candidate becomes authorized.
             _,cold,_,_=candidates[0]
             early=set()
             for body,_ in cold:
                 demand=body["windows"]["block_demand"]["rows"]
                 first=min(x[0] for x in demand)
-                early.update(x[1] for x in demand if x[0]==first)
-            cap=min(pf.EXPERIMENTAL_BACKGROUND_CAP,network)
+                early.update(x[1] for x in demand if first<=x[0]<first+50)
+            cap=min(pf.EXPERIMENTAL_BACKGROUND_CAP,network,base["profiles"][target]["background_bytes_s"])
             if cap and 0<len(early)<=pf.MAX_PRIORITY:
                 current=copy.deepcopy(base["profiles"][target])
                 current.pop("background_priority_blocks",None)
@@ -238,6 +266,11 @@ def optimize(folder, port, base, context, credentials, pins, *, receiver_id, ref
         if proposal is not None:
             alternatives.append(dict(name="OPTIMIZED_DRAFT",profile=copy.deepcopy(proposal),
                 model=sim.model_profile(size,proposal,row,set(),network),validated=False))
+        # Each candidate receives the same qualified cold traces. The metric
+        # only describes preload coverage, not playability or network throughput.
+        if candidates:
+            for alternative in alternatives:
+                alternative["first_demand_5s"] = early_demand_coverage(size, alternative["profile"], cold)
         result[target]=dict(state=strategy,profile=profile,proposal=proposal,scenarios=scenarios,alternatives=alternatives,
             simulation=sim.model_profile(size,profile,row,set(),network),
             storage=sim.storage(size,tree,row),recommendation="LOCAL_OR_USB" if sim.storage(size,tree,row)["status"]=="INSUFFICIENT" else "REVIEW_DRAFT",reference_link_bps=reference_link_bps,

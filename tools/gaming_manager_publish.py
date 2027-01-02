@@ -9,8 +9,8 @@ import tempfile
 from lib import gaming_catalog as c, gaming_navigation as nav, gaming_media_store
 from lib import gaming_download_manifest as m, gaming_direct_policy as policy
 from lib.gaming_catalog_runtime import read_handoff
-from gaming_ubuntu_stage import GitBaseline, validate_baseline, native_rows, native_port, verify_media
-from lib import gaming_native_catalog as nc
+from gaming_ubuntu_stage import GitBaseline, validate_baseline, native_port, verify_media
+from lib import gaming_native_catalog as nc, gaming_native_navigation as nn
 from gaming_ubuntu_download import pinned_public, verified_policy, manifest_path, Source
 from gaming_manager_batch import live_matches
 from gaming_manager import direct_scan, identities, require_stable_mount, safe_output
@@ -66,7 +66,7 @@ def prepare_commit(repo, parent, candidate, public, rules, source, scanner, outp
     if parent!=candidate:
         m.require(git(repo,"rev-list","--parents","-n","1",candidate).decode().split()==[candidate,parent],
                   "CANDIDATE_PARENT_INVALID")
-    m.require(native_rows(index)==native_rows(previous),"NATIVE_SELECTION_CHANGED")
+    m.require(nn.technical_rows(index)==nn.technical_rows(previous),"NATIVE_SELECTION_CHANGED")
     port=native_port(base,old,public)
     m.require(native_port(signed,new,public)==port,"NATIVE_MANIFEST_CHANGED")
     wanted={gid:(path,index["games"][gid]["resource_revision"]) for gid,path in resolver["paths"].items()}
