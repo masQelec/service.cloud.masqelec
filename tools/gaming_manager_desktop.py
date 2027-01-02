@@ -562,7 +562,8 @@ class App:
     def plan(self): self.submit("plan",{"source":self.source.get_text(),"platform":self.import_platform.get_text().strip().lower()})
     def plan_port(self):
         from gaming_manager_port_import import request
-        from gaming_manager_simple_profiles import load,NG,NE,COMMON_BUILD_DEFAULTS,effective_build
+        from gaming_manager_simple_profiles import load,effective_build,common_build_settings
+        from gaming_manager_kernel_configs import resolve
         from lib import gaming_native_navigation as nn
         from gaming_manager_port_analyzer import read_json
         self.base_fields()
@@ -593,16 +594,14 @@ class App:
                 if not path:return
                 image,_=image_data(path)
                 editorial["images"][role]={"path":path,"sha256":image["sha256"]}
-        configs={}
-        for target in (NG,NE):
-            path=self.choose_path(title="Configuración de kernel "+target)
-            if not path:return
-            configs[target]=path
         settings=load(self.jobs.state)
-        cfg=effective_build(settings,gid)
-        choice=self.ask("Construcción local","Elegir receta para esta preparación",choices=["LZ4 normal · 128 KiB",f'Configurada · {cfg["compression"]} · {cfg["block_bytes"]//1024} KiB'])
-        if choice is None:return
-        recipe=COMMON_BUILD_DEFAULTS if choice.startswith("LZ4 normal") else cfg
+        recipe=common_build_settings(effective_build(settings,gid))
+        try:
+            configs=resolve(self.jobs.state,recipe)
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            self.ask("Configuración inicial de ports",
+                     "No se han podido verificar los kernels NG y NE. Ve a Configuración → Ports nativos → Configurar kernels una sola vez.\n"+str(exc))
+            return
         if self.workspace!=pointer:raise ValueError("WORKSPACE_CHANGED")
         if not self.authorize("Preparar port","Se leerán los recursos locales y se creará una imagen verificada independiente. No se subirá ni reemplazará nada. Los perfiles se guardarán como borrador sin firma.","PREPARAR"):return
         req=request(folder,pointer,self.library.manifest["library"],gid,spec,configs,settings,recipe,editorial)
@@ -926,6 +925,7 @@ class App:
         content.append(label("Ports nativos","title-3"))
         content.append(button("Valores globales de perfiles",lambda:self.guarded(lambda:edit(self)),"preferences-system-symbolic"))
         content.append(button("Configuración de construcción SquashFS",lambda:self.guarded(lambda:build_editor(self)),"preferences-system-symbolic"))
+        content.append(button("Configurar kernels una sola vez",lambda:self.guarded(self.configure_port_kernels),"preferences-system-symbolic"))
         content.append(label("Conexión MASTER · exclusivamente LAN","title-3"))
         from gaming_manager_lan import load
         lan=load(self.jobs.state); self.lan_fields={k:self.input_row(content,t,lan[k]) for k,t in (("host","IP MASTER"),("port","Puerto SSH"),("user","Usuario SSH"))}
@@ -934,6 +934,24 @@ class App:
         exp=Gtk.Expander(label="Fuentes avanzadas de biblioteca"); b=box(); exp.set_child(b); content.append(exp)
         self.source_fields={k:self.input_row(b,t,"",mode) for k,t,mode in [("dist","Repositorio distribución",True),("ref","Commit Git",None),("public-key","Clave pública",False),("stage","Candidato",True),("database","SQLite",False)]}
         b.append(button("Validar y activar otras rutas",lambda:self.guarded(self.change_workspace),"view-refresh-symbolic"))
+    def configure_port_kernels(self):
+        from gaming_manager_kernel_configs import redetect,save,TARGETS
+        from gaming_manager_simple_profiles import COMMON_BUILD_DEFAULTS
+        mode=self.ask("Kernels de construcción",
+                      "Se utilizan para todos los ports. La detección automática busca compilaciones locales NG y NE; si existen varias distintas, selecciona las correctas una sola vez.",
+                      choices=["Detectar automáticamente","Seleccionar rutas manualmente"])
+        if mode is None:return
+        if mode=="Detectar automáticamente":
+            pins=redetect(self.jobs.state,COMMON_BUILD_DEFAULTS)
+        else:
+            paths={}
+            for target in TARGETS:
+                path=self.choose_path(title="Configuración de kernel "+target)
+                if not path:return
+                paths[target]=path
+            if not self.ask("Guardar kernels","¿Usar estas configuraciones para todos los ports?"):return
+            pins=save(self.jobs.state,paths,COMMON_BUILD_DEFAULTS)
+        self.notify("Kernels NG y NE guardados y verificados.")
     def save_preferences(self):
         doc={"key_directory":self.key_dir.get_text(),"batch_root":self.batch_root.get_text(),"reference_link_bps":self.preferences["reference_link_bps"]}
         prefs.signing_directory(doc["key_directory"],self.workspace["public-key"],(self.workspace["dist"],self.workspace["stage"],Path.home()/"GamingCloud",Path(__file__).parents[1]))
