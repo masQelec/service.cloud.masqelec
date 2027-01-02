@@ -76,8 +76,8 @@ class MixedManager(unittest.TestCase):
         lib.public = self.public
         self.assertEqual(lib.games[self.gid]["title"], "Changed ROM")
         self.assertEqual(lib.games[self.native_gid], initial.games[self.native_gid])
-        with self.assertRaisesRegex(ValueError, "NATIVE_EDITORIAL_REQUIRES_MANIFEST_WORKFLOW"):
-            edit_candidate(lib, self.native_gid, lib.manifest["generation"], {"title": "Altered"}, {}, self.root / "invalid")
+        with self.assertRaisesRegex(ValueError, "EDITORIAL_FIELDS"):
+            edit_candidate(lib, self.native_gid, lib.manifest["generation"], {"resource_revision": "a"*64}, {}, self.root / "invalid")
         result = signed_commit(lib, lib.manifest["generation"], self.keys, self.root / "sealed", self.scan)
         signed = GitBaseline(self.repo, result["commit"])
         m, index, resolver, port, raw = nn.verify(signed, self.public)

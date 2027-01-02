@@ -338,7 +338,7 @@ def command(action, fields, output, *, executable=sys.executable):
                 if fields.pop("approved",False) is not True:
                     fail("EXPLICIT_SCRAPE_APPROVAL_REQUIRED")
                 for key in ("worker","database","provider","limit"): option(key)
-                for key in ("games","query"):
+                for key in ("games","query","native-platform"):
                     if fields.get(key): option(key)
                     else: fields.pop(key,None)
                 cmd.append("--authorize-scrape")

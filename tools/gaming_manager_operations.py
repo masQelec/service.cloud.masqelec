@@ -197,7 +197,6 @@ def edit_candidate(lib, gid, expected, changes, images, output):
     require(lib.manifest["generation"]==expected, "CANDIDATE_CHANGED")
     require(gid in lib.games and set(images)<=nav.MEDIA,"GAME_OR_IMAGE_INVALID")
     safe_output(output,(MOUNT,lib.baseline.repo,*([lib.stage] if lib.stage else [])))
-    require(lib.games[gid].get("format") != "native", "NATIVE_EDITORIAL_REQUIRES_MANIFEST_WORKFLOW")
     row=edited_row(lib.games[gid],changes)
     row["images"]=dict(row["images"])
     replacements={}
@@ -207,7 +206,13 @@ def edit_candidate(lib, gid, expected, changes, images, output):
         require(image["sha256"]==item["sha256"],"EDIT_IMAGE_CHANGED")
         row["images"][role]=image
         replacements[image["sha256"]]=raw
-    indexed={"schema":nav.VERSION,"library":nav.LIBRARY,"games":{**lib.games,gid:row}}
+    return editorial_candidate(lib, expected, {gid:row}, replacements, output, manual_game=gid)
+
+
+def editorial_candidate(lib, expected, rows, replacements, output, **report_fields):
+    require(lib.manifest["generation"]==expected and rows.keys()<=lib.games.keys(),"CANDIDATE_CHANGED")
+    safe_output(output,(MOUNT,lib.baseline.repo,*([lib.stage] if lib.stage else [])))
+    indexed={"schema":nav.VERSION,"library":nav.LIBRARY,"games":{**lib.games,**rows}}
     raw=c.encode(indexed)
     nav.validate_index(raw)
     old,previous,_=validate_baseline(lib.baseline,pinned_public_for(lib))
@@ -224,7 +229,7 @@ def edit_candidate(lib, gid, expected, changes, images, output):
                          ("candidate.json",c.encode(manifest)),("mapping.json",mapping_raw)):
         write_file(output,path,payload)
     report={"baseline":old,"candidate":manifest,"signed":False,"published":False,
-            "new_media":new_media,"manual_game":gid,"previous_generation":expected}
+            "new_media":new_media,"previous_generation":expected,**report_fields}
     write_file(output,"report.json",c.encode(report))
     return report
 
@@ -394,6 +399,7 @@ def main():
             cmd.add_argument("--worker",type=Path,required=True)
             cmd.add_argument("--database",type=Path,required=True)
             cmd.add_argument("--provider",required=True)
+            cmd.add_argument("--native-platform")
             cmd.add_argument("--limit",type=int,required=True)
             cmd.add_argument("--games")
             cmd.add_argument("--query")
@@ -423,9 +429,15 @@ def main():
                 require(set(req)=={"game","changes","images"},"EDIT_REQUEST_FIELDS")
                 result=edit_candidate(lib,req["game"],a.generation,req["changes"],req["images"],a.output)
             elif a.action=="scrape-repair":
-                from gaming_manager_repair import repair
-                result=repair(lib,a.generation,a.worker,a.database,a.output,provider=a.provider,limit=a.limit,
-                              gids=a.games.split(",") if a.games else None,query=a.query)
+                if a.native_platform:
+                    from gaming_manager_native_editorial import repair_native
+                    result=repair_native(lib,a.generation,a.output,platform=a.native_platform,
+                                         provider=a.provider,limit=a.limit,
+                                         gids=a.games.split(",") if a.games else [],query=a.query)
+                else:
+                    from gaming_manager_repair import repair
+                    result=repair(lib,a.generation,a.worker,a.database,a.output,provider=a.provider,limit=a.limit,
+                                  gids=a.games.split(",") if a.games else None,query=a.query)
             elif a.action=="scrape-one":
                 from gaming_manager_selected import selected_scrape
                 result=selected_scrape(lib,a.generation,a.game,a.query,a.worker,a.output)

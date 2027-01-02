@@ -337,12 +337,14 @@ class App:
         self.detail.append(Gtk.Separator())
         self.detail.append(label("Descripción","heading"))
         desc=label(row.get("description") or "Sin descripción");desc.set_max_width_chars(65);self.detail.append(desc)
+        missing=self.library.missing_editorial(gid)
+        if missing:self.detail.append(label("Datos ausentes: "+", ".join(missing),"dim-label"))
         if self.library.state(gid)!="NATIVE":
-            missing=self.library.missing_editorial(gid)
-            if missing:self.detail.append(label("Datos ausentes: "+", ".join(missing),"dim-label"))
             self.detail.append(label("Historial scraper: "+STATUS[self.library.worker_state(gid)],"dim-label"))
         if self.library.state(gid)=="NATIVE":
             self.detail.append(button("Gestionar port",lambda:self.select_port(gid),"applications-games-symbolic",True))
+            self.detail.append(button("Editar ficha",lambda:self.edit_game(gid),"document-edit-symbolic"))
+            self.detail.append(button("Completar ficha",lambda:self.scrape_native(gid),"system-search-symbolic"))
         else:
             self.detail.append(button("Editar ficha",self.edit_game,"document-edit-symbolic",True))
             self.detail.append(button("Buscar metadatos",self.scrape_one,"system-search-symbolic"))
@@ -394,6 +396,8 @@ class App:
         if not gid or not self.library: self.port_panel.append(label("No hay ports nativos en la biblioteca")); return
         row=self.library.games[gid]
         self.port_panel.append(label(row["title"],"title-2"))
+        self.port_panel.append(button("Editar ficha",lambda:self.edit_game(gid),"document-edit-symbolic"))
+        self.port_panel.append(button("Completar ficha",lambda:self.scrape_native(gid),"system-search-symbolic"))
         self.port_panel.append(label("Revisión de recursos: "+row["resource_revision"],"dim-label"))
         self.port_panel.append(label("Perfiles NG / NE · borradores locales, homologación física pendiente"))
         self.port_panel.append(button("Generar perfil automático",lambda:self.guarded(self.port_profile),"system-run-symbolic",True))
@@ -590,10 +594,9 @@ class App:
             fields.update({"batch":batch,**rules})
         if self.authorize("Publicación real","Solo lab/gaming-catalog-v2. Se comprobará automáticamente el commit remoto y no se sobrescribirán cambios concurrentes.","PUBLICAR"):
             self.submit("publish",{**fields,"approved":True})
-    def edit_game(self):
+    def edit_game(self,gid=None):
         try:
-            fields={**self.base_fields(),"stage":self.workspace["stage"],"generation":self.workspace["generation"]}; gid=self.selected; row=self.library.games[gid]
-            if self.library.state(gid)=="NATIVE": raise ValueError("Ficha vinculada al manifiesto nativo")
+            fields=self.editorial_fields(); gid=gid or self.selected; row=self.library.games[gid]
             if any(j["status"] in {"RUNNING","QUEUED"} for j in self.jobs.rows.values()):raise ValueError("Espera a que termine la tarea pendiente.")
         except (KeyError,ValueError) as e: self.notify(e); return
         win=Adw.Window(title="Editar ficha",transient_for=self.root,modal=True,default_width=640,default_height=720)
@@ -628,9 +631,27 @@ class App:
             if any(w is win for w,_,_ in self.editor_windows.values()):return True
             return False
         win.connect("close-request",closed); win.present()
+    def scrape_native(self,gid):
+        def run():
+            from gaming_manager_repair import policy,policy_path
+            import gaming_manager_launchbox as lb
+            fields=self.editorial_fields()
+            if "launchbox" not in policy(policy_path()) or not lb.ready():
+                raise ValueError("LaunchBox no autorizado o índice local ausente")
+            platform=self.ask("Plataforma original","Selecciona la plataforma de la edición original; no modifica el port.",
+                              choices=sorted(lb.PLATFORMS))
+            if not platform:return
+            query=self.ask("Identidad editorial","ID LaunchBox opcional (gameid=123). Vacío: título original firmado.",value="")
+            if query is None:return
+            if self.ask("Completar ficha nativa","Consultar LaunchBox y añadir solo datos ausentes. No se toca el contenido ni se publica."):
+                self.submit("scrape-repair",{**fields,"worker":self.args.worker,
+                    "database":self.workspace["database"],"provider":"launchbox","limit":"1",
+                    "games":gid,"native-platform":platform,"query":query,"approved":True})
+        self.guarded(run)
     def scrape_one(self):
         def run():
             fields=self.editorial_fields(); gid=self.selected
+            if self.library.state(gid)=="NATIVE":return self.scrape_native(gid)
             if gid not in self.library.resolver:raise ValueError("Selecciona una ROM")
             query=self.ask("ScreenScraper","Título o gameid=123",value=self.library.games[gid]["title"])
             if query and self.ask("Consulta real","¿Autorizar una búsqueda real? Se revisará el resultado."):
@@ -639,6 +660,7 @@ class App:
     def scrape_repair(self,all_pending=False):
         def run():
             from gaming_manager_repair import plan,policy,policy_path
+            if not all_pending and self.library.state(self.selected)=="NATIVE":return self.scrape_native(self.selected)
             fields=self.editorial_fields(); budgets=policy(policy_path()); ready=provider_choices(self.workspace["database"],budgets)
             if not ready:raise ValueError("No hay proveedores autorizados configurados.")
             eligible={r["game"] for r in plan(self.library) if r["qualified"]}
@@ -711,6 +733,9 @@ class App:
             if action=="scrape-one" or report.get("candidate"):
                 desc=report.get("result_title",f'{report.get("changed",0)} fichas actualizadas')
                 if self.ask("Revisar resultado",desc+"\n¿Incorporar al candidato local?"):self.use_job_result(jid,stage=str(out/"candidate"))
+            elif report.get("source_platform"):
+                statuses=", ".join(str(a.get("status",""))+" "+", ".join(a.get("database_ids",[])) for a in report.get("attempts",[]))
+                self.ask("Resultado editorial",statuses or "No hay datos nuevos.")
         elif action=="scrape":
             if self.ask("Lotes recuperados",f'{len(report["batches"])} lotes editoriales. ¿Conservar la base y preparar después?'):
                 if report["database"]!=self.workspace["database"]:self.use_job_result(jid,database=report["database"])

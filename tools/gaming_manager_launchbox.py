@@ -27,6 +27,15 @@ PLATFORMS = {
     "mame": ("Arcade",), "mastersystem": ("Sega Master System",),
     "megadrive": ("Sega Genesis", "Sega Mega Drive"),
     "nes": ("Nintendo Entertainment System",), "snes": ("Super Nintendo Entertainment System",),
+    "wii": ("Nintendo Wii",), "gc": ("Nintendo GameCube",),
+    "wiiu": ("Nintendo Wii U",), "n64": ("Nintendo 64",),
+    "nds": ("Nintendo DS",), "3ds": ("Nintendo 3DS",),
+    "gb": ("Nintendo Game Boy",), "switch": ("Nintendo Switch",),
+    "psx": ("Sony Playstation",), "ps2": ("Sony Playstation 2",),
+    "psp": ("Sony PSP",), "ps3": ("Sony Playstation 3",),
+    "dreamcast": ("Sega Dreamcast",), "saturn": ("Sega Saturn",),
+    "windows": ("Windows",), "dos": ("MS-DOS",), "amiga": ("Commodore Amiga",),
+    "xbox": ("Microsoft Xbox",), "xbox360": ("Microsoft Xbox 360",),
 }
 ROLES = {"logo": "Clear Logo", "screenshot": "Screenshot - Gameplay", "cover": "Box - Front"}
 SIZES = {"logo": (600, 240), "cover": (600, 600), "screenshot": (640, 480)}
@@ -105,6 +114,7 @@ def build_index(archive, expected, target=None):
                     CREATE TABLE names (id TEXT, exact TEXT, canonical TEXT);
                     CREATE TABLE files (platform TEXT, rom TEXT, name TEXT);
                     CREATE TABLE media (id TEXT, role TEXT, file TEXT, region TEXT);
+                    CREATE TABLE details (id TEXT PRIMARY KEY, developer TEXT, publisher TEXT, genre TEXT, release_date TEXT);
                 """)
                 for e in records(z,"Metadata.xml"):
                     gid = e.findtext("DatabaseID","")
@@ -113,6 +123,7 @@ def build_index(archive, expected, target=None):
                         name = e.findtext("Name","")
                         db.execute("INSERT INTO games VALUES (?,?,?,?)",(gid,e.findtext("Platform"),name,e.findtext("Overview","")))
                         db.execute("INSERT INTO names VALUES (?,?,?)",(gid,exact(name),canonical(name)))
+                        db.execute("INSERT INTO details VALUES (?,?,?,?,?)",(gid,e.findtext("Developer",""),e.findtext("Publisher",""),e.findtext("Genres",""),e.findtext("ReleaseDate","")[:10]))
                     elif e.tag == "GameAlternateName":
                         name=e.findtext("AlternateName","")
                         if name: db.execute("INSERT INTO names VALUES (?,?,?)",(gid,exact(name),canonical(name)))
@@ -198,7 +209,7 @@ def reviewed_match(db, game_id, resource_revision, platform, path):
 def match(db, platform, title, path, query=None, *, game_id=None, resource_revision=None):
     platforms=PLATFORMS.get(platform,())
     if not platforms: return set(), "UNSUPPORTED_PLATFORM"
-    reviewed=reviewed_match(db,game_id,resource_revision,platform,path)
+    reviewed=reviewed_match(db,game_id,resource_revision,platform,path) if path is not None else None
     if reviewed is not None:
         ids,status=reviewed
         if query and (status!="REVIEWED_MATCH" or query!="gameid="+next(iter(ids))):
@@ -214,9 +225,10 @@ def match(db, platform, title, path, query=None, *, game_id=None, resource_revis
     by_title=candidates(title,"exact")
     if not by_title: by_title=candidates(title,"canonical")
     by_file=set()
-    for (name,) in db.execute(f"SELECT DISTINCT name FROM files WHERE platform IN ({placeholders}) AND rom=?",
-                              (*platforms,romkey(path))):
-        by_file |= candidates(name,"exact") or candidates(name,"canonical")
+    if path is not None:
+        for (name,) in db.execute(f"SELECT DISTINCT name FROM files WHERE platform IN ({placeholders}) AND rom=?",
+                                  (*platforms,romkey(path))):
+            by_file |= candidates(name,"exact") or candidates(name,"canonical")
     # Conflicting titles and filenames are never automatically selected.
     if by_title and by_file and not by_title & by_file:
         return by_title|by_file,"IDENTITY_REVIEW"
@@ -289,6 +301,12 @@ def retrieve(db, row, path, remaining, query=None, download=fetch_image, *, game
     gid=next(iter(choices))
     name,overview=db.execute("SELECT name,overview FROM games WHERE id=?",(gid,)).fetchone()
     evidence.update({"database_id":gid,"source_title":name,"media":{},"image_requests":0})
+    # Existing indexes remain readable; optional metadata comes from reindexed archives.
+    if path is None and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='details'").fetchone():
+        details=db.execute("SELECT developer,publisher,genre,release_date FROM details WHERE id=?",(gid,)).fetchone()
+        if details:
+            patch["metadata"].update({k:v for k,v in nav.editorial_fields(dict(zip(
+                ("developer","publisher","genre","release_date"),details))).items() if k in remaining})
     if "description" in remaining and overview.strip():
         source_sha=c.digest(overview.encode())
         spanish=translation(gid,overview)

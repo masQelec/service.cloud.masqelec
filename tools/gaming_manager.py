@@ -280,7 +280,7 @@ def build_candidate(baseline, public, scanner, output, batches=(), *, key_direct
     if identities(live) != before or identities(scanner()) != before:
         fail("RESOURCE_CHANGED")
     indexed, paths = nav.split_index(live)
-    indexed["games"].update(native_rows(previous))
+    indexed["games"].update(native_rows({"games":prior_view.games} if prior_view else previous))
     raw = c.encode(indexed)
     generation = c.digest(raw)
     candidate = dict(old, generation=generation, bytes=len(raw),
