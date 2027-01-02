@@ -91,6 +91,39 @@ class Runtime(TestCase):
         self.assertEqual(self.rpc("release")["result"], "RELEASED")
         self.assertEqual(self.rpc("status")["result"], "RELEASED")
 
+    def test_exit_proof_atomic_with_revocation_before_stop(self):
+        self.assertEqual(self.rpc("prepare")["result"], "PREPARING")
+        self.wait_worker()
+        self.assertEqual(self.rpc("handoff")["result"], "OFFERED")
+        self.unit = ("RUNNING", "a"*32)
+        self.assertEqual(self.rpc("attach")["result"], "RUNNING")
+        worker_state = q.read_state(self.root, mixed.GAME)
+        self.assertEqual(self.rpc("release")["reason"], "GAME_EXIT_UNVERIFIED")
+        self.assertNotIn("native_release_proof", q.read_state(self.root, mixed.GAME))
+        self.unit = ("EXITED", "a"*32)
+        def stop(rid):
+            row = q.read_state(self.root, mixed.GAME)
+            self.assertTrue(row["native_revoked"])
+            self.assertEqual(row["native_release_proof"]["reservation"], rid)
+            # The worker must not ask systemd for a second proof during stop.
+            with patch.object(self.owner, "probe", side_effect=AssertionError("second probe")):
+                for read in (False, True):
+                    with self.assertRaises(runtime.OrderlyRelease):
+                        runtime.guard(self.owner, worker_state, read=read)
+            for changed in (
+                dict(row, native_release_proof=None),
+                dict(row, reservation="foreign"),
+                dict(row, squashfs_digest="foreign"),
+                dict(row, native_revoked=False),
+                dict(row, native_release_proof=dict(row["native_release_proof"],
+                                                     exit_invocation="b"*32)),
+                dict(row, native_release_proof=dict(row["native_release_proof"],
+                                                     verified_at=row["expires_at"])),
+            ):
+                self.assertFalse(runtime.release_proven(self.owner, changed, worker_state))
+        self.projection.stop.side_effect = stop
+        self.assertEqual(self.rpc("release")["result"], "RELEASED")
+
     def test_cancel_while_preparing(self):
         entered, unblock = Event(), Event()
         def start(rid, *, cancelled):

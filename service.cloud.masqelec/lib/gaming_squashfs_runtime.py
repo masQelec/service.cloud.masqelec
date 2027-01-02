@@ -655,8 +655,7 @@ def serve(owner, state, ready, document):
                                            background_rate=0)
                             time.sleep(1)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                    if (str(error) == "NATIVE_RESERVATION_UNVERIFIED"
-                            and verified_game_exit(owner, state, revoked=True)):
+                    if isinstance(error, runtime.OrderlyRelease):
                         # No reread or guard bypass. Wait for the owner's stop
                         # signal; only it authorizes actual projection teardown.
                         if collector:

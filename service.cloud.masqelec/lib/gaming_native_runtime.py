@@ -37,6 +37,37 @@ def same(state, request):
                 all(state.get(k) == request[k] for k in protocol.IDENTITY))
 
 
+class OrderlyRelease(mixed.Denied):
+    """The owner proved game exit; worker reads must stop, not resume."""
+
+
+def release_proven(owner, current, state):
+    """Consume only the owner's atomic exit/revocation record for this lane."""
+    try:
+        if not (same(current, state) and protocol.squash(state)
+                and current["boot"] == owner.boot
+                and current["state"] == "RUNNING"
+                and current.get("native_revoked") is True
+                and current["squashfs_digest"] == state["squashfs_digest"]
+                and current["receipt"] == state["receipt"]):
+            return False
+        proof = current["native_release_proof"]
+        invocation = current["invocation"]
+        if not (isinstance(invocation, str) and len(invocation) == 32
+                and invocation != "0"*32
+                and all(c in "0123456789abcdef" for c in invocation)):
+            return False
+        at = proof["verified_at"]
+        return (type(at) in (int, float) and 0 <= at < current["expires_at"]
+                and at <= owner.clock()
+                and proof == dict(boot=current["boot"], reservation=current["reservation"],
+                    invocation=invocation, exit_invocation=proof["exit_invocation"],
+                    verified_at=at, operation="release")
+                and proof["exit_invocation"] in ("", invocation))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def selection(request, doc):
     raw = nc.authenticated_embedded(doc)
     require(raw is not None, "NATIVE_SELECTION_UNVERIFIED")
@@ -419,6 +450,14 @@ class NativeOwner:
                             "GAME_EXIT_UNVERIFIED")
                 else:
                     require(False)
+                # Only release already proved EXITED for the exact invocation.
+                # Publish that proof atomically with revocation, before stop.
+                # Do not let a second proof in the stopping worker race systemd.
+                if op == "release" and protocol.squash(state):
+                    state["native_release_proof"] = dict(
+                        boot=state["boot"], reservation=rid, invocation=state["invocation"],
+                        exit_invocation=observed[1], verified_at=self.owner.clock(),
+                        operation="release")
                 # Revoke worker reads first. Do not lose the old state needed
                 # for recovery if the projection cannot be removed.
                 state["native_revoked"] = True
@@ -431,6 +470,10 @@ class NativeOwner:
 
 def guard(owner, state, *, read=False):
     current = q.read_state(owner.root, mixed.GAME)
+    if release_proven(owner, current, state):
+        # Still a denial for every reader and every caller. Only the SquashFS
+        # worker's terminal diagnostic classification handles this subtype.
+        raise OrderlyRelease("NATIVE_ORDERLY_RELEASE")
     require(same(current, state) and not current.get("native_revoked")
             and current["state"] in PHASES)
     require(state["boot"] == owner.boot, "BOOT_MISMATCH")
