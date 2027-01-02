@@ -49,6 +49,17 @@ class KernelConfigs(unittest.TestCase):
             k.resolve(self.state,COMMON_BUILD_DEFAULTS,home=self.home)
         self.assertIsNone(k.read(self.state))
 
+    def test_real_build_layout_ignores_install_copy(self):
+        for target,path in self.paths.items():
+            dest=path.parent.parent/"build"/path.parent.name/".config"
+            dest.parent.mkdir(parents=True)
+            path.rename(dest)
+            copy=dest.parents[2]/"install_pkg"/path.parent.name/".image"/".config"
+            copy.parent.mkdir(parents=True);copy.write_text("not the generated config")
+            self.paths[target]=dest
+        self.assertEqual(k.discover(self.home),self.paths)
+        self.assertEqual(k.resolve(self.state,COMMON_BUILD_DEFAULTS,home=self.home),self.paths)
+
     def test_existing_port_import_only_asks_for_source_folder(self):
         from unittest.mock import Mock, patch
         from types import SimpleNamespace
@@ -63,10 +74,12 @@ class KernelConfigs(unittest.TestCase):
         app.choose_path.return_value=str(self.home)
         app.ask.side_effect=lambda *a,**kw:kw["choices"][1]
         app.authorize.return_value=True
-        with patch("gaming_manager_kernel_configs.resolve",return_value=self.paths), \
+        with patch("gaming_manager_e7_ui.choose_build",return_value=("select",COMMON_BUILD_DEFAULTS)), \
+             patch("gaming_manager_kernel_configs.resolve",return_value=self.paths), \
              patch("gaming_manager_port_import.request",return_value={"test":True}) as req:
             App.plan_port(app)
         app.choose_path.assert_called_once_with(directory=True,title="Carpeta local del port adaptado (gamedata y embedded)")
         app.submit.assert_called_once_with("port-import",{"request":{"test":True}})
         self.assertEqual(req.call_args.args[5],self.paths)
         self.assertEqual(req.call_args.args[7],COMMON_BUILD_DEFAULTS)
+        self.assertEqual(req.call_args.args[8],None)

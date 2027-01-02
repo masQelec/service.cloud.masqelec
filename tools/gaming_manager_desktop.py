@@ -407,7 +407,8 @@ class App:
                 if job["action"]=="port-import":
                     if (report.get("game_id")==gid and report.get("schema")=="gaming-manager-port-import/1"
                             and request.get("workspace")==self.workspace):
-                        self.port_panel.append(label("Port preparado · contrato común pendiente","title-3"))
+                        self.port_panel.append(label("Port preparado · distribución pendiente","title-3"))
+                        self.port_panel.append(button("Configurar port preparado",lambda j=jid:self.guarded(lambda:self.review_prepared_port(j)),"preferences-system-symbolic"))
                         self.port_panel.append(label(f'{human_bytes(report["data_bytes"])} → {human_bytes(report["image_bytes"])}'))
                         break
                     continue
@@ -435,6 +436,60 @@ class App:
                         self.port_panel.append(label(f'{target} · {profile["strategy"]} · {human_bytes(profile["preload_bytes"])}'))
                     break
             except (OSError,ValueError,TypeError,KeyError):continue
+
+    def review_prepared_port(self,jid):
+        from gaming_manager_prepared_port import receipt,current,update
+        from gaming_manager_simple_profiles import load,effective,NG,NE
+        from gaming_manager_e7_ui import edit,STRATEGIES
+        if self.jobs.rows[jid]["status"]!="DONE" or self.jobs.rows[jid]["action"]!="port-import":
+            raise ValueError("PORT_REVIEW_JOB")
+        report=receipt(self.jobs.state,jid);gid=report["game_id"]
+        body,row=current(self.jobs.state,jid,report)
+        d=Gtk.Dialog(title="Port preparado",transient_for=self.root,modal=True)
+        d.set_default_size(620,520);d.add_button("Cerrar",Gtk.ResponseType.CLOSE)
+        content=margin(box(),18);d.get_content_area().append(scroll(content))
+        content.append(label(row["title"],"title-2"))
+        content.append(label("Imagen local verificada · sin firma ni publicación","heading"))
+        content.append(label(f'{human_bytes(report["data_bytes"])} → {human_bytes(report["image_bytes"])} · '+report["recipe"]["compression"].upper()+f' · {report["recipe"]["block_bytes"]//1024} KiB · DM-Verity: '+report["image"]["verity_verify"]))
+        profiles=Adw.PreferencesGroup(title="Perfiles de ejecución",description="Editar sin reconstruir · borrador local");content.append(profiles)
+        for target,short,response in ((NG,"NG",10),(NE,"NE",11)):
+            cfg=body["profiles"].get(target)
+            r=Adw.ActionRow(title=short,subtitle=(STRATEGIES[cfg["strategy"]]+" · "+human_bytes(cfg["preload_bytes"])) if cfg else "Motor no declarado para este destino",use_markup=False)
+            if cfg:
+                b=Gtk.Button(label="Editar");b.set_valign(Gtk.Align.CENTER);r.add_suffix(b)
+                b.connect("clicked",lambda _b,n=response:d.response(n))
+            profiles.add(r)
+        content.append(label("Revisión del borrador: "+str(body["profile_revision"]),"dim-label"))
+        content.append(button("Editar ficha",lambda:d.response(12),"document-edit-symbolic"))
+        tech=Adw.ExpanderRow(title="Información técnica",use_markup=False)
+        group=Adw.PreferencesGroup();group.add(tech);content.append(group)
+        for title,value in (("Identidad",gid),("Motor",report["port"]["engine"]["name"]),("Variante",report["port"]["variant"]),("Imagen SHA-256",body["image"]["sha256"])):
+            tech.add_row(Adw.ActionRow(title=title,subtitle=value,use_markup=False))
+        content.append(label("Distribución pendiente del contrato común. No se modifica la imagen anterior.","dim-label"))
+        try: answer=wait_response(d)
+        finally:d.destroy()
+        if answer in (10,11):
+            target=NG if answer==10 else NE
+            if target not in body["profiles"]:raise ValueError("PORT_REVIEW_TARGET")
+            if edit(self,gid,target):
+                update(self.jobs.state,jid,target=target,values=effective(load(self.jobs.state),gid,target))
+                self.notify("Borrador actualizado sin reconstrucción")
+        elif answer==12:
+            if gid in self.library.games:
+                self.select_port(gid);self.edit_game(gid)
+            elif report["classification"]=="NEW":
+                title=self.ask("Ficha del port","Título",value=row["title"])
+                if title is None:return
+                desc=self.ask("Ficha del port","Descripción",value=row["description"])
+                if desc is None:return
+                images={}
+                for role,name in (("cover","Carátula"),("logo","Logo"),("screenshot","Captura")):
+                    if self.ask("Ficha del port","¿Añadir "+name+"?"):
+                        path=self.choose_path(title=name)
+                        if path:images[role]=path
+                update(self.jobs.state,jid,editorial={"title":title,"description":desc},images=images)
+                self.notify("Ficha del borrador guardada")
+        elif gid in self.library.games:self.select_port(gid)
 
     def simple_port_draft(self,gid):
         from gaming_manager_simple_profiles import generate_lab,load,atomic
@@ -582,20 +637,11 @@ class App:
             spec=read_json(Path(path))
             gid=nn.game_id(self.library.manifest["library"],spec["port_id"],spec["variant"])
         else:gid=existing[choices.index(mode)-1]
-        editorial=None
-        if gid not in self.library.games:
-            from gaming_manager_operations import image_data
-            desc=self.ask("Ficha editorial","Descripción (opcional)",value="")
-            if desc is None:return
-            editorial={"description":desc,"images":{}}
-            for role,title in (("cover","Carátula"),("logo","Logo"),("screenshot","Captura")):
-                if not self.ask("Ficha editorial","¿Añadir "+title+"?"):continue
-                path=self.choose_path(title=title)
-                if not path:return
-                image,_=image_data(path)
-                editorial["images"][role]={"path":path,"sha256":image["sha256"]}
+        from gaming_manager_e7_ui import choose_build
         settings=load(self.jobs.state)
-        recipe=common_build_settings(effective_build(settings,gid))
+        choice=choose_build(self,effective_build(settings,gid),importing=True,gid=gid)
+        if choice is None:return
+        recipe=common_build_settings(choice[1])
         try:
             configs=resolve(self.jobs.state,recipe)
         except (OSError,ValueError,TypeError,KeyError) as exc:
@@ -603,9 +649,11 @@ class App:
                      "No se han podido verificar los kernels NG y NE. Ve a Configuración → Ports nativos → Configurar kernels una sola vez.\n"+str(exc))
             return
         if self.workspace!=pointer:raise ValueError("WORKSPACE_CHANGED")
-        if not self.authorize("Preparar port","Se leerán los recursos locales y se creará una imagen verificada independiente. No se subirá ni reemplazará nada. Los perfiles se guardarán como borrador sin firma.","PREPARAR"):return
-        req=request(folder,pointer,self.library.manifest["library"],gid,spec,configs,settings,recipe,editorial)
-        self.submit("port-import",{"request":req})
+        if not self.authorize("Preparar port","Se leerán los recursos locales y se creará una imagen verificada independiente. No se subirá ni reemplazará nada. Los perfiles se guardarán como borrador sin firma.\n"+recipe["compression"].upper()+" · "+str(recipe["block_bytes"]//1024)+" KiB","PREPARAR"):return
+        req=request(folder,pointer,self.library.manifest["library"],gid,spec,configs,settings,recipe,None)
+        if self.submit("port-import",{"request":req}):
+            from gaming_manager_simple_profiles import save
+            save(self.jobs.state,gid=gid,build=recipe)
     def open_plan(self):
         p=self.choose_path(directory=True,title="Resultado del plan")
         if p: self.load_plan(Path(p))
@@ -840,6 +888,7 @@ class App:
         if action=="edit":
             if not prefs.edit_committed(self.jobs.state,jid,row):raise ValueError("Edición histórica.")
             self.load_library();self.navigate("library");return
+        if action=="port-import":self.review_prepared_port(jid);return
         report=prefs.result_report(self.jobs.state,jid) if (out/"report.json").is_file() else {}
         self.catalog_log.get_buffer().set_text(json.dumps(report,indent=2,ensure_ascii=False) if report else self.jobs.log(jid)); self.navigate("catalog")
         if action=="import-flow":
@@ -864,17 +913,6 @@ class App:
             if self.ask("Lotes recuperados",f'{len(report["batches"])} lotes editoriales. ¿Conservar la base y preparar después?'):
                 if report["database"]!=self.workspace["database"]:self.use_job_result(jid,database=report["database"])
                 self.refresh_catalog()
-        elif action=="port-import":
-            if report.get("schema")!="gaming-manager-port-import/1" or report.get("status")!="PREPARED_LOCAL" or any(report.get(k) is not False for k in ("signed","published","validated","eligible_for_signing")):
-                raise ValueError("E8_RESULT_INVALID")
-            size=report["data_bytes"];image=report["image_bytes"]
-            self.ask("Port preparado localmente",f'{report["editorial"]["title"]} · {report["classification"]}\n'
-                     f'Recursos: {human_bytes(size)} · Imagen: {human_bytes(image)}\n'
-                     f'DM-Verity: {report["image"]["verity_verify"]}\n'
-                     f'Pendientes de ficha: {", ".join(report["missing_editorial"]) or "ninguno"}\n'
-                     f'Archivos: {report["bundle"]}\nSin autorización individual de Cloud. Falta activar el contrato común de distribución.')
-            if report["game_id"] in self.library.games:
-                self.select_port(report["game_id"])
         elif action in PORT_TASKS:
             if (report.get("schema")!="gaming-manager-port-task/1" or report.get("action")!=action or
                 any(report.get(k) is not False for k in ("validated","eligible_for_signing","signed","published"))):

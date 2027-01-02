@@ -61,8 +61,9 @@ def discover(home=None):
             for build in sorted(root.glob("build.CoreELEC-" + target + "-*")):
                 if build.is_symlink() or not build.is_dir():
                     continue
-                for path in sorted([*build.glob("linux-*/.config"),
-                                    *build.glob("linux-*/build/.config")]):
+                for path in [*sorted(build.glob("build/linux-*/.config")),
+                             *sorted([*build.glob("linux-*/.config"),
+                                    *build.glob("linux-*/build/.config")])]:
                     if not path.is_file() or path.is_symlink():
                         continue
                     pin = kernel_pin(str(path))

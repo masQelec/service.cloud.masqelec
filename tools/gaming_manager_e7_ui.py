@@ -102,44 +102,62 @@ def edit(manager,gid=None,scope=None):
         manager.notify("Preferencias guardadas · sin firma ni publicación")
     finally:d.destroy()
     if gid:manager.port_details(gid)
+    return True
 
 
-def build_editor(manager,gid=None):
+def choose_build(manager,cfg,*,importing=False,gid=None):
+    """One explicit recipe selection; cancellation never changes preferences."""
     ui=sys.modules[type(manager).__module__]
     Gtk,Adw=ui.Gtk,ui.Adw
-    doc=sp.load(manager.jobs.state);cfg=sp.effective_build(doc,gid)
-    d=Gtk.Dialog(title="Construcción SquashFS",transient_for=manager.root,modal=True)
-    d.set_default_size(560,400)
+    d=Gtk.Dialog(title="Preparar imagen SquashFS" if importing else "Construcción SquashFS",
+                 transient_for=manager.root,modal=True)
+    d.set_default_size(580,420)
     d.add_button("Cancelar",Gtk.ResponseType.CANCEL)
-    d.add_button("Restablecer",Gtk.ResponseType.REJECT)
-    d.add_button("Guardar",Gtk.ResponseType.OK).add_css_class("suggested-action")
+    reset=d.add_button("Restablecer",Gtk.ResponseType.REJECT)
+    d.add_button("Continuar" if importing else "Guardar",Gtk.ResponseType.OK).add_css_class("suggested-action")
     b=ui.margin(ui.box(),18);d.get_content_area().append(ui.scroll(b))
-    group=Adw.PreferencesGroup(title="Receta del port" if gid else "Receta global",
-        description="Imagen común NG/NE · LZ4 normal recomendado. Solo futuras construcciones.")
+    group=Adw.PreferencesGroup(title="Imagen común NG / NE",
+        description="LZ4 normal y 128 KiB recomendados. La imagen anterior se conserva.")
     b.append(group)
     algorithms=["none","lz4"];sizes=list(sp.COMMON_BLOCKS)
-    # A preserved legacy recipe outside common options must not be silently replaced.
-    if cfg["compression"] not in algorithms:algorithms.append(cfg["compression"])
-    if cfg["block_bytes"] not in sizes:sizes.append(cfg["block_bytes"])
-    algo=Gtk.DropDown.new_from_strings(["Sin compresión","LZ4 normal"]+["Anterior: "+x for x in algorithms[2:]])
-    algo.set_selected(algorithms.index(cfg["compression"]))
-    block=Gtk.DropDown.new_from_strings([str(v//1024)+" KiB" for v in sizes]);block.set_selected(sizes.index(cfg["block_bytes"]))
+    algo=Gtk.DropDown.new_from_strings(["Sin compresión","LZ4 normal"])
+    block=Gtk.DropDown.new_from_strings([str(v//1024)+" KiB" for v in sizes])
+    # Never silently reinterpret unsupported legacy settings.
+    valid=cfg["compression"] in algorithms and cfg["block_bytes"] in sizes and cfg["level"] is None
+    algo.set_selected(algorithms.index(cfg["compression"]) if valid else Gtk.INVALID_LIST_POSITION)
+    block.set_selected(sizes.index(cfg["block_bytes"]) if valid else Gtk.INVALID_LIST_POSITION)
     def field(title,subtitle,w):
         row=Adw.ActionRow(title=title,subtitle=subtitle,use_markup=False)
         w.set_valign(Gtk.Align.CENTER);row.add_suffix(w);group.add(row)
-    field("Compresión","Compatibilidad NG/NE · validación física NE pendiente",algo)
+    field("Compresión","Compatibilidad común · ZSTD y LZ4 HC no homologados",algo)
     field("Tamaño de bloque","Distribución: 4 MiB · DM-Verity: 4 KiB",block)
-    b.append(ui.label("Guardar no reconstruye ni modifica la imagen. Se exige autorización explícita y comprobación de ambos kernels al construir.","dim-label"))
+    b.append(ui.label("Se verificará la configuración real de los dos kernels antes de construir. La compatibilidad del motor se comprueba por separado.","dim-label"))
+    if importing:b.append(ui.label("Después podrás ajustar los perfiles NG/NE y completar la ficha sin reconstruir la imagen.","dim-label"))
+    if not valid:b.append(ui.label("La receta anterior no pertenece a las opciones comunes. Elige explícitamente una nueva.","warning"))
     try:
-        reply=ui.wait_response(d)
-        if reply==Gtk.ResponseType.REJECT:sp.save(manager.jobs.state,gid=gid,reset_build=True)
-        elif reply==Gtk.ResponseType.OK:
-            comp=algorithms[algo.get_selected()];selected=dict(compression=comp,level=None,block_bytes=sizes[block.get_selected()])
-            if comp==cfg["compression"] and selected["block_bytes"]==cfg["block_bytes"]:return
-            sp.save(manager.jobs.state,gid=gid,build=selected)
-        else:return
-        manager.notify("Configuración guardada. Ninguna imagen modificada.")
+        while True:
+            reply=ui.wait_response(d)
+            if reply==Gtk.ResponseType.REJECT:
+                if not importing:return ("reset",None)
+                algo.set_selected(algorithms.index(sp.COMMON_BUILD_DEFAULTS["compression"]))
+                block.set_selected(sizes.index(sp.COMMON_BUILD_DEFAULTS["block_bytes"]))
+                continue
+            if reply!=Gtk.ResponseType.OK:return None
+            if algo.get_selected()>=len(algorithms) or block.get_selected()>=len(sizes):continue
+            return ("select",sp.common_build_settings(dict(compression=algorithms[algo.get_selected()],
+                          level=None,block_bytes=sizes[block.get_selected()])))
     finally:d.destroy()
+
+
+def build_editor(manager,gid=None):
+    cfg=sp.effective_build(sp.load(manager.jobs.state),gid)
+    selection=choose_build(manager,cfg,gid=gid)
+    if selection is None:return
+    action,recipe=selection
+    if action=="reset":sp.save(manager.jobs.state,gid=gid,reset_build=True)
+    elif recipe!=cfg:sp.save(manager.jobs.state,gid=gid,build=recipe)
+    else:return
+    manager.notify("Configuración guardada. Ninguna imagen modificada.")
     if gid:manager.port_details(gid)
 
 
