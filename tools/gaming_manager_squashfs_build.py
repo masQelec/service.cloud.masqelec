@@ -190,14 +190,20 @@ def tools_info():
     return result
 
 
-def check_superblock(image):
+def check_superblock(image, settings=None):
+    from gaming_manager_simple_profiles import BUILD_DEFAULTS, audit_image
+    settings = settings or BUILD_DEFAULTS
     # SquashFS v4 little-endian fields through s_major/s_minor.
     with Path(image).open("rb") as f:
         header = f.read(32)
     require(len(header)==32, "BUILD_SUPERBLOCK")
     magic, _, stamp, block, fragments, _, log, _, _, major, minor = struct.unpack("<5I6H",header)
-    require(magic==0x73717368 and stamp==EPOCH and block==BLOCK and log==17
+    require(magic==0x73717368 and stamp==EPOCH and block==settings["block_bytes"] and block==1<<log
             and fragments==0 and (major,minor)==(4,0), "BUILD_SUPERBLOCK")
+    audit=audit_image(image)
+    require(audit["compressor"]==("gzip" if settings["compression"]=="none" else settings["compression"]), "BUILD_COMPRESSION_MISMATCH")
+    if settings["compression"]=="none":
+        require(audit["uncompressed_inodes"] and audit["uncompressed_data"], "BUILD_COMPRESSION_MISMATCH")
 
 
 def verity_geometry(size, digest):
@@ -228,7 +234,24 @@ def make_verity(image, tree, size, digest, executable):
     return v
 
 
-def build(source, output):
+def build_recipe(settings, kernel_configs=None, approved=False):
+    from gaming_manager_simple_profiles import BUILD_DEFAULTS, build_settings, kernel_compatibility
+    settings=build_settings(dict(settings or BUILD_DEFAULTS))
+    if settings!=BUILD_DEFAULTS:
+        require(approved is True,"BUILD_EXPLICIT_APPROVAL")
+        kernel_compatibility(settings,kernel_configs)
+    args=list(SQUASH_ARGS)
+    args[args.index("-b")+1]=str(settings["block_bytes"])
+    if settings["compression"]!="none":
+        for flag in ("-noI","-noD","-noF","-noX"): args.remove(flag)
+        args.extend(["-comp",settings["compression"]])
+        if settings["level"] is not None:
+            args.extend(["-Xcompression-level",str(settings["level"])])
+    return settings,args
+
+
+def build(source, output, *, settings=None, kernel_configs=None, approved=False):
+    settings,args=build_recipe(settings,kernel_configs,approved)
     source = canonical_path(source)
     output = Path(output).absolute()
     parent = canonical_path(output.parent)
@@ -254,8 +277,8 @@ def build(source, output):
         result=work/"result"
         result.mkdir(mode=0o700)
         image=result/"game.squashfs"
-        command([versions["mksquashfs"]["path"],stage,image,*SQUASH_ARGS])
-        check_superblock(image)
+        command([versions["mksquashfs"]["path"],stage,image,*args])
+        check_superblock(image,settings)
         size,digest,blocks=sq.image_index(image)
         require(size%4096==0 and size>0 and native.valid_hash(digest),"BUILD_IMAGE_ALIGNMENT")
         extracted=work/"extracted"
@@ -267,7 +290,7 @@ def build(source, output):
                 "files":sum(x["kind"]=="file" for x in entries),
                 "directories":sum(x["kind"]=="directory" for x in entries),
                 "image":{"bytes":size,"sha256":digest,"block_bytes":sq.BLOCK,"blocks":blocks},
-                "verity":v,"recipe":{"args":list(SQUASH_ARGS),"epoch":EPOCH,"tools":versions},
+                "verity":v,"recipe":{"args":args,"epoch":EPOCH,"tools":versions},
                 "signed":False,"published":False}
         (result/"inventory.json").write_bytes(raw_inventory)
         (result/"report.json").write_bytes(native.canonical(report))
@@ -296,9 +319,17 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--settings-state",type=Path)
+    p.add_argument("--ng-kernel-config",type=Path)
+    p.add_argument("--ne-kernel-config",type=Path)
+    p.add_argument("--authorize-build",action="store_true")
     args=p.parse_args()
     os.umask(0o077)
-    report=build(args.source,args.output)
+    from gaming_manager_simple_profiles import load,NG,NE
+    settings=load(args.settings_state)["build"] if args.settings_state else None
+    if args.settings_state: require(args.authorize_build,"BUILD_EXPLICIT_APPROVAL")
+    configs={NG:args.ng_kernel_config,NE:args.ne_kernel_config} if args.ng_kernel_config and args.ne_kernel_config else None
+    report=build(args.source,args.output,settings=settings,kernel_configs=configs,approved=args.authorize_build)
     print(json.dumps({k:v for k,v in report.items() if k not in {"recipe","image"}},
                      indent=2))
     print("IMAGE_SHA256="+report["image"]["sha256"])

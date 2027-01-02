@@ -400,8 +400,15 @@ class App:
         self.port_panel.append(button("Completar ficha",lambda:self.scrape_native(gid),"system-search-symbolic"))
         self.port_panel.append(label("Revisión de recursos: "+row["resource_revision"],"dim-label"))
         self.port_panel.append(label("Perfiles NG / NE · borradores locales, homologación física pendiente"))
-        self.port_panel.append(button("Generar perfil automático",lambda:self.guarded(self.port_profile),"system-run-symbolic",True))
-        self.port_panel.append(button("Importar evidencias y optimizar",lambda:self.guarded(lambda:self.port_config("port-evidence-cycle")),"document-open-symbolic"))
+        from gaming_manager_e7_ui import edit, describe
+        self.port_panel.append(label(describe(self,gid)))
+        self.port_panel.append(button("Editar perfil NG / NE",lambda:self.guarded(lambda:edit(self,gid)),"document-edit-symbolic",True))
+        self.port_panel.append(button("Generar borrador simple",lambda:self.guarded(lambda:self.simple_port_draft(gid)),"system-run-symbolic"))
+        self.port_panel.append(button("Preparar y firmar perfil local",lambda:self.guarded(lambda:self.sign_simple_profile(gid)),"document-save-symbolic"))
+        advanced=Gtk.Expander(label="Diagnóstico y optimización avanzada"); actions=box()
+        actions.append(button("Analizar bloques y generar perfil",lambda:self.guarded(self.port_profile),"system-run-symbolic"))
+        actions.append(button("Importar evidencias y optimizar",lambda:self.guarded(lambda:self.port_config("port-evidence-cycle")),"document-open-symbolic"))
+        advanced.set_child(actions);self.port_panel.append(advanced)
         from gaming_manager_port_tasks import GALAXY_ID
         if gid==GALAXY_ID:
             self.port_panel.append(button("Verificar imagen existente",lambda:self.guarded(lambda:self.port_config("port-galaxy-check")),"emblem-ok-symbolic"))
@@ -438,7 +445,47 @@ class App:
                         self.port_panel.append(label(f'{target} · {profile["strategy"]} · {human_bytes(profile["preload_bytes"])}'))
                     break
             except (OSError,ValueError,TypeError,KeyError):continue
-        self.port_panel.append(label("Los perfiles no se firman ni publican desde este flujo hasta completar la homologación.","dim-label"))
+        self.port_panel.append(label("Firma local de borradores; publicación separada y homologación física pendiente.","dim-label"))
+    def simple_port_draft(self,gid):
+        from gaming_manager_simple_profiles import generate,load,atomic
+        from gaming_manager_port_analyzer import read_json
+        from lib import native_port_manifest as native
+        source=self.choose_path(title="Manifiesto de recursos del port")
+        if not source:return
+        port=read_json(Path(source));prefs.port_matches(self.library,gid,port)
+        report=self.choose_path(title="Informe report.json de la construcción SquashFS")
+        if not report:return
+        body=generate(port,read_json(Path(report)),load(self.jobs.state),gid)
+        folder=Path(tempfile.mkdtemp(prefix="profile-draft-",dir=self.jobs.state))
+        atomic(folder/"descriptor-draft.json",native.canonical(body))
+        self.notify("Borrador local generado · "+str(folder))
+    def sign_simple_profile(self,gid):
+        from gaming_manager_simple_profiles import effective,sign_revision,NG,NE,load
+        from gaming_manager_port_tasks import base_inputs
+        from lib import gaming_runtime_evidence_export as ex
+        from lib import native_port_manifest as native
+        from gaming_manager_preferences import pinned_public
+        path=self.choose_path(title="Configuración autenticada del descriptor existente")
+        if not path:return
+        req=ex.decode(ex.private_read(Path(path),16384),16384)
+        req["context_sha256"]=native.sha(ex.private_read(Path(req["context"]),8192))
+        port,base,ctx=base_inputs(req)
+        if gid!=self.port_gid or ctx["game_id"]!=gid:raise ValueError("PORT_SELECTION_MISMATCH")
+        prefs.port_matches(self.library,gid,port)
+        if pinned_public(req["public_key"])!=pinned_public(self.workspace["public-key"]):raise ValueError("PORT_PUBLIC_KEY")
+        target=self.ask("Destino","Revisión actual: "+str(base["profile_revision"]),choices=sorted(base["profiles"]))
+        if target is None:return
+        values=effective(load(self.jobs.state),gid,target)
+        if not self.authorize("Firma de perfil local","Se conserva la imagen y el perfil del otro destino. No se publica.","FIRMAR"):return
+        folder=self.jobs.state/"profiles-e7"/gid/base["image"]["sha256"]
+        folder.mkdir(parents=True,mode=0o700,exist_ok=True)
+        history=[]
+        while self.ask("Historial de perfiles","¿Añadir otra revisión firmada anterior para evitar reutilizar su número?",choices=["No","Sí"])=="Sí":
+            previous=self.choose_path(title="Descriptor firmado histórico")
+            if not previous:return
+            history.append(Path(previous))
+        result,new,digest=sign_revision(folder,port,base,target,values,self.signing_key(),pinned_public(req["public_key"]),historical=history,use_latest=True)
+        self.notify("Perfil local firmado · revisión "+str(new["profile_revision"])+" · "+result.name)
     def port_profile(self):
         from gaming_manager_port_tasks import profile_request
         from gaming_manager_port_analyzer import read_json
@@ -793,6 +840,10 @@ class App:
         self.batch_root=self.input_row(content,"Lotes editoriales adicionales",self.preferences["batch_root"],True)
         self.link=self.input_row(content,"Referencia de red (Mbps)",self.preferences["reference_link_bps"]/1000000)
         content.append(button("Guardar preferencias",lambda:self.guarded(self.save_preferences),"document-save-symbolic",True))
+        from gaming_manager_e7_ui import edit,build_editor
+        content.append(label("Ports nativos","title-3"))
+        content.append(button("Valores globales de perfiles",lambda:self.guarded(lambda:edit(self)),"preferences-system-symbolic"))
+        content.append(button("Configuración de construcción SquashFS",lambda:self.guarded(lambda:build_editor(self)),"preferences-system-symbolic"))
         content.append(label("Conexión MASTER · exclusivamente LAN","title-3"))
         from gaming_manager_lan import load
         lan=load(self.jobs.state); self.lan_fields={k:self.input_row(content,t,lan[k]) for k,t in (("host","IP MASTER"),("port","Puerto SSH"),("user","Usuario SSH"))}
