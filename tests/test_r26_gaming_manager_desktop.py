@@ -133,11 +133,47 @@ class LibraryTests(unittest.TestCase):
                 while context.pending():context.iteration(False)
                 time.sleep(.025)
             self.assertIsNotNone(ui.library)
-            self.assertEqual(list(ui.pages),["library","ports","import","catalog","tasks","settings"])
+            self.assertEqual(list(ui.pages),["library","import","catalog","tasks","settings"])
             self.assertEqual(ui.ids,[self.gid])
             ui.select_game(self.gid)
             self.assertEqual(ui.selected,self.gid)
+            self.assertIsNone(ui.port_panel)
+            # Exercise real GTK widgets for both a native pilot and an ordinary game,
+            # without real data, jobs, signature, or publication.
+            from gaming_manager_port_tasks import GALAXY_ID
+            import gaming_manager_e7_ui as e7
+            lib=ui.library
+            lib.games[GALAXY_ID]=dict(lib.games[self.gid],title="Synthetic pilot",platform="ports",images={})
+            original_state=lib.state
+            with patch.object(lib,"state",side_effect=lambda gid:"NATIVE" if gid==GALAXY_ID else original_state(gid)):
+                ui.query.set_text("not a match");ui.filter()
+                ui.select_port(GALAXY_ID)
+                self.assertEqual(ui.selected,GALAXY_ID)
+                self.assertEqual(ui.stack.get_visible_child_name(),"library")
+                self.assertIsNotNone(ui.port_panel)
+                def titles(widget):
+                    out=[]
+                    if isinstance(widget,desktop.Adw.PreferencesRow):out.append(widget.get_title())
+                    child=widget.get_first_child()
+                    while child:
+                        out.extend(titles(child));child=child.get_next_sibling()
+                    return out
+                names=titles(ui.port_panel)
+                for name in ("Consultar perfiles firmados","Generar borrador simple","Preparar y firmar perfil local","Verificar imagen existente","Diagnóstico y optimización","Información técnica"):
+                    self.assertIn(name,names)
+                self.assertNotIn("Editar ficha",names)
+                with patch.object(desktop,"wait_response",return_value=desktop.Gtk.ResponseType.CANCEL):
+                    e7.edit(ui,GALAXY_ID,e7.sp.NG)
+                    e7.edit(ui,GALAXY_ID,e7.sp.NE)
+                    e7.edit(ui)
+                    e7.build_editor(ui)
+                ui.select_game(self.gid)
+                self.assertIsNone(ui.port_panel)
+                self.assertIsNone(ui.port_gid)
+                ui.port_details(GALAXY_ID)
+                self.assertIsNone(ui.port_panel)
             self.assertEqual(self.db.read_bytes(),self.before)
+            print("GTK4_PORT_SMOKE=PASS",flush=True)
         finally:
             ui.root.close()
             app.quit()

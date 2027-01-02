@@ -147,7 +147,7 @@ class App:
         self.workspace=workspace.read(self.jobs.state)
         self.library=None; self.pending_load=None; self.pool=ThreadPoolExecutor(max_workers=2)
         self.images=ThreadPoolExecutor(max_workers=2); self.image_epoch=0
-        self.image_jobs=[]; self.selected=None; self.port_gid=None; self.page=0; self.ids=[]
+        self.image_jobs=[]; self.selected=None; self.port_gid=None; self.port_panel=None; self.port_views={}; self.page=0; self.ids=[]
         self.plan_rows=[]; self.plan_path=None; self.plan_sha=None; self.job_id=None
         self.signed=None; self.remote_verified=None; self.pending_signature=None; self.signature_dirty=True
         self.editor_windows={}; self.closed=False; self.preferences=prefs.load(self.jobs.state)
@@ -164,7 +164,7 @@ class App:
         self.stack=Gtk.Stack(); self.stack.set_hexpand(True); self.stack.set_vexpand(True)
         self.pages={}
         for name,title,icon in [
-            ("library","Biblioteca","view-grid-symbolic"),("ports","Ports nativos","applications-games-symbolic"),
+            ("library","Biblioteca","view-grid-symbolic"),
             ("import","Importar","folder-download-symbolic"),("catalog","Catálogo","document-send-symbolic"),
             ("tasks","Tareas","view-list-symbolic"),("settings","Configuración","preferences-system-symbolic")]:
             row=Gtk.ListBoxRow(); row.page=name; line=margin(box(False,12),11)
@@ -173,7 +173,7 @@ class App:
         self.nav.connect("row-selected",lambda _l,r:self.stack.set_visible_child_name(r.page) if r else None)
         body.append(side); body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)); body.append(self.stack)
         self.footer=margin(label("Verificando biblioteca…","dim-label"),8); outer.append(self.footer)
-        self.build_library(); self.build_ports(); self.build_import(); self.build_catalog(); self.build_tasks(); self.build_settings()
+        self.build_library(); self.build_import(); self.build_catalog(); self.build_tasks(); self.build_settings()
         from gaming_manager_appearance import DesktopAppearance
         self.appearance=DesktopAppearance(Gtk,Adw,Gio,GLib,self.root.get_display(),self.appearance_updated)
         self.nav.select_row(self.nav.get_row_at_index(0))
@@ -267,13 +267,15 @@ class App:
             stats=margin(box(spacing=3),10);stats.append(label(f"{n:,}".replace(",","."),"title-2"));stats.append(label(title,"dim-label"));card.append(stats);self.metrics.append(card)
         self.signature_dirty=True; self.signed=None; self.remote_verified=None
         self.summary.set_text(f'Revisión {self.library.manifest["revision"]} · '+("Candidato local" if self.library.stage else "Base Git autenticada"))
-        self.filter(); self.refresh_ports(); self.refresh_catalog()
+        self.port_views.clear(); self.filter(); self.refresh_catalog()
         for k,w in self.source_fields.items(): w.set_text(self.workspace[k])
     def filter(self):
         if not self.library: return
         idx=self.platform.get_selected(); st=self.status_filter.get_selected()
-        self.ids=self.library.select(self.query.get_text(),self.platform_ids[idx-1] if 0<idx<=len(self.platform_ids) else "",list(STATUS)[st-1] if 0<st<=len(STATUS) else "",self.missing.get_active())
-        self.page=0; self.render_cards()
+        ids=self.library.select(self.query.get_text(),self.platform_ids[idx-1] if 0<idx<=len(self.platform_ids) else "",list(STATUS)[st-1] if 0<st<=len(STATUS) else "",self.missing.get_active())
+        # Deferred SearchEntry signals after task navigation must not reset its page.
+        if ids!=self.ids:self.page=0
+        self.ids=ids;self.render_cards()
     def turn(self,delta):
         self.page=max(0,min(self.page+delta,max(0,(len(self.ids)-1)//PAGE))); self.render_cards()
     def picture(self,width,height):
@@ -319,6 +321,7 @@ class App:
         self.selected=gid;self.show_detail()
     def show_detail(self):
         clear(self.detail)
+        self.port_gid=None; self.port_panel=None
         if not self.library or self.selected not in self.library.games:
             self.detail.append(label("Selecciona un juego","title-3")); return
         gid=self.selected; row=self.library.games[gid]
@@ -342,9 +345,12 @@ class App:
         if self.library.state(gid)!="NATIVE":
             self.detail.append(label("Historial scraper: "+STATUS[self.library.worker_state(gid)],"dim-label"))
         if self.library.state(gid)=="NATIVE":
-            self.detail.append(button("Gestionar port",lambda:self.select_port(gid),"applications-games-symbolic",True))
-            self.detail.append(button("Editar ficha",lambda:self.edit_game(gid),"document-edit-symbolic"))
-            self.detail.append(button("Completar ficha",lambda:self.scrape_native(gid),"system-search-symbolic"))
+            editorial=box(False,8)
+            editorial.append(button("Editar ficha",lambda:self.edit_game(gid),"document-edit-symbolic"))
+            editorial.append(button("Completar ficha",lambda:self.scrape_native(gid),"system-search-symbolic"))
+            self.detail.append(editorial)
+            self.port_panel=box(spacing=10);self.detail.append(self.port_panel)
+            self.port_details(gid)
         else:
             self.detail.append(button("Editar ficha",self.edit_game,"document-edit-symbolic",True))
             self.detail.append(button("Buscar metadatos",self.scrape_one,"system-search-symbolic"))
@@ -374,47 +380,24 @@ class App:
     def guarded(self,cb):
         try: return cb()
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as e: self.notify(str(e))
-    def build_ports(self):
-        p=self.pages["ports"]; self.title(p,"Ports nativos","Selecciona un port para gestionar sus recursos y perfiles")
-        self.port_list=Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE); self.port_list.add_css_class("boxed-list")
-        p.append(self.port_list); self.port_list.connect("row-selected",lambda _l,r:self.port_details(r.gid if r else None))
-        self.port_panel=box(); p.append(scroll(self.port_panel))
-    def refresh_ports(self):
-        clear(self.port_list)
-        for gid in self.library.select(state="NATIVE"):
-            row=Adw.ActionRow(title=self.library.games[gid]["title"],subtitle=gid,use_markup=False)
-            row.gid=gid; row.add_prefix(themed_image("applications-games-symbolic")); self.port_list.append(row)
-        if self.port_list.get_first_child(): self.port_list.select_row(self.port_list.get_first_child())
-        else: self.port_details(None)
     def select_port(self,gid):
-        self.navigate("ports"); row=self.port_list.get_first_child()
-        while row:
-            if row.gid==gid: self.port_list.select_row(row); break
-            row=row.get_next_sibling()
+        if not self.library or gid not in self.library.games or self.library.state(gid)!="NATIVE":
+            raise ValueError("PORT_SELECTION_MISMATCH")
+        self.navigate("library")
+        if gid not in self.ids:
+            self.query.set_text("");self.platform.set_selected(0)
+            self.status_filter.set_selected(0);self.missing.set_active(False)
+            self.filter()
+        if gid not in self.ids:raise ValueError("PORT_SELECTION_MISMATCH")
+        self.page=self.ids.index(gid)//PAGE
+        self.selected=gid;self.render_cards()
     def port_details(self,gid):
-        self.port_gid=gid; clear(self.port_panel)
-        if not gid or not self.library: self.port_panel.append(label("No hay ports nativos en la biblioteca")); return
-        row=self.library.games[gid]
-        self.port_panel.append(label(row["title"],"title-2"))
-        self.port_panel.append(button("Editar ficha",lambda:self.edit_game(gid),"document-edit-symbolic"))
-        self.port_panel.append(button("Completar ficha",lambda:self.scrape_native(gid),"system-search-symbolic"))
-        self.port_panel.append(label("Revisión de recursos: "+row["resource_revision"],"dim-label"))
-        self.port_panel.append(label("Perfiles NG / NE · borradores locales, homologación física pendiente"))
-        from gaming_manager_e7_ui import edit, describe
-        self.port_panel.append(label(describe(self,gid)))
-        self.port_panel.append(button("Editar perfil NG / NE",lambda:self.guarded(lambda:edit(self,gid)),"document-edit-symbolic",True))
-        self.port_panel.append(button("Generar borrador simple",lambda:self.guarded(lambda:self.simple_port_draft(gid)),"system-run-symbolic"))
-        self.port_panel.append(button("Preparar y firmar perfil local",lambda:self.guarded(lambda:self.sign_simple_profile(gid)),"document-save-symbolic"))
-        advanced=Gtk.Expander(label="Diagnóstico y optimización avanzada"); actions=box()
-        actions.append(button("Analizar bloques y generar perfil",lambda:self.guarded(self.port_profile),"system-run-symbolic"))
-        actions.append(button("Importar evidencias y optimizar",lambda:self.guarded(lambda:self.port_config("port-evidence-cycle")),"document-open-symbolic"))
-        advanced.set_child(actions);self.port_panel.append(advanced)
-        from gaming_manager_port_tasks import GALAXY_ID
-        if gid==GALAXY_ID:
-            self.port_panel.append(button("Verificar imagen existente",lambda:self.guarded(lambda:self.port_config("port-galaxy-check")),"emblem-ok-symbolic"))
-            exp=Gtk.Expander(label="Operaciones del manifiesto piloto existente"); b=box()
-            b.append(button("Preparar manifiesto local",lambda:self.guarded(lambda:self.native_action("native-draft"))))
-            b.append(button("Firma nativa local",lambda:self.guarded(lambda:self.native_action("native-release")))); exp.set_child(b); self.port_panel.append(exp)
+        # A detached background result must never alter another game's panel.
+        if (not self.library or gid!=self.selected or self.port_panel is None
+                or self.library.state(gid)!="NATIVE"):return
+        self.port_gid=gid;clear(self.port_panel)
+        from gaming_manager_e7_ui import port_section
+        port_section(self,gid,self.port_panel)
         for jid,job in sorted(self.jobs.rows.items(),key=lambda x:x[1]["created"],reverse=True):
             if job.get("status")!="DONE" or job.get("action") not in PORT_TASKS:continue
             try:
@@ -440,12 +423,12 @@ class App:
                     review=report["result"].get("review")
                     profiles=review["descriptor_draft"]["profiles"] if review else {}
                 if profiles:
-                    self.port_panel.append(label("Último borrador verificado","heading"))
+                    self.port_panel.append(label("Último borrador de diagnóstico · no firmado","heading"))
                     for target,profile in sorted(profiles.items()):
                         self.port_panel.append(label(f'{target} · {profile["strategy"]} · {human_bytes(profile["preload_bytes"])}'))
                     break
             except (OSError,ValueError,TypeError,KeyError):continue
-        self.port_panel.append(label("Firma local de borradores; publicación separada y homologación física pendiente.","dim-label"))
+
     def simple_port_draft(self,gid):
         from gaming_manager_simple_profiles import generate,load,atomic
         from gaming_manager_port_analyzer import read_json
@@ -455,10 +438,15 @@ class App:
         port=read_json(Path(source));prefs.port_matches(self.library,gid,port)
         report=self.choose_path(title="Informe report.json de la construcción SquashFS")
         if not report:return
+        if gid!=self.selected:raise ValueError("PORT_SELECTION_MISMATCH")
+        prefs.port_matches(self.library,gid,port)
         body=generate(port,read_json(Path(report)),load(self.jobs.state),gid)
         folder=Path(tempfile.mkdtemp(prefix="profile-draft-",dir=self.jobs.state))
         atomic(folder/"descriptor-draft.json",native.canonical(body))
         self.notify("Borrador local generado · "+str(folder))
+        from gaming_manager_e7_ui import store_draft_view
+        store_draft_view(self,gid,body)
+        self.port_details(gid)
     def sign_simple_profile(self,gid):
         from gaming_manager_simple_profiles import effective,sign_revision,NG,NE,load
         from gaming_manager_port_tasks import base_inputs
@@ -486,6 +474,9 @@ class App:
             history.append(Path(previous))
         result,new,digest=sign_revision(folder,port,base,target,values,self.signing_key(),pinned_public(req["public_key"]),historical=history,use_latest=True)
         self.notify("Perfil local firmado · revisión "+str(new["profile_revision"])+" · "+result.name)
+        from gaming_manager_e7_ui import store_verified_view
+        store_verified_view(self,gid,base,ctx,new)
+        self.port_details(gid)
     def port_profile(self):
         from gaming_manager_port_tasks import profile_request
         from gaming_manager_port_analyzer import read_json
@@ -808,7 +799,7 @@ class App:
                 from gaming_manager_port_tasks import base_inputs
                 port,_,ctx=base_inputs(req);gid=ctx["game_id"]
             prefs.port_matches(self.library,gid,port)
-            self.select_port(gid);self.port_details(gid)
+            self.select_port(gid)
             result=report["result"]
             self.port_panel.append(label("Resultado: "+result["status"],"title-3"))
             if action=="port-profile":
