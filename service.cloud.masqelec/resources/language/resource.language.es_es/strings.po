@@ -98,3 +98,27 @@ msgstr "Deshabilitar servicios conflictivos (service.*)"
 msgctxt "#30065"
 msgid "New update available. Starting automatic download"
 msgstr "Nueva actualización disponible. Iniciando descarga automática"
+
+msgctxt "#30070"
+msgid "GamingCloud cache"
+msgstr "Caché GamingCloud"
+
+msgctxt "#30071"
+msgid "Automatic cache budget"
+msgstr "Presupuesto automático de caché"
+
+msgctxt "#30072"
+msgid "Manual cache budget (GiB)"
+msgstr "Presupuesto manual de caché (GiB)"
+
+msgctxt "#30073"
+msgid "Minimum free space (GiB)"
+msgstr "Reserva mínima libre (GiB)"
+
+msgctxt "#30074"
+msgid "Cache and disk usage"
+msgstr "Uso de caché y almacenamiento"
+
+msgctxt "#30075"
+msgid "Clear local cache (GamingCloud unmounted)"
+msgstr "Limpiar caché local (GamingCloud desmontado)"

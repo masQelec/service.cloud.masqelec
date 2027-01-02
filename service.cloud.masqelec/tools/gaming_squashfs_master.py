@@ -130,7 +130,7 @@ def inputs(boot, descriptor, expected, hash_tree):
                    "SQUASHFS_TARGET")
     calibration_platform.profile(body, target)
     size = body["image"]["bytes"]
-    native.require(size <= sr.BUDGET, "USB_REQUIRED")
+    native.require(size <= sr.cache_policy.read(nav.PROFILE)["budget"], "USB_REQUIRED")
     v = body["verity"]
     payload = fuse.checked(hash_tree, v["tree_sha256"], v["tree_bytes"])
     native.require(len(payload) == v["tree_bytes"], "SQUASHFS_TREE_SIZE")

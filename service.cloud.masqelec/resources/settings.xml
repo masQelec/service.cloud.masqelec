@@ -35,5 +35,12 @@
         <setting label="30022" id="ver_log" type="action" option="close" action="RunScript(special://home/addons/service.cloud.masqelec/service.py,viewlog)"/>
     </category>
 	
+    <category label="30070">
+        <setting label="30071" id="gaming_cache_auto" type="bool" default="true"/>
+        <setting label="30072" id="gaming_cache_budget_gib" type="number" default="6" min="1" max="64" step="1" enable="!eq(-1,true)"/>
+        <setting label="30073" id="gaming_cache_reserve_gib" type="number" default="2" min="2" max="8" step="1"/>
+        <setting label="30074" id="gaming_cache_usage" type="action" option="close" action="RunScript(special://home/addons/service.cloud.masqelec/tools/gaming_squashfs_cache_info.py)"/>
+        <setting label="30075" id="gaming_cache_clear" type="action" option="close" action="RunScript(special://home/addons/service.cloud.masqelec/tools/gaming_squashfs_cache_clear.py)"/>
+    </category>
 </settings>
 

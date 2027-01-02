@@ -21,6 +21,7 @@ from . import gaming_squashfs_manifest as sq, gaming_squashfs_adaptive as adapti
 from . import gaming_squashfs_verity as dv, native_port_manifest as native
 from . import gaming_runtime_evidence as evidence, gaming_runtime_observations as observations
 from . import gaming_port_calibration_platform as platform
+from . import gaming_squashfs_cache_policy as cache_policy
 from .rclone_two_mount_journal import _private_dir, _sync
 
 PILOT = "native-squashfs-pilot-v1"
@@ -38,7 +39,7 @@ TOOLS = ("dmsetup", "losetup", "mount", "umount", "modprobe")
 def failure(error):
     code = str(error)
     return code if code in {
-        "USB_REQUIRED", "SQUASHFS_MEDIA_BUSY", "SQUASHFS_VFS_PROFILE",
+        "USB_REQUIRED", "SQUASHFS_MEDIA_BUSY", "SQUASHFS_VFS_PROFILE", "SQUASHFS_CACHE_SETTINGS", "SQUASHFS_CACHE_POLICY",
         "SQUASHFS_DESCRIPTOR_PIN", "SQUASHFS_PILOT", "SQUASHFS_GENERATION",
         "SQUASHFS_RECOVERY_REQUIRED", "SQUASHFS_START_FAILED",
         "SQUASHFS_CANCELLED", "PREPARATION_CANCELLED", "SQUASHFS_SPACE_LOW",
@@ -107,8 +108,10 @@ def running_checkpoint(guard, lease_guard, sample):
 
 
 def limits():
-    return {"integrity": ["DM_VERITY"], "readonly": True, "cache_bytes": BUDGET,
-            "reserve_bytes": FLOOR, "prepare_timeout_seconds": PREPARE_TIMEOUT,
+    from . import gaming_navigation as nav
+    policy = cache_policy.read(nav.PROFILE) if nav.PROFILE.is_dir() else cache_policy.LEGACY
+    return {"integrity": ["DM_VERITY"], "readonly": True, "cache_bytes": policy["budget"],
+            "reserve_bytes": policy["floor"], "prepare_timeout_seconds": PREPARE_TIMEOUT,
             "status_poll_ms": 1000, "progressive": True}
 
 
@@ -215,23 +218,22 @@ def flag(argv, name):
     return values[0]
 
 
-def profile_options(cache, config):
+def profile_options(cache, config, policy=None):
     """Single definition for the authorized mount arguments and live proof."""
     return {"--cache-dir": str(cache), "--vfs-cache-mode": "full",
-            "--vfs-cache-max-size": "6G", "--vfs-cache-min-free-space": "4G",
-            "--vfs-cache-max-age": "720h", "--vfs-cache-poll-interval": "10s",
+            **cache_policy.flags(policy if policy is not None else cache_policy.LEGACY),
             "--vfs-read-chunk-size": str(config["read_chunk_mib"])+"M",
             "--vfs-read-chunk-streams": str(config["read_streams"]),
             "--vfs-read-ahead": str(config["read_ahead_mib"])+"M",
             "--buffer-size": "8M"}
 
 
-def check_profile(argv, cache, config):
-    native.require(all(flag(argv, k) == val for k, val in profile_options(cache, config).items()),
+def check_profile(argv, cache, config, policy=None):
+    native.require(all(flag(argv, k) == val for k, val in profile_options(cache, config, policy).items()),
                    "SQUASHFS_VFS_PROFILE")
 
 
-def configured_profile(boot, row, profile):
+def configured_profile(boot, row, profile, policy=None):
     """Authenticate the same generation-bound pilot before slot3 starts."""
     from . import gaming_navigation as nav, gaming_remote_direct as direct
     from . import gaming_native_catalog as nc, gaming_native_tree as tree
@@ -251,7 +253,7 @@ def configured_profile(boot, row, profile):
     platform.authorization_target(row, boot=True, expected=target)
     native.require(body["schema"] == sq.VERITY_SCHEMA,
                    "SQUASHFS_TARGET")
-    native.require(body["image"]["bytes"] <= BUDGET, "USB_REQUIRED")
+    native.require(body["image"]["bytes"] <= (policy if policy is not None else cache_policy.read(profile))["budget"], "USB_REQUIRED")
     return platform.profile(body, target)
 
 
@@ -264,10 +266,11 @@ def pilot_mount_options(boot):
     from . import gaming_navigation as nav
     import sys
     try:
+        policy = cache_policy.read(nav.PROFILE)
         row = marker(q.ROOT, boot)
         if row is not None:
             native.require(enabled(boot), "SQUASHFS_PILOT")
-            config = configured_profile(boot, row, nav.PROFILE)
+            config = configured_profile(boot, row, nav.PROFILE, policy)
         else:
             if not os.path.lexists(nav.PROFILE/DIRECTORY/AUTHORIZATION):
                 return []
@@ -276,16 +279,16 @@ def pilot_mount_options(boot):
                 row = persistent_row(nav.PROFILE, boot)
                 if row is None:
                     return []
-                config = configured_profile(boot, row, nav.PROFILE)
+                config = configured_profile(boot, row, nav.PROFILE, policy)
                 q.write_state(q.ROOT, PILOT, row)
-        return [part for key, value in profile_options(nav.PROFILE/CACHE, config).items()
+        return [part for key, value in profile_options(nav.PROFILE/CACHE, config, policy).items()
                 for part in (key, value)]
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError):
         print("SQUASHFS_SLOT_PROFILE=BLOCKED", file=sys.stderr, flush=True)
         return []
 
 
-def slot_profile(owner, cache, config):
+def slot_profile(owner, cache, config, policy=None):
     from . import gaming_slot3_runtime as slot
     unit = slot.runtime.GAMING_MOUNT
     raw = volumes.run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", unit)
@@ -301,7 +304,7 @@ def slot_profile(owner, cache, config):
     native.require(Path(argv[0]).name == "rclone" and argv[1:4] ==
                    ["mount", slot.CRYPT+":", slot.plan.GAMING_ROOT],
                    "SQUASHFS_VFS_PROFILE")
-    check_profile(argv, cache, config)
+    check_profile(argv, cache, config, policy)
     native.require(snapshot() == before and gaming.pid_in_group(pid, group) and
                    volumes.run("/usr/bin/systemctl", "show", "-p", "MainPID", "--value", unit) == raw,
                    "SQUASHFS_VFS_PROFILE")
@@ -426,8 +429,8 @@ def record_for(owner, state):
     from . import gaming_slot3_runtime as slot
     image = str(Path(slot.plan.GAMING_ROOT)/state["squashfs_image"])
     return adaptive.reservation_record(token(state["reservation"]), state["squashfs_digest"],
-                                      state["squashfs_size"], BUDGET,
-                                      max(FLOOR, owner.limits["reserve_bytes"])+
+                                      state["squashfs_size"], cache_policy.pinned(state)["budget"],
+                                      max(cache_policy.pinned(state)["floor"], owner.limits["reserve_bytes"])+
                                       state["squashfs_verity"]["tree_bytes"], image)
 
 
@@ -477,8 +480,9 @@ def serve(owner, state, ready, document):
         _private_dir(cache)
         native.require(bound.target == platform.runtime_target(), "SQUASHFS_TARGET")
         config = platform.profile(native.decode(bound.body), bound.target)
-        slot_identity = slot_profile(owner, cache, config)
-        floor = max(FLOOR, owner.limits["reserve_bytes"])
+        policy = cache_policy.pinned(state)
+        slot_identity = slot_profile(owner, cache, config, policy)
+        floor = max(policy["floor"], owner.limits["reserve_bytes"])
         activity = Activity()
         native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
         def reclaim_guard():
@@ -486,7 +490,7 @@ def serve(owner, state, ready, document):
             native.require(not stopping, "SQUASHFS_CANCELLED")
             native.require(activity.media_idle(), "SQUASHFS_MEDIA_BUSY")
         from . import gaming_slot3_runtime as slot
-        with session.admitted(bound, request, Path(slot.plan.GAMING_ROOT), cache, budget=BUDGET, floor=floor,
+        with session.admitted(bound, request, Path(slot.plan.GAMING_ROOT), cache, budget=policy["budget"], floor=floor,
                               guard=guard, token=token(rid), reclaim_seconds=RECLAIM_SECONDS,
                               reclaim_guard=reclaim_guard) as admission:
             native.require(admission.receipt[:2] == (state["receipt"][0]["id"], state["receipt"][0]["device"]),
@@ -624,6 +628,7 @@ def serve(owner, state, ready, document):
                             observation = {}
                             def observe():
                                 result = activity.observe(admission.receipt[1], config)
+                                result["space_ok"] = cache_policy.background_space(cache, floor)
                                 if telemetry:
                                     observation.update(result)
                                 return result

@@ -98,3 +98,27 @@ msgstr ""
 msgctxt "#30065"
 msgid "New update available. Starting automatic download"
 msgstr ""
+
+msgctxt "#30070"
+msgid "GamingCloud cache"
+msgstr ""
+
+msgctxt "#30071"
+msgid "Automatic cache budget"
+msgstr ""
+
+msgctxt "#30072"
+msgid "Manual cache budget (GiB)"
+msgstr ""
+
+msgctxt "#30073"
+msgid "Minimum free space (GiB)"
+msgstr ""
+
+msgctxt "#30074"
+msgid "Cache and disk usage"
+msgstr ""
+
+msgctxt "#30075"
+msgid "Clear local cache (GamingCloud unmounted)"
+msgstr ""

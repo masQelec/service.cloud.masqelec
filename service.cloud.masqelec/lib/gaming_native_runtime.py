@@ -296,11 +296,12 @@ class NativeOwner:
                 from . import gaming_squashfs_runtime as sr
                 bound = sr.bind(self.owner, request, selected)
                 body = native.decode(bound.body)
-                require(body["image"]["bytes"] <= sr.BUDGET, "USB_REQUIRED")
+                policy = sr.cache_policy.read(self.owner.profile)
+                require(body["image"]["bytes"] <= policy["budget"], "USB_REQUIRED")
                 extra = {"squashfs_digest": native.sha(bound.descriptor),
                          "squashfs_image": body["image"]["path"],
                          "squashfs_size": body["image"]["bytes"],
-                         "squashfs_verity": body["verity"]}
+                         "squashfs_verity": body["verity"], "squashfs_cache_policy": policy}
             else:
                 extra = {}
             require(self.owner.online(self.root)["route"] == "AVAILABLE", "OFFLINE")

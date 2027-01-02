@@ -20,6 +20,7 @@ from test_gaming_ipc import request
 class Runtime(TestCase):
     def setUp(self):
         owner_fixture.OwnerTests.setUp(self)
+        self.owner.profile = self.root
         self.request["extensions"] = list(protocol.SQUASH_EXTENSIONS)
         self.controller.require_native_view = True
         self.owner.pin.return_value["native_selection"] = self.request["native"]
@@ -222,7 +223,7 @@ class Runtime(TestCase):
 
     def test_oversized_is_usb_required_without_worker_mount(self):
         binding = sr.bind
-        self.body["image"]["bytes"] = sr.BUDGET + 4096
+        self.body["image"]["bytes"] = sr.cache_policy.MAX + 4096
         binding.return_value.body = native.canonical(self.body)
         self.assertEqual(self.rpc("prepare")["result"], "PREPARING")
         self.wait_worker()

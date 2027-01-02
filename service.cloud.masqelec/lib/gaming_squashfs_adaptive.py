@@ -106,9 +106,11 @@ def activity_allowed(kodi_probe, tvh_probe):
         return False
 
 
-def rate_for(cap, *, media_idle, foreground_busy, cpu, iowait, adaptive=True):
+def rate_for(cap, *, media_idle, foreground_busy, cpu, iowait, adaptive=True, space_ok=True):
     """Hard priority gates apply even when the signed adaptive flag is false."""
     require(type(cap) is int and 0 <= cap <= 64*sq.MIB, "SQUASHFS_RATE")
+    if space_ok is not True:
+        return 0, "PRESSURE"
     if media_idle is not True:
         return 0, "MEDIA"
     if foreground_busy is not False:
