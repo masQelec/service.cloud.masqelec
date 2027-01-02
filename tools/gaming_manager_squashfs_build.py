@@ -320,13 +320,18 @@ def main():
     p.add_argument("--source",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--settings-state",type=Path)
+    p.add_argument("--game-id")
     p.add_argument("--ng-kernel-config",type=Path)
     p.add_argument("--ne-kernel-config",type=Path)
     p.add_argument("--authorize-build",action="store_true")
     args=p.parse_args()
     os.umask(0o077)
-    from gaming_manager_simple_profiles import load,NG,NE
-    settings=load(args.settings_state)["build"] if args.settings_state else None
+    from gaming_manager_simple_profiles import load,NG,NE,effective_build,common_build_settings
+    require(not args.game_id or args.settings_state,"BUILD_SETTINGS_STATE_REQUIRED")
+    if args.game_id:
+        import re
+        require(re.fullmatch(r"gc-[0-9a-f]{32}",args.game_id) is not None,"PORT_SETTINGS_ID")
+    settings=common_build_settings(effective_build(load(args.settings_state),args.game_id)) if args.settings_state else None
     if args.settings_state: require(args.authorize_build,"BUILD_EXPLICIT_APPROVAL")
     configs={NG:args.ng_kernel_config,NE:args.ne_kernel_config} if args.ng_kernel_config and args.ne_kernel_config else None
     report=build(args.source,args.output,settings=settings,kernel_configs=configs,approved=args.authorize_build)

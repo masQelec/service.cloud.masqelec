@@ -28,7 +28,7 @@ PLANNER_SHA = "28daf3b7dd0a305e9dee1f103938f119537666e910d131ac00d1a07d37960432"
 
 STATUS = {"READY": "Completo", "INCOMPLETE": "Incompleto", "NEW": "Nuevo",
           "CHANGED": "Modificado", "RUNNING": "En curso", "REMOVED": "Retirado",
-          "STALE": "Revisión antigua", "NATIVE": "Port nativo (sin scraping ROM)", "UNKNOWN": "Sin estado"}
+          "STALE": "Revisión antigua", "NATIVE": "Port nativo", "UNKNOWN": "Sin estado"}
 TASKS = {"plan": "Plan de importación", "catalog": "Catálogo incremental",
          "scraper-preview": "Plan editorial", "manifest": "Manifiestos",
          "import": "Importar a GamingCloud", "edit": "Corrección editorial",
@@ -138,6 +138,12 @@ class Library:
         if gid not in self.games:
             return "UNKNOWN"
         return "INCOMPLETE" if self.missing_editorial(gid) else "READY"
+
+    def display_status(self,gid):
+        status=self.state(gid)
+        if status=="NATIVE":
+            return STATUS[status]+" · "+STATUS["INCOMPLETE" if self.missing_editorial(gid) else "READY"]
+        return STATUS[status]
 
     def counts(self):
         return Counter(self.state(gid) for gid in self.games)

@@ -4,20 +4,16 @@ import sys
 
 import gaming_manager_simple_profiles as sp
 
-LABELS={"strategy":"Estrategia de descarga","preload_mib":"Precarga inicial (MiB)",
-        "reference_mbps":"Red de referencia (Mbps)","background_mib_s":"Descarga en segundo plano (MiB/s)",
+LABELS={"strategy":"Estrategia de descarga","preload_percent":"Precarga inicial",
         "read_ahead_mib":"Lectura anticipada (MiB)","read_chunk_mib":"Bloque de lectura (MiB)",
-        "read_streams":"Flujos de lectura","adaptive":"Control adaptativo"}
+        "read_streams":"Flujos de lectura"}
 STRATEGIES={"PRELOAD_FULL":"Descarga completa","PRELOAD_PROGRESSIVE":"Precarga progresiva",
             "STREAM_CACHED":"Lectura bajo demanda con caché"}
 
 
 def inherited_values(doc,gid,scope):
-    values=dict(sp.DEFAULTS)
-    if gid:
-        values.update(doc["global"])
-        if scope!="common":values.update(doc["ports"].get(gid,{}).get("common",{}))
-    return values
+    if not gid:return dict(sp.DEFAULTS)
+    return sp.layered_values(doc["global"],doc["ports"].get(gid,{}).get("common",{}) if scope!="common" else {})
 
 
 def strategy_summary(values,image_bytes=None):
@@ -25,6 +21,10 @@ def strategy_summary(values,image_bytes=None):
     if strategy=="PRELOAD_FULL":
         return "Toda la imagen" if image_bytes is None else f"Toda la imagen · {image_bytes/1024**2:g} MiB"
     if strategy=="STREAM_CACHED":return "Sin precarga inicial"
+    if "preload_percent" in values:
+        pct=values["preload_percent"]
+        if pct==100:return "Toda la imagen · 100%"
+        return f"{pct}%" if image_bytes is None else f"{pct}% · {sp.preload_selection(values,image_bytes)[1]/1024**2:.1f} MiB"
     if image_bytes is not None:
         return f'{min(values["preload_mib"],image_bytes/1024**2):g} MiB'
     return f'{values["preload_mib"]} MiB previstos'
@@ -47,88 +47,100 @@ def edit(manager,gid=None,scope=None):
     save=d.add_button("Guardar",Gtk.ResponseType.OK);save.add_css_class("suggested-action")
     d.set_default_response(Gtk.ResponseType.OK)
     b=ui.margin(ui.box(spacing=16),18);d.get_content_area().append(ui.scroll(b))
-    groups=[Adw.PreferencesGroup(title="Descarga",description="Hereda los valores del ámbito superior o personaliza este perfil."),
-            Adw.PreferencesGroup(title="Rendimiento",description="Ajustes locales. Guardar no firma ni publica el perfil.")]
-    for group in groups:b.append(group)
-    widgets={}
-    for k,name in LABELS.items():
-        default=inherited[k]
-        current=values.get(k,default)
-        inherited_text=STRATEGIES[default] if k=="strategy" else ("Sí" if default else "No") if k=="adaptive" else str(default)
-        row=Adw.ActionRow(title=name,subtitle="Heredado: "+inherited_text,use_markup=False)
-        if k=="strategy":
-            w=Gtk.DropDown.new_from_strings(list(STRATEGIES.values()));w.set_selected(list(STRATEGIES).index(current))
-        elif k=="adaptive":
-            w=Gtk.Switch(active=current)
-        else:
-            lo,hi=sp.LIMITS[k]
-            w=Gtk.SpinButton.new_with_range(lo,hi,1);w.set_value(current);w.set_numeric(True)
-        w.set_valign(Gtk.Align.CENTER)
-        inherit=Gtk.CheckButton(label="Heredar",active=k not in values)
-        inherit.set_valign(Gtk.Align.CENTER);row.add_suffix(inherit);row.add_suffix(w)
-        w.set_sensitive(k in values)
-        inherit.connect("toggled",lambda c,control=w:control.set_sensitive(not c.get_active()))
-        widgets[k]=(w,inherit,row)
-        groups[0 if k in ("strategy","preload_mib","reference_mbps","background_mib_s") else 1].add(row)
+    current=sp.layered_values(inherited,values)
+    group=Adw.PreferencesGroup(title="Descarga",description="Máxima velocidad disponible · control adaptativo automático (laboratorio).")
+    b.append(group)
+    strategy=Gtk.DropDown.new_from_strings(list(STRATEGIES.values()))
+    strategy.set_selected(list(STRATEGIES).index(current["strategy"]))
+    def field(parent,title,widget,subtitle=""):
+        row=Adw.ActionRow(title=title,subtitle=subtitle,use_markup=False)
+        widget.set_valign(Gtk.Align.CENTER);row.add_suffix(widget)
+        if isinstance(parent,Adw.ExpanderRow):parent.add_row(row)
+        else:parent.add(row)
+        return row
+    field(group,"Estrategia",strategy)
+    scale=Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,0,100,25)
+    scale.set_size_request(240,-1);scale.set_draw_value(False)
+    scale.add_mark(0,Gtk.PositionType.BOTTOM,"Actual")
+    for pct in sp.PERCENTAGES:scale.add_mark(pct,Gtk.PositionType.BOTTOM,str(pct)+"%")
+    # 0 is a non-setting sentinel representing the existing exact MiB preference.
+    scale.set_value(current.get("preload_percent",0))
+    scale.set_has_origin(False)
+    row=field(group,"Precarga inicial",scale)
     def sync(*_):
-        w,inherit,_row=widgets["strategy"]
-        selected=inherited["strategy"] if inherit.get_active() else list(STRATEGIES)[w.get_selected()]
-        widgets["preload_mib"][2].set_visible(selected=="PRELOAD_PROGRESSIVE")
-    widgets["strategy"][0].connect("notify::selected",sync);widgets["strategy"][1].connect("toggled",sync);sync()
+        chosen=list(STRATEGIES)[strategy.get_selected()]
+        row.set_visible(chosen=="PRELOAD_PROGRESSIVE")
+        pct=int(scale.get_value())
+        row.set_subtitle("Actual: "+str(current["preload_mib"])+" MiB" if not pct else ("Descarga completa" if pct==100 else str(pct)+"% de la imagen"))
+    strategy.connect("notify::selected",sync);scale.connect("value-changed",sync);sync()
+    def choose_strategy(*_):
+        if list(STRATEGIES)[strategy.get_selected()]=="PRELOAD_PROGRESSIVE" and not scale.get_value() and current["strategy"]!="PRELOAD_PROGRESSIVE":
+            scale.set_value(25)
+    strategy.connect("notify::selected",choose_strategy)
+    extra=Adw.ExpanderRow(title="Lectura avanzada",subtitle="Opcional",use_markup=False);group.add(extra)
+    widgets={}
+    for k in ("read_ahead_mib","read_chunk_mib","read_streams"):
+        lo,hi=sp.LIMITS[k]
+        w=Gtk.SpinButton.new_with_range(lo,hi,1);w.set_value(current[k]);w.set_numeric(True)
+        field(extra,LABELS[k],w);widgets[k]=w
     try:
         answer=ui.wait_response(d)
         if answer not in (Gtk.ResponseType.REJECT,Gtk.ResponseType.OK):return
         result={}
         if answer==Gtk.ResponseType.OK:
-            for k,(w,inherit,_row) in widgets.items():
-                if inherit.get_active():continue
-                if k=="strategy":result[k]=list(STRATEGIES)[w.get_selected()]
-                elif k=="adaptive":result[k]=w.get_active()
-                else:w.update();result[k]=w.get_value_as_int()
+            result=dict(values)
+            chosen=list(STRATEGIES)[strategy.get_selected()]
+            pct=int(scale.get_value())
+            if chosen=="PRELOAD_PROGRESSIVE" and pct==100:chosen="PRELOAD_FULL"
+            if chosen!=current["strategy"]:result["strategy"]=chosen
+            if pct and pct!=current.get("preload_percent") and list(STRATEGIES)[strategy.get_selected()]=="PRELOAD_PROGRESSIVE":
+                result["preload_percent"]=pct;result.pop("preload_mib",None)
+            for k,w in widgets.items():
+                w.update()
+                if w.get_value_as_int()!=current[k]:result[k]=w.get_value_as_int()
         sp.save(state,gid=gid,scope=scope,values=result)
         manager.notify("Preferencias guardadas · sin firma ni publicación")
     finally:d.destroy()
     if gid:manager.port_details(gid)
 
 
-def build_editor(manager):
+def build_editor(manager,gid=None):
     ui=sys.modules[type(manager).__module__]
     Gtk,Adw=ui.Gtk,ui.Adw
-    cfg=sp.load(manager.jobs.state)["build"]
+    doc=sp.load(manager.jobs.state);cfg=sp.effective_build(doc,gid)
     d=Gtk.Dialog(title="Construcción SquashFS",transient_for=manager.root,modal=True)
     d.set_default_size(560,400)
     d.add_button("Cancelar",Gtk.ResponseType.CANCEL)
+    d.add_button("Restablecer",Gtk.ResponseType.REJECT)
     d.add_button("Guardar",Gtk.ResponseType.OK).add_css_class("suggested-action")
     b=ui.margin(ui.box(),18);d.get_content_area().append(ui.scroll(b))
-    group=Adw.PreferencesGroup(title="Receta global de construcción",description="Solo afecta a futuras imágenes locales. No reconstruye imágenes existentes.")
+    group=Adw.PreferencesGroup(title="Receta del port" if gid else "Receta global",
+        description="Imagen común NG/NE · LZ4 normal recomendado. Solo futuras construcciones.")
     b.append(group)
-    algorithms=list(sp.ALGORITHMS)
-    algo=Gtk.DropDown.new_from_strings(["Sin compresión",*algorithms[1:]])
+    algorithms=["none","lz4"];sizes=list(sp.COMMON_BLOCKS)
+    # A preserved legacy recipe outside common options must not be silently replaced.
+    if cfg["compression"] not in algorithms:algorithms.append(cfg["compression"])
+    if cfg["block_bytes"] not in sizes:sizes.append(cfg["block_bytes"])
+    algo=Gtk.DropDown.new_from_strings(["Sin compresión","LZ4 normal"]+["Anterior: "+x for x in algorithms[2:]])
     algo.set_selected(algorithms.index(cfg["compression"]))
+    block=Gtk.DropDown.new_from_strings([str(v//1024)+" KiB" for v in sizes]);block.set_selected(sizes.index(cfg["block_bytes"]))
     def field(title,subtitle,w):
         row=Adw.ActionRow(title=title,subtitle=subtitle,use_markup=False)
-        w.set_valign(Gtk.Align.CENTER);row.add_suffix(w);group.add(row);return row
-    field("Compresión","Algoritmo SquashFS",algo)
-    level=Gtk.SpinButton.new_with_range(0,22,1);level.set_numeric(True);level.set_value(cfg["level"] or 0)
-    lr=field("Nivel","0 = predeterminado",level)
-    def limits(*_):
-        span=sp.LEVELS.get(algorithms[algo.get_selected()])
-        lr.set_visible(span is not None)
-        level.set_range(0,span[1] if span else 0)
-    algo.connect("notify::selected",limits);limits()
-    sizes=[2**i for i in range(2,11)]
-    block=Gtk.DropDown.new_from_strings([str(v)+" KiB" for v in sizes]);block.set_selected(sizes.index(cfg["block_bytes"]//1024))
+        w.set_valign(Gtk.Align.CENTER);row.add_suffix(w);group.add(row)
+    field("Compresión","Compatibilidad NG/NE · validación física NE pendiente",algo)
     field("Tamaño de bloque","Distribución: 4 MiB · DM-Verity: 4 KiB",block)
-    b.append(ui.label("Una receta distinta requiere configuraciones de kernel NG/NE y autorización explícita al construir.","dim-label"))
+    b.append(ui.label("Guardar no reconstruye ni modifica la imagen. Se exige autorización explícita y comprobación de ambos kernels al construir.","dim-label"))
     try:
-        if ui.wait_response(d)!=Gtk.ResponseType.OK:return
-        comp=algorithms[algo.get_selected()]
-        level.update()
-        sp.save(manager.jobs.state,build=dict(compression=comp,
-                level=level.get_value_as_int() or None if comp in sp.LEVELS else None,
-                block_bytes=sizes[block.get_selected()]*1024))
-        manager.notify("Configuración global guardada. Ninguna imagen modificada.")
+        reply=ui.wait_response(d)
+        if reply==Gtk.ResponseType.REJECT:sp.save(manager.jobs.state,gid=gid,reset_build=True)
+        elif reply==Gtk.ResponseType.OK:
+            comp=algorithms[algo.get_selected()];selected=dict(compression=comp,level=None,block_bytes=sizes[block.get_selected()])
+            if comp==cfg["compression"] and selected["block_bytes"]==cfg["block_bytes"]:return
+            sp.save(manager.jobs.state,gid=gid,build=selected)
+        else:return
+        manager.notify("Configuración guardada. Ninguna imagen modificada.")
     finally:d.destroy()
+    if gid:manager.port_details(gid)
 
 
 def describe(manager,gid):
@@ -136,10 +148,10 @@ def describe(manager,gid):
     lines=[]
     for target in (sp.NG,sp.NE):
         v=sp.effective(doc,gid,target)
-        lines.append(f'{target} · {STRATEGIES[v["strategy"]]} · {strategy_summary(v)} · {v["background_mib_s"]} MiB/s · {v["reference_mbps"]} Mbps')
-        lines.append(f'Lectura anticipada {v["read_ahead_mib"]} MiB · Fragmento {v["read_chunk_mib"]} MiB · Flujos {v["read_streams"]} · Adaptativo {"Sí" if v["adaptive"] else "No"}')
+        lines.append(f'{target} · {STRATEGIES[v["strategy"]]} · {strategy_summary(v)} · Velocidad adaptativa automática (laboratorio)')
+        lines.append(f'Lectura anticipada {v["read_ahead_mib"]} MiB · Fragmento {v["read_chunk_mib"]} MiB · Flujos {v["read_streams"]}')
         overrides=p.get("common",{})|p.get(target,{})
-        lines.append("Overrides: "+(", ".join(f"{LABELS[k]}: {overrides[k]}" for k in sorted(overrides)) or "ninguno"))
+        lines.append("Ajustes propios: "+(", ".join(f"{LABELS[k]}: {overrides[k]}" for k in sorted(overrides) if k in LABELS) or "ninguno"))
     # Names are a local history index, not proof of signature. Actual signing
     # authenticates every descriptor before allocating a revision.
     history=manager.jobs.state/"profiles-e7"/gid
@@ -226,7 +238,7 @@ def port_section(manager,gid,panel):
         card.append(title)
         card.append(ui.label("Preferencia local · "+STRATEGIES[values["strategy"]],"heading"))
         card.append(ui.label(strategy_summary(values,base["image"]["bytes"] if base else None),"title-3"))
-        card.append(ui.label(f'{values["background_mib_s"]} MiB/s de fondo · {values["reference_mbps"]} Mbps de referencia\nAdaptativo: '+("Sí" if values["adaptive"] else "No"),"dim-label"))
+        card.append(ui.label("Velocidad adaptativa máxima · laboratorio","dim-label"))
         card.append(ui.label("Base autenticada" if ctx.get("catalog_parent")==manager.workspace["ref"] else "Base autenticada histórica" if base else "Base / activo en dispositivo no comprobado","dim-label"))
         if base:card.append(ui.label(signed_summary(base,target)+" · comprobado en esta sesión"))
         if local:card.append(ui.label("Firma local experimental · publicación no comprobada\n"+signed_summary(local,target),"dim-label"))
@@ -239,13 +251,19 @@ def port_section(manager,gid,panel):
         row.add_prefix(ui.themed_image(icon));row.add_suffix(ui.themed_image("go-next-symbolic"))
         row.connect("activated",lambda *_:manager.guarded(callback));(parent.add_row(row) if isinstance(parent,Adw.ExpanderRow) else parent.add(row));return row
     g=group("Configuración y perfiles")
-    action(g,"Valores comunes NG / NE","Herencia y ajustes compartidos","preferences-system-symbolic",lambda:edit(manager,gid,"common"))
+    action(g,"Valores comunes NG / NE","Ajustes compartidos NG/NE","preferences-system-symbolic",lambda:edit(manager,gid,"common"))
     action(g,"Consultar perfiles firmados","Verifica el descriptor y su historial local; no consulta el dispositivo","document-properties-symbolic",lambda:inspect_profiles(manager,gid))
     action(g,"Generar borrador simple","Sin reconstruir la imagen ni firmar","document-new-symbolic",lambda:manager.simple_port_draft(gid))
-    action(g,"Preparar y firmar perfil local","Revisión independiente; no publica","document-save-symbolic",lambda:manager.sign_simple_profile(gid))
+    action(g,"Preparar revisión experimental","Sin firma · compatibilidad Cloud pendiente","document-save-symbolic",lambda:manager.sign_simple_profile(gid))
     resources=group("Recursos e integridad")
-    cfg=doc["build"]
-    action(resources,"Configuración SquashFS",f'Receta global · {cfg["compression"]} · {cfg["block_bytes"]//1024} KiB',"package-x-generic-symbolic",lambda:build_editor(manager))
+    cfg=sp.effective_build(doc,gid)
+    audit=view.get("image_audit")
+    if audit and base and audit["sha256"]!=base["image"]["sha256"]:audit=None
+    status=sp.rebuild_required(audit,cfg)
+    actual=("Imagen: "+("sin compresión" if audit["uncompressed_inodes"] and audit["uncompressed_data"] else audit["compressor"])+f' · {audit["block_bytes"]//1024} KiB') if audit else "Imagen: pendiente de inspección"
+    subtitle=f'Receta configurada: {cfg["compression"]} · {cfg["block_bytes"]//1024} KiB\n{actual}\n'+("Reconstrucción requerida para aplicar receta" if status is True else "Compresión y bloques coinciden" if status is False else "Reconstrucción: sin determinar")
+    action(resources,"Configuración SquashFS",subtitle,"package-x-generic-symbolic",lambda:build_editor(manager,gid))
+    action(resources,"Inspeccionar imagen SquashFS","Comprueba SHA-256 y superblock local, sin reconstrucción","document-properties-symbolic",lambda:inspect_image(manager,gid))
     if gid==GALAXY_ID:
         action(resources,"Verificar imagen existente","Integridad y DM-Verity del piloto","emblem-ok-symbolic",lambda:manager.port_config("port-galaxy-check"))
         manifest=Adw.ExpanderRow(title="Manifiesto piloto",subtitle="Preparación y firma local",use_markup=False)
@@ -254,6 +272,7 @@ def port_section(manager,gid,panel):
         action(manifest,"Firma nativa local","","document-save-symbolic",lambda:manager.native_action("native-release"))
     advanced=Adw.ExpanderRow(title="Diagnóstico y optimización",subtitle="Opcional · análisis y evidencias",use_markup=False)
     resources.add(advanced)
+    action(advanced,"Firma local compatible anterior","Solo contrato legado; no activa la velocidad máxima nueva","document-save-symbolic",lambda:manager.sign_legacy_profile(gid))
     action(advanced,"Analizar bloques y generar perfil","","system-run-symbolic",manager.port_profile)
     action(advanced,"Importar evidencias y optimizar","","document-open-symbolic",lambda:manager.port_config("port-evidence-cycle"))
     tech=Adw.ExpanderRow(title="Información técnica",subtitle="Identidad y parámetros efectivos",use_markup=False)
@@ -262,3 +281,25 @@ def port_section(manager,gid,panel):
     for title,value in (("Identificador",gid),("Revisión de recursos",row["resource_revision"]),("Configuración local",describe(manager,gid))):
         info=Adw.ActionRow(title=title,subtitle=str(value),use_markup=False);tech.add_row(info)
     panel.append(ui.label("Homologación física pendiente · El estado de ejecución del dispositivo no se deduce de una firma local.","dim-label"))
+
+
+def inspect_image(manager,gid):
+    from gaming_manager_port_tasks import GALAXY_ID,GALAXY_SHA,GALAXY_BYTES
+    ui=sys.modules[type(manager).__module__]
+    base=manager.port_views.get(gid,{}).get("base")
+    identity=base["image"] if base else {"sha256":GALAXY_SHA,"bytes":GALAXY_BYTES} if gid==GALAXY_ID else None
+    if identity is None:raise ValueError("Consulta primero el descriptor autenticado")
+    path=manager.choose_path(title="Imagen SquashFS local")
+    if not path:return
+    manager.notify("Verificando imagen local…")
+    future=manager.pool.submit(sp.verified_image_audit,path,identity)
+    def done():
+        if not future.done():return True
+        def display():
+            audit=future.result()
+            manager.port_views.setdefault(gid,{})["image_audit"]=audit
+            if manager.selected==gid:manager.port_details(gid)
+            manager.notify("Superblock e identidad verificados")
+        manager.guarded(display)
+        return False
+    ui.GLib.timeout_add(200,done)

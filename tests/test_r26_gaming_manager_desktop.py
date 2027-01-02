@@ -159,7 +159,7 @@ class LibraryTests(unittest.TestCase):
                         out.extend(titles(child));child=child.get_next_sibling()
                     return out
                 names=titles(ui.port_panel)
-                for name in ("Consultar perfiles firmados","Generar borrador simple","Preparar y firmar perfil local","Verificar imagen existente","Diagnóstico y optimización","Información técnica"):
+                for name in ("Consultar perfiles firmados","Generar borrador simple","Preparar revisión experimental","Verificar imagen existente","Diagnóstico y optimización","Información técnica"):
                     self.assertIn(name,names)
                 self.assertNotIn("Editar ficha",names)
                 with patch.object(desktop,"wait_response",return_value=desktop.Gtk.ResponseType.CANCEL):

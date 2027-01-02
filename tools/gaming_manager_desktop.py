@@ -309,7 +309,7 @@ class App:
             else:
                 pic=themed_image("applications-games-symbolic");pic.set_pixel_size(48)
                 pic.set_size_request(48 if list_mode else 136,48 if list_mode else 165);card.append(pic)
-            info=box(spacing=3); info.append(label(row["title"],"heading")); info.append(label(platform_name(row["platform"])+" · "+STATUS[self.library.state(gid)],"dim-label")); card.append(info)
+            info=box(spacing=3); info.append(label(row["title"],"heading")); info.append(label(platform_name(row["platform"])+" · "+self.library.display_status(gid),"dim-label")); card.append(info)
             b=Gtk.Button(child=margin(card,8)); b.add_css_class("card"); b.connect("clicked",lambda _b,g=gid:self.select_game(g)); self.cards.append(b);self.card_buttons[gid]=b
             if gid==self.selected:b.add_css_class("suggested-action")
         if self.selected not in self.ids: self.selected=None
@@ -325,7 +325,7 @@ class App:
         if not self.library or self.selected not in self.library.games:
             self.detail.append(label("Selecciona un juego","title-3")); return
         gid=self.selected; row=self.library.games[gid]
-        self.detail.append(label(row["title"],"title-2")); self.detail.append(label(platform_name(row["platform"])+" · "+STATUS[self.library.state(gid)],"dim-label"))
+        self.detail.append(label(row["title"],"title-2")); self.detail.append(label(platform_name(row["platform"])+" · "+self.library.display_status(gid),"dim-label"))
         content=box(False,12); self.detail.append(content)
         visuals=box(spacing=8); content.append(visuals); pic=self.picture(160,220); visuals.append(pic)
         media=box(False,4); visuals.append(media)
@@ -430,7 +430,7 @@ class App:
             except (OSError,ValueError,TypeError,KeyError):continue
 
     def simple_port_draft(self,gid):
-        from gaming_manager_simple_profiles import generate,load,atomic
+        from gaming_manager_simple_profiles import generate_lab,load,atomic
         from gaming_manager_port_analyzer import read_json
         from lib import native_port_manifest as native
         source=self.choose_path(title="Manifiesto de recursos del port")
@@ -440,14 +440,42 @@ class App:
         if not report:return
         if gid!=self.selected:raise ValueError("PORT_SELECTION_MISMATCH")
         prefs.port_matches(self.library,gid,port)
-        body=generate(port,read_json(Path(report)),load(self.jobs.state),gid)
+        body=generate_lab(port,read_json(Path(report)),load(self.jobs.state),gid)
         folder=Path(tempfile.mkdtemp(prefix="profile-draft-",dir=self.jobs.state))
         atomic(folder/"descriptor-draft.json",native.canonical(body))
-        self.notify("Borrador local generado · "+str(folder))
+        self.notify("Borrador de laboratorio sin firma · "+str(folder))
         from gaming_manager_e7_ui import store_draft_view
         store_draft_view(self,gid,body)
         self.port_details(gid)
     def sign_simple_profile(self,gid):
+        from gaming_manager_simple_profiles import effective,draft_lab,load,atomic
+        from gaming_manager_port_tasks import base_inputs
+        from lib import gaming_runtime_evidence_export as ex
+        from lib import native_port_manifest as native
+        from gaming_manager_preferences import pinned_public
+        from gaming_manager_e7_ui import local_history,store_verified_view,store_draft_view
+        path=self.choose_path(title="Configuración autenticada del descriptor existente")
+        if not path:return
+        req=ex.decode(ex.private_read(Path(path),16384),16384)
+        req["context_sha256"]=native.sha(ex.private_read(Path(req["context"]),8192))
+        port,base,ctx=base_inputs(req)
+        if gid!=self.port_gid or ctx["game_id"]!=gid:raise ValueError("PORT_SELECTION_MISMATCH")
+        prefs.port_matches(self.library,gid,port)
+        public=pinned_public(req["public_key"])
+        if public!=pinned_public(self.workspace["public-key"]):raise ValueError("PORT_PUBLIC_KEY")
+        target=self.ask("Destino","Borrador experimental sin firma; contrato bilateral pendiente",choices=sorted(base["profiles"]))
+        if target is None:return
+        folder=self.jobs.state/"profiles-e7"/gid/base["image"]["sha256"]
+        local=local_history(folder,port,base,public)
+        latest=local or base
+        body=draft_lab(port,latest,target,effective(load(self.jobs.state),gid,target),latest["profile_revision"]+1)
+        folder=Path(tempfile.mkdtemp(prefix="profile-lab-",dir=self.jobs.state))
+        atomic(folder/"descriptor-lab-unsigned.json",native.canonical(body))
+        store_verified_view(self,gid,base,ctx,local)
+        store_draft_view(self,gid,body)
+        self.notify("Borrador experimental sin firma · "+str(folder))
+        self.port_details(gid)
+    def sign_legacy_profile(self,gid):
         from gaming_manager_simple_profiles import effective,sign_revision,NG,NE,load
         from gaming_manager_port_tasks import base_inputs
         from lib import gaming_runtime_evidence_export as ex
@@ -464,7 +492,7 @@ class App:
         target=self.ask("Destino","Revisión actual: "+str(base["profile_revision"]),choices=sorted(base["profiles"]))
         if target is None:return
         values=effective(load(self.jobs.state),gid,target)
-        if not self.authorize("Firma de perfil local","Se conserva la imagen y el perfil del otro destino. No se publica.","FIRMAR"):return
+        if not self.authorize("Firma de perfil local","Contrato ANTERIOR: conserva límite de fondo legado, no activa velocidad máxima nueva. No se publica.","FIRMAR"):return
         folder=self.jobs.state/"profiles-e7"/gid/base["image"]["sha256"]
         folder.mkdir(parents=True,mode=0o700,exist_ok=True)
         history=[]
@@ -829,7 +857,6 @@ class App:
         self.appearance_status=label("Detectando tema e iconos…","dim-label");content.append(self.appearance_status)
         self.key_dir=self.input_row(content,"Directorio de firma",self.preferences["key_directory"],True)
         self.batch_root=self.input_row(content,"Lotes editoriales adicionales",self.preferences["batch_root"],True)
-        self.link=self.input_row(content,"Referencia de red (Mbps)",self.preferences["reference_link_bps"]/1000000)
         content.append(button("Guardar preferencias",lambda:self.guarded(self.save_preferences),"document-save-symbolic",True))
         from gaming_manager_e7_ui import edit,build_editor
         content.append(label("Ports nativos","title-3"))
@@ -844,7 +871,7 @@ class App:
         self.source_fields={k:self.input_row(b,t,"",mode) for k,t,mode in [("dist","Repositorio distribución",True),("ref","Commit Git",None),("public-key","Clave pública",False),("stage","Candidato",True),("database","SQLite",False)]}
         b.append(button("Validar y activar otras rutas",lambda:self.guarded(self.change_workspace),"view-refresh-symbolic"))
     def save_preferences(self):
-        doc={"key_directory":self.key_dir.get_text(),"batch_root":self.batch_root.get_text(),"reference_link_bps":int(float(self.link.get_text())*1000000)}
+        doc={"key_directory":self.key_dir.get_text(),"batch_root":self.batch_root.get_text(),"reference_link_bps":self.preferences["reference_link_bps"]}
         prefs.signing_directory(doc["key_directory"],self.workspace["public-key"],(self.workspace["dist"],self.workspace["stage"],Path.home()/"GamingCloud",Path(__file__).parents[1]))
         if doc["batch_root"]:prefs.discover_batches(self.jobs.state,{},self.workspace,doc["batch_root"])
         prefs.save(self.jobs.state,doc);self.preferences=doc;self.refresh_catalog();self.notify("Preferencias guardadas")

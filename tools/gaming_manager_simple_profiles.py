@@ -21,6 +21,10 @@ DEFAULTS = dict(strategy="PRELOAD_FULL", preload_mib=512, reference_mbps=100,
                 background_mib_s=4, read_ahead_mib=16, read_chunk_mib=4,
                 read_streams=1, adaptive=True)
 BUILD_DEFAULTS = dict(compression="none", level=None, block_bytes=131072)
+COMMON_BUILD_DEFAULTS = dict(compression="lz4", level=None, block_bytes=131072)
+COMMON_BLOCKS = (131072,262144,524288)
+SPEED_POLICY = "ADAPTIVE_MAX_AVAILABLE_V1"
+PERCENTAGES = (25,50,75,100)
 ALGORITHMS = {"none": None, "gzip": "ZLIB", "xz": "XZ", "lzo": "LZO",
               "lz4": "LZ4", "zstd": "ZSTD"}
 LEVELS = {"gzip": (1,9), "zstd": (1,22)}
@@ -31,10 +35,10 @@ FILE = "port-settings-v1.json"
 
 
 def profile_settings(values, partial=False):
-    native.require(type(values) is dict and set(values)<=set(DEFAULTS)
-                   and (partial or set(values)==set(DEFAULTS)), "PROFILE_SETTINGS_FIELDS")
+    native.require(type(values) is dict and set(values)<=set(DEFAULTS)|{"preload_percent"}
+                   and (partial or set(DEFAULTS)<=set(values)), "PROFILE_SETTINGS_FIELDS")
     for k,v in values.items():
-        valid = (v in STRATEGIES if k=="strategy" else type(v) is bool if k=="adaptive"
+        valid = (type(v) is int and v in PERCENTAGES if k=="preload_percent" else v in STRATEGIES if k=="strategy" else type(v) is bool if k=="adaptive"
                  else type(v) is int and LIMITS[k][0]<=v<=LIMITS[k][1])
         native.require(valid, "PROFILE_SETTING_"+k.upper())
     return values
@@ -52,11 +56,11 @@ def build_settings(values):
 
 def empty():
     return {"schema":"gaming-manager-port-settings/1","global":{},"ports":{},
-            "build":dict(BUILD_DEFAULTS)}
+            "build":dict(COMMON_BUILD_DEFAULTS),"build_ports":{}}
 
 
 def validate(doc):
-    native.require(type(doc) is dict and set(doc)==set(empty()) and
+    native.require(type(doc) is dict and set(doc) in (set(empty()),set(empty())-{"build_ports"}) and
                    doc["schema"]==empty()["schema"],"PORT_SETTINGS_SCHEMA")
     profile_settings(doc["global"],True)
     build_settings(doc["build"])
@@ -65,7 +69,23 @@ def validate(doc):
         native.require(re.fullmatch(r"gc-[0-9a-f]{32}",gid) is not None and
                        type(port) is dict and set(port)<={"common",NG,NE},"PORT_SETTINGS_ID")
         for values in port.values(): profile_settings(values,True)
+    native.require(type(doc.get("build_ports",{})) is dict,"BUILD_PORTS")
+    for gid,settings in doc.get("build_ports",{}).items():
+        native.require(re.fullmatch(r"gc-[0-9a-f]{32}",gid) is not None,"PORT_SETTINGS_ID")
+        common_build_settings(settings)
     return doc
+
+
+def common_build_settings(settings):
+    build_settings(settings)
+    native.require(settings["compression"] in ("none","lz4") and settings["level"] is None
+                   and settings["block_bytes"] in COMMON_BLOCKS,"BUILD_COMMON_NG_NE")
+    return settings
+
+
+def effective_build(doc,gid=None):
+    validate(doc)
+    return dict(doc.get("build_ports",{}).get(gid,doc["build"]))
 
 
 def load(state):
@@ -101,11 +121,17 @@ def atomic(path,raw):
         if os.path.exists(name): os.unlink(name)
 
 
-def save(state, *, gid=None, scope="global", values=None, build=None):
+def save(state, *, gid=None, scope="global", values=None, build=None, reset_build=False):
     with locked(state) as folder:
         doc=load(folder)
-        if build is not None:
-            doc["build"]=build_settings(build)
+        if reset_build:
+            if gid:
+                doc.setdefault("build_ports",{}).pop(gid,None)
+            else:doc["build"]=dict(COMMON_BUILD_DEFAULTS)
+        elif build is not None:
+            common_build_settings(build)
+            if gid:doc.setdefault("build_ports",{})[gid]=dict(build)
+            else:doc["build"]=dict(build)
         elif scope=="global":
             doc["global"]=profile_settings(values,True)
         else:
@@ -119,13 +145,33 @@ def effective(doc,gid,target):
     validate(doc)
     native.require(target in sq.TARGETS,"PROFILE_TARGET")
     p=doc["ports"].get(gid,{})
-    return dict(DEFAULTS,**doc["global"]) | p.get("common",{}) | p.get(target,{})
+    return layered_values(doc["global"],p.get("common",{}),p.get(target,{}))
+
+
+def layered_values(*layers):
+    result=dict(DEFAULTS)
+    for layer in layers:
+        if "preload_mib" in layer and "preload_percent" not in layer:
+            result.pop("preload_percent",None)
+        result.update(layer)
+    return result
+
+
+def preload_selection(values,size):
+    strategy=values["strategy"]
+    if strategy=="PRELOAD_FULL":return strategy,size
+    if strategy=="STREAM_CACHED":return strategy,0
+    if "preload_percent" in values:
+        pct=values["preload_percent"]
+        if pct==100:return "PRELOAD_FULL",size
+        return strategy,(size*pct+99)//100
+    return strategy,min(size,values["preload_mib"]*sq.MIB)
+
 
 
 def simple(values,size):
     profile_settings(values)
-    strategy=values["strategy"]
-    preload=size if strategy=="PRELOAD_FULL" else 0 if strategy=="STREAM_CACHED" else min(size,values["preload_mib"]*sq.MIB)
+    strategy,preload=preload_selection(values,size)
     cfg=dict(strategy=strategy,preload_bytes=preload,priority_blocks=[],
              background_bytes_s=values["background_mib_s"]*sq.MIB,
              read_ahead_mib=values["read_ahead_mib"],read_chunk_mib=values["read_chunk_mib"],
@@ -194,6 +240,11 @@ def kernel_compatibility(settings,configs):
 def audit_image(image):
     import struct
     with Path(image).open("rb") as f: raw=f.read(32)
+    return parse_superblock(raw)
+
+
+def parse_superblock(raw):
+    import struct
     native.require(len(raw)==32,"BUILD_SUPERBLOCK")
     magic,_,stamp,block,fragments,comp,log,flags,_,major,minor=struct.unpack("<5I6H",raw)
     native.require(magic==0x73717368 and (major,minor)==(4,0) and block==1<<log,
@@ -216,3 +267,71 @@ def generate(port,report,settings,gid):
               image=image,verity=copy.deepcopy(report["verity"]),profile_revision=1,
               profiles={t:simple(effective(settings,gid,t),image["bytes"]) for t in sorted(port["runtime_targets"])})
     return sq.validate(body,port)
+
+
+def lab_profile(values,size):
+    """Proposed Cloud wire, not accepted by the audited production parser yet."""
+    cfg=simple(values,size)
+    cfg.update(speed_policy=SPEED_POLICY,background_bytes_s=None,adaptive=True,validated=False)
+    return cfg
+
+
+def validate_lab(body,port):
+    """Strictly validate the new extension and reuse the unchanged legacy checks.
+    The integer below is only a validation projection, never returned or signed.
+    """
+    projected=copy.deepcopy(body)
+    native.require(projected["schema"]==sq.VERITY_SCHEMA,"LAB_SCHEMA")
+    found=False
+    for cfg in projected["profiles"].values():
+        if "speed_policy" not in cfg:continue
+        found=True
+        native.require(cfg.pop("speed_policy")==SPEED_POLICY and cfg["background_bytes_s"] is None
+                       and cfg["adaptive"] is True and cfg["validated"] is False,"LAB_SPEED_POLICY")
+        cfg["background_bytes_s"]=1
+    native.require(found,"LAB_SPEED_POLICY")
+    sq.validate(projected,port)
+    native.require(len(native.canonical(body))<=native.LIMIT-256,"SQUASHFS_LIMIT")
+    return body
+
+
+def generate_lab(port,report,settings,gid):
+    body=generate(port,report,settings,gid)
+    body["profiles"]={t:lab_profile(effective(settings,gid,t),body["image"]["bytes"]) for t in body["profiles"]}
+    return validate_lab(body,port)
+
+
+def draft_lab(port,base,target,values,revision):
+    sq.validate(base,port)
+    native.require(target in base["profiles"] and type(revision) is int and revision>base["profile_revision"],"PROFILE_REVISION")
+    body=copy.deepcopy(base)
+    body["profile_revision"]=revision
+    body["profiles"][target]=lab_profile(values,body["image"]["bytes"])
+    return validate_lab(body,port)
+
+
+def verified_image_audit(path,identity):
+    """Explicit local read only; bind superblock to exact authenticated image."""
+    import hashlib
+    path=Path(path)
+    with path.open("rb") as stream:
+        before=os.fstat(stream.fileno())
+        native.require(stat.S_ISREG(before.st_mode) and before.st_size==identity["bytes"],"BUILD_IMAGE_IDENTITY")
+        h=hashlib.sha256()
+        while chunk:=stream.read(4*sq.MIB):h.update(chunk)
+        native.require(h.hexdigest()==identity["sha256"],"BUILD_IMAGE_IDENTITY")
+        stream.seek(0)
+        raw=stream.read(32)
+        after=os.fstat(stream.fileno())
+        native.require((before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
+                       (after.st_size,after.st_mtime_ns,after.st_ctime_ns),"BUILD_IMAGE_CHANGED")
+    result=parse_superblock(raw)
+    result["sha256"]=identity["sha256"]
+    return result
+
+
+def rebuild_required(audit,settings):
+    if audit is None:return None
+    algorithm="none" if audit["uncompressed_inodes"] and audit["uncompressed_data"] else audit["compressor"]
+    return (algorithm!=settings["compression"] or audit["block_bytes"]!=settings["block_bytes"]
+            or settings["level"] is not None)
