@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Common MASTER NG/NE preflight; staging limited to the existing NG pilot.
+"""Common MASTER/CLIENT NG/NE preflight; staging limited to the existing NG pilot.
 
 No mount, service restart, catalogue publication, credentials or save changes.
 Run from the installed addon directory with PYTHONPATH set to that directory.
@@ -26,7 +26,7 @@ from lib.rclone_two_mount_journal import _private_dir, _replace_private, _sync
 
 
 def platform():
-    native.require(os.geteuid() == 0 and gaming_editorial.role() == "MASTER", "MASTER_REQUIRED")
+    native.require(os.geteuid() == 0 and gaming_editorial.role() in ("MASTER", "CLIENT"), "DEVICE_ROLE_REQUIRED")
     target = calibration_platform.require_target()
     print("TARGET="+target)
     missing = [tool for tool in sr.TOOLS if not shutil.which(tool)]
@@ -187,7 +187,7 @@ def main():
         parser.error("descriptor, SHA256 and tree required")
     # Disarm still works if device tools became unavailable; never force teardown.
     if args.operation == "disarm":
-        native.require(os.geteuid() == 0 and gaming_editorial.role() == "MASTER", "MASTER_REQUIRED")
+        native.require(os.geteuid() == 0 and gaming_editorial.role() in ("MASTER", "CLIENT"), "DEVICE_ROLE_REQUIRED")
         calibration_platform.runtime_target()
         boot = gaming.BOOT.read_text().strip()
     else:

@@ -120,5 +120,5 @@ msgid "Cache and disk usage"
 msgstr ""
 
 msgctxt "#30075"
-msgid "Clear local cache (GamingCloud unmounted)"
+msgid "Clear local cache by port or all"
 msgstr ""

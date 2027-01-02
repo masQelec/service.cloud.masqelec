@@ -38,3 +38,34 @@ Rollback only after normal game teardown and absence proof: restore previous add
 source/settings and original signed descriptor using existing backup workflow;
 keep existing cache and evidence. Do not downgrade while a new reservation exists.
 No publication, production profile replacement, HMAC regeneration or transport.
+
+## E7-FIX1 — coordinated offline reclamation
+- Explicit 0600 XML fixture; insecure 0664 still rejected.
+- Shared MASTER/CLIENT cache maintenance and Kodi display/cleanup for each
+  technical port path (all cached image revisions) or the entire local cache.
+  Requests persist; execution is deferred until normal Kodi, retired/no
+  session, no projection/loop/lease and slot3 unmounted. Never delete saves,
+  installations, BIOS, remote files or multimedia.
+- Existing slot3 worker checks the authenticated, generation-bound local
+  descriptor and free-space/budget before the next gaming session. When
+  enough clean inactive cached images can be reclaimed, only managed GamingCloud
+  units are stopped; the ordinary start path holds the lifetime lock,
+  rechecks the session fence and performs oldest-first cleanup before rclone
+  exec. Unknown/dirty metadata is not eligible. Selected image is excluded.
+  Space is rechecked after each deletion; runtime admission still verifies
+  real free bytes, with no sparse-file credit. No second online cleaner.
+- Pair deletion uses durable intent and independent directory fsyncs; a
+  restart completes the remaining unlink before opening VFS. Full reset's
+  already-retired directory is likewise recovered under the same fences.
+  A blocked operation retains its intent for retry; no automatic deletion
+  outside the dedicated directory.
+- Scope: current runtime still authorizes a single signed pilot descriptor;
+  refresh of a different descriptor and storage pressure while already
+  browsing may require returning to Kodi for the next maintenance cycle
+  (nominal 300 s). NG MASTER/CLIENT can use the same explicit local signed pilot; no implicit
+  activation. NE remains subject to existing unqualified runtime gate. Shared
+  cache policy does not grant NE execution or extrapolate target profiles.
+- Rollback: with Kodi safe, finish pending cleanup under FIX1, verify absence
+  of cleanup intent/retired cache, then restore prior addon code/settings;
+  no rollback of saves/catalogue/ledger. Cache already evicted is disposable
+  and will be fetched again. Do not downgrade against an active reservation.

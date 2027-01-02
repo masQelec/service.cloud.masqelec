@@ -267,14 +267,26 @@ def tick(role, idle, link_available):
         if not link_available():
             return "DEFERRED_GAMING_NETWORK"
         if mounted_read():
-            if role == "MASTER":
-                from . import gaming_slot3_sync as sync
-
-                sync.publish(read_account(), media, fingerprint)
-            return "GAMING_VIEW_RO"
-        if not idle():
+            from . import gaming, gaming_navigation as nav, gaming_squashfs_cache_maintenance as cache
+            if cache.role_allowed(role) and cache.needs_remount(gaming.BOOT.read_text().strip(),nav.PROFILE):
+                from tools.gaming_squashfs_master import pilot_fence, safe
+                # No service restart while a session or admission is active.
+                if not idle():
+                    return "DEFERRED_ACTIVITY"
+                with pilot_fence():
+                    safe()
+                    stop()
+                # Continue through the normal account and mount path now.
+                # The child independently rechecks absence and all fences.
+            else:
+                if role == "MASTER":
+                    from . import gaming_slot3_sync as sync
+                    sync.publish(read_account(), media, fingerprint)
+                return "GAMING_VIEW_RO"
+        elif not idle():
             return "DEFERRED_ACTIVITY"
-        stop()
+        else:
+            stop()
     elif topology_before == "SLOT_PRESENT" and mount_running and not bind_running:
         if not idle():
             return "DEFERRED_ACTIVITY"
@@ -376,8 +388,14 @@ def unit_action(action):
         # Only the existing slot3 start applies a boot-bound signed pilot.
         # Ordinary ROM/multimedia settings are not changed.
         args = mount_args()
-        from . import gaming, gaming_squashfs_runtime as squash
-        args += squash.pilot_mount_options(gaming.BOOT.read_text().strip())
+        from . import gaming, gaming_navigation as nav, gaming_squashfs_runtime as squash
+        from . import gaming_squashfs_cache_maintenance as cache, gaming_editorial
+        boot=gaming.BOOT.read_text().strip()
+        if cache.role_allowed(gaming_editorial.role()):
+            cache.mount_maintenance(boot,nav.PROFILE)
+        elif cache.pending(nav.PROFILE/cache.CACHE) or cache.queued(nav.PROFILE) is not None:
+            raise PermissionError("Cache recovery requires a verified device role")
+        args += squash.pilot_mount_options(boot)
         os.execve(args[0], args, {"PATH": "/usr/bin:/bin", "LANG": "C",
                                 "NOTIFY_SOCKET": os.environ["NOTIFY_SOCKET"]})
 

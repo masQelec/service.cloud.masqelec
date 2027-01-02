@@ -126,7 +126,7 @@ def marker(root, boot):
 def platform_ready():
     from . import gaming_editorial
     return (os.geteuid() == 0 and platform.target() in platform.EXISTING_RUNTIME_TARGETS
-            and gaming_editorial.role() == "MASTER"
+            and gaming_editorial.role() in ("MASTER", "CLIENT")
             and all(shutil.which(x) for x in TOOLS)
             and "squashfs" in Path("/proc/filesystems").read_text().split())
 
@@ -233,7 +233,7 @@ def check_profile(argv, cache, config, policy=None):
                    "SQUASHFS_VFS_PROFILE")
 
 
-def configured_profile(boot, row, profile, policy=None):
+def configured_profile(boot, row, profile, policy=None, *, return_body=False):
     """Authenticate the same generation-bound pilot before slot3 starts."""
     from . import gaming_navigation as nav, gaming_remote_direct as direct
     from . import gaming_native_catalog as nc, gaming_native_tree as tree
@@ -254,7 +254,8 @@ def configured_profile(boot, row, profile, policy=None):
     native.require(body["schema"] == sq.VERITY_SCHEMA,
                    "SQUASHFS_TARGET")
     native.require(body["image"]["bytes"] <= (policy if policy is not None else cache_policy.read(profile))["budget"], "USB_REQUIRED")
-    return platform.profile(body, target)
+    config = platform.profile(body, target)
+    return body if return_body else config
 
 
 def pilot_mount_options(boot):
